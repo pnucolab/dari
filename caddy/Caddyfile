@@ -1,9 +1,15 @@
 {
     # clients connecting by IP send no SNI
     default_sni {$SITE_DOMAIN}
+    # extra global options, e.g. "local_certs" when a TLS front proxy terminates public HTTPS
+    {$CADDY_GLOBAL_OPTIONS}
+    servers {
+        # front proxies whose X-Forwarded-For is trusted for the client address
+        trusted_proxies static {$CADDY_TRUSTED_PROXIES}
+    }
 }
 
-{$SITE_DOMAIN} {
+{$SITE_DOMAIN} {$SITE_ALIASES} {
     reverse_proxy http://frontend:3000
 
     log access_file {

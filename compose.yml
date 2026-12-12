@@ -25,6 +25,9 @@ services:
       - ./db/caddy_config:/config
     environment:
       - SITE_DOMAIN=${SITE_DOMAIN}
+      - SITE_ALIASES=${SITE_ALIASES:-}
+      - CADDY_GLOBAL_OPTIONS=${CADDY_GLOBAL_OPTIONS:-}
+      - CADDY_TRUSTED_PROXIES=${CADDY_TRUSTED_PROXIES:-127.0.0.1/32}
     restart: always
     logging:
       driver: "json-file"
