@@ -25,6 +25,7 @@ pub const SUPPORTED_CLAIMS: &[&str] = &[
     "email_verified",
     "groups",
     "dari_admin",
+    "dari_guest",
 ];
 
 /// Requested scope string → supported scopes (unknown ones dropped, deduplicated, ordered).
@@ -75,13 +76,14 @@ impl Denied {
 }
 
 /// Access policy (checked at authorization and again at every token issuance):
-/// the user is active, has a verified email and, if the client restricts groups,
-/// is a member of one of them.
+/// the user is active, has a verified email or is a guest (admin-vetted account) and, if the
+/// client restricts groups, is a member of one of them (guests have no groups, so such clients
+/// stay closed to them).
 pub fn check_access(client: &Client, user: &UserClaims) -> Result<(), Denied> {
     if !user.is_active {
         return Err(Denied::Inactive);
     }
-    if !user.email_verified {
+    if !user.email_verified && !user.is_guest {
         return Err(Denied::EmailNotVerified);
     }
     if let Some(allowed) = &client.allowed_groups
@@ -110,6 +112,9 @@ pub fn user_claims(user: &UserClaims, scopes: &str) -> Map<String, Value> {
     if user.is_staff {
         m.insert("dari_admin".into(), json!(true));
     }
+    if user.is_guest {
+        m.insert("dari_guest".into(), json!(true));
+    }
     m
 }
 
@@ -129,6 +134,23 @@ mod tests {
             group_ids: vec![1, 2],
             group_names: vec!["lab".into(), "gpu".into()],
             mfa_enrolled: true,
+            is_guest: false,
+        }
+    }
+
+    fn guest() -> UserClaims {
+        UserClaims {
+            user_id: 77,
+            username: "guest3".into(),
+            name: "Visitor".into(),
+            email: String::new(),
+            email_verified: false,
+            is_active: true,
+            is_staff: false,
+            group_ids: vec![],
+            group_names: vec![],
+            mfa_enrolled: false,
+            is_guest: true,
         }
     }
 
@@ -195,5 +217,29 @@ mod tests {
             check_access(&client(None), &x),
             Err(Denied::EmailNotVerified)
         );
+    }
+
+    #[test]
+    fn guests() {
+        let g = guest();
+        // admin-vetted: no verified email needed
+        assert_eq!(check_access(&client(None), &g), Ok(()));
+        // clients restricted to groups stay closed (guests have none)
+        assert_eq!(
+            check_access(&client(Some(vec![1])), &g),
+            Err(Denied::NotInAllowedGroup)
+        );
+        let mut x = g.clone();
+        x.is_active = false;
+        assert_eq!(check_access(&client(None), &x), Err(Denied::Inactive));
+
+        let c = user_claims(&g, "openid profile email groups");
+        assert_eq!(c["preferred_username"], "guest3");
+        assert_eq!(c["email_verified"], false);
+        assert_eq!(c["groups"], json!([]));
+        assert_eq!(c["dari_guest"], true);
+        assert!(!c.contains_key("dari_admin"));
+        assert!(!user_claims(&user(), "openid").contains_key("dari_guest"));
+        assert!(SUPPORTED_CLAIMS.contains(&"dari_guest"));
     }
 }

@@ -17,7 +17,10 @@
     <ul class="space-y-2">
         <SidebarItem href="/" icon="chart-pie" label={i18n.t('user.dashboard')} />
         <SidebarItem href="/vpn" icon="globe" label={i18n.t('user.vpn')} />
-        <SidebarItem href="/linux" icon="terminal" label={i18n.t('user.linux')} />
+        {#if user.linux || !user.is_guest}
+            <!-- guests (no Linux account) use the VPN and SSO only -->
+            <SidebarItem href="/linux" icon="terminal" label={i18n.t('user.linux')} />
+        {/if}
         {#if user.is_staff || user.profile?.is_groupadmin}
             <hr class="my-4" />
         {/if}

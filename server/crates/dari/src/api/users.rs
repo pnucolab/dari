@@ -12,8 +12,9 @@ use crate::crypto;
 use crate::db;
 use crate::error::{ApiError, ApiResult, success};
 use crate::jobs;
+use crate::ldap::GuestSync;
 use crate::state::Shared;
-use crate::validate::{check_password_policy, is_valid_email, is_valid_username};
+use crate::validate::{check_password_policy, is_guest_username, is_valid_email, is_valid_username};
 use crate::web::params::{Params, lenient};
 use crate::web::session::{self, Admin, Authed};
 
@@ -117,7 +118,16 @@ pub async fn patch_user(State(st): State<Shared>, Admin(me): Admin, Params(p): P
     if let Some(email) = p.email.as_deref() {
         let email = email.trim();
         email_free(&mut tx, email, u.id).await?;
-        sqlx::query("UPDATE users SET email = $2 WHERE id = $1").bind(u.id).bind(email).execute(&mut *tx).await?;
+        // a guest's email is entered by the admin: it counts as verified
+        sqlx::query(
+            "UPDATE users SET email = $2,
+                email_verified = CASE WHEN kind = 'guest' THEN $2 <> '' ELSE email_verified END
+             WHERE id = $1",
+        )
+        .bind(u.id)
+        .bind(email)
+        .execute(&mut *tx)
+        .await?;
     }
 
     // Linux account: name / uid / primary group
@@ -125,7 +135,8 @@ pub async fn patch_user(State(st): State<Shared>, Admin(me): Admin, Params(p): P
     if linux_change {
         let Some(old) = acct.clone() else { return Err(ApiError::bad("no_linux_account")) };
         let new_name = nonempty(&p.linuxid).unwrap_or(&old.username).to_string();
-        if !is_valid_username(&new_name) {
+        // `guestN` names belong to guest accounts (VPN / ou=guests)
+        if !is_valid_username(&new_name) || (new_name != old.username && is_guest_username(&new_name)) {
             return Err(ApiError::bad("invalid_username"));
         }
         if new_name != old.username {
@@ -220,8 +231,7 @@ pub async fn patch_user(State(st): State<Shared>, Admin(me): Admin, Params(p): P
     if let Some(pw) = p.pw.as_deref().filter(|s| !s.is_empty()) {
         if u.kind == "guest" {
             check_password_policy(pw, &u.username).map_err(ApiError::bad)?;
-            let h = crypto::hash_password(pw)?;
-            sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1").bind(u.id).bind(h).execute(&mut *tx).await?;
+            super::auth::set_guest_password(&mut tx, &st, u.id, pw).await?;
         } else {
             let a = acct.as_ref().ok_or_else(|| ApiError::bad("no_linux_account"))?;
             check_password_policy(pw, &a.username).map_err(ApiError::bad)?;
@@ -240,7 +250,8 @@ pub async fn patch_user(State(st): State<Shared>, Admin(me): Admin, Params(p): P
 
     // otp=true cannot create a secret for someone else (the user enrols via /api/qr): no-op.
     if p.otp == Some(false) {
-        common::revoke_vpn(&mut tx, u.id, acct.as_ref().map(|a| a.username.as_str())).await?;
+        let name = common::vpn_name(&mut *tx, u.id).await?;
+        common::revoke_vpn(&mut tx, u.id, name.as_deref()).await?;
     }
 
     if let Some(d) = &p.date_expire {
@@ -255,6 +266,7 @@ pub async fn patch_user(State(st): State<Shared>, Admin(me): Admin, Params(p): P
         update_guest_info(&mut tx, u.id, &p.institute, &p.date_of_birth, &p.reference, &p.mobile).await?;
     }
 
+    let mut guest_lock = None;
     if let Some(active) = p.is_active {
         if !active && u.is_active {
             if u.is_superuser || u.id == me.user.id {
@@ -277,8 +289,14 @@ pub async fn patch_user(State(st): State<Shared>, Admin(me): Admin, Params(p): P
             if !u.is_active {
                 db::add_log(&mut *tx, u.id, "Portal", "Account activated by admin.").await?;
             }
+            guest_lock = Some(false);
             acl_changed = true;
         }
+    }
+
+    if u.kind == "guest" {
+        // ou=guests entry: mail, lock state (and the password, if it was not just set above)
+        common::sync_guest_ldap(&mut tx, &st.ldap, u.id, guest_lock).await?;
     }
 
     if acl_changed {
@@ -396,14 +414,23 @@ pub async fn guest(State(st): State<Shared>, _a: Admin, Params(p): Params<GuestP
             }
             if p.otp != Some(true) {
                 // old semantics: saving a guest without `otp` drops its VPN/OTP enrolment
-                sqlx::query("DELETE FROM vpn WHERE user_id = $1").bind(u.id).execute(&mut *tx).await?;
+                let name = common::vpn_name(&mut *tx, u.id).await?;
+                if common::revoke_vpn(&mut tx, u.id, None).await? && let Some(n) = name {
+                    jobs::enqueue(&mut *tx, jobs::AGENT, jobs::VPN_REVOKE, json!({ "username": n })).await?;
+                    jobs::policy_sync(&mut *tx).await?;
+                }
             }
             if let Some(n) = &name {
                 sqlx::query("UPDATE users SET name = $2 WHERE id = $1").bind(u.id).bind(n).execute(&mut *tx).await?;
             }
             if let Some(e) = &email {
                 email_free(&mut tx, e, u.id).await?;
-                sqlx::query("UPDATE users SET email = $2 WHERE id = $1").bind(u.id).bind(e).execute(&mut *tx).await?;
+                // entered by the admin: counts as verified
+                sqlx::query("UPDATE users SET email = $2, email_verified = ($2 <> '') WHERE id = $1")
+                    .bind(u.id)
+                    .bind(e)
+                    .execute(&mut *tx)
+                    .await?;
             }
             (u.id, u.username)
         }
@@ -424,9 +451,10 @@ pub async fn guest(State(st): State<Shared>, _a: Admin, Params(p): Params<GuestP
             let username = format!("guest{next}");
             check_password_policy(&pw, &username).map_err(ApiError::bad)?;
             let h = crypto::hash_password(&pw)?;
+            // an email entered by the admin counts as verified
             let id: i64 = sqlx::query_scalar(
                 "INSERT INTO users (username, email, name, sta, kind, is_active, email_verified, password_hash)
-                 VALUES ($1, $2, $3, $4, 'guest', true, false, $5) RETURNING id",
+                 VALUES ($1, $2, $3, $4, 'guest', true, $2 <> '', $5) RETURNING id",
             )
             .bind(&username)
             .bind(email.clone().unwrap_or_default())
@@ -443,7 +471,14 @@ pub async fn guest(State(st): State<Shared>, _a: Admin, Params(p): Params<GuestP
         sqlx::query("UPDATE users SET date_expire = $2 WHERE id = $1").bind(user_id).bind(d).execute(&mut *tx).await?;
     }
     update_guest_info(&mut tx, user_id, &p.institute, &p.date_of_birth, &p.reference, &p.mobile).await?;
-    tx.commit().await?;
+    // ou=guests entry (VPN password check): created / password and mail mirrored from the DB
+    let created = common::sync_guest_ldap(&mut tx, &st.ldap, user_id, None).await? == Some(GuestSync::Created);
+    if let Err(e) = tx.commit().await {
+        if created {
+            let _ = st.ldap.delete_guest(&username).await;
+        }
+        return Err(e.into());
+    }
     Ok(Json(json!({ "success": true, "username": username })))
 }
 
@@ -472,13 +507,17 @@ pub async fn transfer(State(st): State<Shared>, Admin(me): Admin, Params(p): Par
     let from_acct = common::account(&mut *tx, from.id).await?;
     let to_acct = common::account(&mut *tx, to.id).await?;
 
+    // VPN name of `from` before anything moves (Linux name, or guestN)
+    let from_vpn_name = common::vpn_name(&mut *tx, from.id).await?;
+    let to_vpn_name = common::vpn_name(&mut *tx, to.id).await?;
+
     // VPN enrolment
     let from_vpn: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vpn WHERE user_id = $1)")
         .bind(from.id)
         .fetch_one(&mut *tx)
         .await?;
     if from_vpn {
-        common::revoke_vpn(&mut tx, to.id, to_acct.as_ref().map(|a| a.username.as_str())).await?;
+        common::revoke_vpn(&mut tx, to.id, to_vpn_name.as_deref()).await?;
         sqlx::query("UPDATE vpn SET user_id = $2 WHERE user_id = $1").bind(from.id).bind(to.id).execute(&mut *tx).await?;
     }
 
@@ -501,9 +540,16 @@ pub async fn transfer(State(st): State<Shared>, Admin(me): Admin, Params(p): Par
             .bind(to.id)
             .execute(&mut *tx)
             .await?;
-        if from_vpn {
-            jobs::enqueue(&mut *tx, jobs::AGENT, jobs::VPN_WRITE_SECRET, json!({ "user_id": to.id })).await?;
+    }
+    if from_vpn {
+        // the secret file follows the VPN name of `to` after the move
+        let new_name = common::vpn_name(&mut *tx, to.id).await?;
+        if let Some(old) = &from_vpn_name
+            && Some(old) != new_name.as_ref()
+        {
+            jobs::enqueue(&mut *tx, jobs::AGENT, jobs::VPN_REVOKE, json!({ "username": old })).await?;
         }
+        jobs::enqueue(&mut *tx, jobs::AGENT, jobs::VPN_WRITE_SECRET, json!({ "user_id": to.id })).await?;
     }
     jobs::regen_acl(&mut *tx).await?;
     jobs::policy_sync(&mut *tx).await?;

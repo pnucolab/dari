@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use ldap3::{LdapConnAsync, LdapConnSettings, Mod, Scope, SearchEntry};
 
-use crate::validate::{is_valid_base_dn, is_valid_groupname, is_valid_shell, is_valid_username};
+use crate::validate::{is_guest_username, is_valid_base_dn, is_valid_email, is_valid_groupname, is_valid_shell, is_valid_username};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -77,6 +77,37 @@ fn set(values: Vec<String>) -> HashSet<String> {
     values.into_iter().collect()
 }
 
+/// A guest account (`users.kind = 'guest'`) in `ou=guests`: `inetOrgPerson` only (no posixAccount),
+/// so compute nodes never see it. Its `userPassword` mirrors `users.password_hash` (`{ARGON2}` + PHC).
+#[derive(Clone, Debug)]
+pub struct LdapGuest {
+    pub username: String,
+    pub email: String,
+}
+
+impl LdapGuest {
+    fn mail(&self) -> Option<String> {
+        let e = self.email.trim();
+        is_valid_email(e).then(|| e.to_string())
+    }
+}
+
+/// What [`Ldap::sync_guest`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuestSync {
+    Created,
+    Updated,
+    Unchanged,
+    /// The entry is missing and there is no argon2 hash to create it with.
+    Skipped,
+}
+
+/// LDAP `userPassword` for a guest's DB hash: only argon2id PHC strings can be mirrored
+/// (slapd's argon2 module verifies them); legacy Django pbkdf2 hashes cannot.
+pub fn guest_ldap_hash(db_hash: &str) -> Option<String> {
+    db_hash.starts_with("$argon2id$").then(|| format!("{{ARGON2}}{db_hash}"))
+}
+
 #[derive(Clone)]
 pub struct Ldap {
     uri: String,
@@ -97,6 +128,14 @@ impl Ldap {
             return Err(LdapErr::Invalid("username"));
         }
         Ok(format!("cn={},ou=users,{}", ldap3::dn_escape(username), self.base))
+    }
+
+    /// `cn=<guestN>,ou=guests,<base>`; only `guest<N>` names are accepted.
+    pub fn guest_dn(&self, username: &str) -> LResult<String> {
+        if !is_valid_username(username) || !is_guest_username(username) {
+            return Err(LdapErr::Invalid("guest name"));
+        }
+        Ok(format!("cn={},ou=guests,{}", ldap3::dn_escape(username), self.base))
     }
 
     pub fn group_dn(&self, name: &str) -> LResult<String> {
@@ -171,7 +210,7 @@ impl Ldap {
     /// Make sure the OUs and the default password policy exist.
     pub async fn ensure_base(&self) -> LResult<()> {
         let mut ldap = self.admin().await?;
-        for ou in ["users", "groups", "nodes", "policies"] {
+        for ou in ["users", "guests", "groups", "nodes", "policies"] {
             let dn = format!("ou={ou},{}", self.base);
             Self::ensure_entry(
                 &mut ldap,
@@ -311,28 +350,132 @@ impl Ldap {
     /// Permanent ppolicy lock (deactivation): blocks SSH / VPN / portal binds.
     pub async fn lock(&self, username: &str) -> LResult<()> {
         let dn = self.user_dn(username)?;
+        self.lock_dn(&dn).await
+    }
+
+    pub async fn unlock(&self, username: &str) -> LResult<()> {
+        let dn = self.user_dn(username)?;
+        self.unlock_dn(&dn).await
+    }
+
+    async fn lock_dn(&self, dn: &str) -> LResult<()> {
         let rc = self
             .modify(
-                &dn,
+                dn,
                 vec![Mod::Replace("pwdAccountLockedTime".into(), set(vec![LOCKED_TIME.into()]))],
                 &[RC_NO_SUCH_OBJECT],
             )
             .await?;
         if rc == RC_NO_SUCH_OBJECT {
-            tracing::warn!("lock: no LDAP entry for {username}");
+            tracing::warn!("lock: no LDAP entry {dn}");
         }
         Ok(())
     }
 
-    pub async fn unlock(&self, username: &str) -> LResult<()> {
-        let dn = self.user_dn(username)?;
+    async fn unlock_dn(&self, dn: &str) -> LResult<()> {
         self.modify(
-            &dn,
+            dn,
             vec![Mod::Delete("pwdAccountLockedTime".into(), HashSet::new())],
             &[RC_NO_SUCH_ATTRIBUTE, RC_NO_SUCH_OBJECT],
         )
         .await
         .map(|_| ())
+    }
+
+    pub async fn delete_guest(&self, username: &str) -> LResult<()> {
+        let dn = self.guest_dn(username)?;
+        self.delete_entry(&dn).await
+    }
+
+    /// Create or update a guest entry. `password_hash` is the `{ARGON2}` value (see [`guest_ldap_hash`]);
+    /// it replaces `userPassword` only when it differs (an unchanged password keeps ppolicy's failure
+    /// state). A missing entry is only created when a hash is given. `lock`: `Some(true)` = permanent
+    /// lock, `Some(false)` = remove any lock, `None` = leave as is (but a new entry is created unlocked).
+    pub async fn sync_guest(&self, guest: &LdapGuest, password_hash: Option<&str>, lock: Option<bool>) -> LResult<GuestSync> {
+        let dn = self.guest_dn(&guest.username)?;
+        if let Some(h) = password_hash
+            && !h.starts_with("{ARGON2}$argon2id$")
+        {
+            return Err(LdapErr::Invalid("guest password hash"));
+        }
+        let mail = guest.mail();
+        let mut ldap = self.admin().await?;
+        let res = ldap
+            .with_timeout(TIMEOUT)
+            .search(&dn, Scope::Base, "(objectClass=*)", vec!["mail", "userPassword", "pwdAccountLockedTime"])
+            .await?;
+        let current = if res.1.rc == RC_NO_SUCH_OBJECT {
+            None
+        } else {
+            let (entries, _) = res.success()?;
+            entries.into_iter().next().map(SearchEntry::construct)
+        };
+        let outcome = match current {
+            None => {
+                let Some(h) = password_hash else {
+                    let _ = ldap.unbind().await;
+                    return Ok(GuestSync::Skipped);
+                };
+                let mut attrs: Vec<(String, HashSet<String>)> = vec![
+                    ("objectClass".into(), set(vec!["inetOrgPerson".into(), "top".into()])),
+                    ("cn".into(), set(vec![guest.username.clone()])),
+                    ("sn".into(), set(vec![guest.username.clone()])),
+                    ("uid".into(), set(vec![guest.username.clone()])),
+                    ("userPassword".into(), set(vec![h.to_string()])),
+                ];
+                if let Some(m) = &mail {
+                    attrs.push(("mail".into(), set(vec![m.clone()])));
+                }
+                if lock == Some(true) {
+                    attrs.push(("pwdAccountLockedTime".into(), set(vec![LOCKED_TIME.into()])));
+                }
+                let res = ldap.with_timeout(TIMEOUT).add(&dn, attrs).await?;
+                check("add guest", res, &[])?;
+                tracing::info!("created LDAP guest entry {dn}");
+                GuestSync::Created
+            }
+            Some(entry) => {
+                let first = |k: &str| -> Option<String> {
+                    entry.attrs.get(k).and_then(|v| v.first().cloned()).or_else(|| {
+                        entry.bin_attrs.get(k).and_then(|v| v.first()).and_then(|b| String::from_utf8(b.clone()).ok())
+                    })
+                };
+                let mut mods: Vec<Mod<String>> = Vec::new();
+                if first("mail") != mail {
+                    mods.push(match &mail {
+                        Some(m) => Mod::Replace("mail".into(), set(vec![m.clone()])),
+                        None => Mod::Delete("mail".into(), HashSet::new()),
+                    });
+                }
+                if let Some(h) = password_hash
+                    && first("userPassword").as_deref() != Some(h)
+                {
+                    mods.push(Mod::Replace("userPassword".into(), set(vec![h.to_string()])));
+                }
+                let changed = !mods.is_empty();
+                if changed {
+                    let res = ldap.with_timeout(TIMEOUT).modify(&dn, mods).await?;
+                    check("modify guest", res, &[])?;
+                }
+                // Separate modify: a password change may make ppolicy clear lock state.
+                let locked_now = first("pwdAccountLockedTime");
+                let lock_mod = match lock {
+                    Some(true) if changed || locked_now.as_deref() != Some(LOCKED_TIME) => {
+                        Some(Mod::Replace("pwdAccountLockedTime".into(), set(vec![LOCKED_TIME.into()])))
+                    }
+                    Some(false) if locked_now.is_some() => Some(Mod::Delete("pwdAccountLockedTime".into(), HashSet::new())),
+                    _ => None,
+                };
+                let lock_changed = lock_mod.is_some();
+                if let Some(m) = lock_mod {
+                    let res = ldap.with_timeout(TIMEOUT).modify(&dn, vec![m]).await?;
+                    check("modify guest lock", res, &[RC_NO_SUCH_ATTRIBUTE])?;
+                }
+                if changed || lock_changed { GuestSync::Updated } else { GuestSync::Unchanged }
+            }
+        };
+        let _ = ldap.unbind().await;
+        Ok(outcome)
     }
 
     /// Create or replace a posixGroup (no secrets in groups, so replace attributes freely).
@@ -457,5 +600,43 @@ impl Ldap {
         let _ = ldap.unbind().await;
         check("modify olcAccess", res, &[])?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_dns() {
+        let l = Ldap::new("ldapi://x", "dc=example,dc=org");
+        assert_eq!(l.guest_dn("guest12").unwrap(), "cn=guest12,ou=guests,dc=example,dc=org");
+        assert!(l.guest_dn("alice").is_err());
+        assert!(l.guest_dn("guest").is_err());
+        assert!(l.guest_dn("guest1,ou=users").is_err());
+        assert!(l.guest_dn(&format!("guest{}", "1".repeat(30))).is_err());
+        assert_eq!(l.user_dn("guest12").unwrap(), "cn=guest12,ou=users,dc=example,dc=org");
+    }
+
+    #[test]
+    fn guest_hashes() {
+        let phc = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2g";
+        assert_eq!(guest_ldap_hash(phc).as_deref(), Some(format!("{{ARGON2}}{phc}").as_str()));
+        assert_eq!(guest_ldap_hash("pbkdf2_sha256$600000$salt$abc"), None);
+        assert_eq!(guest_ldap_hash(""), None);
+        assert_eq!(guest_ldap_hash("{SSHA}abc"), None);
+        // a real hash round-trips through the LDAP verifier
+        let h = crate::crypto::hash_password("correct horse battery").unwrap();
+        let ldap = guest_ldap_hash(&h).unwrap();
+        assert!(crate::crypto::verify_ldap_hash("correct horse battery", &ldap));
+        assert!(!crate::crypto::verify_ldap_hash("wrong", &ldap));
+    }
+
+    #[test]
+    fn guest_mail() {
+        let g = |e: &str| LdapGuest { username: "guest1".into(), email: e.into() }.mail();
+        assert_eq!(g(" a@b.org ").as_deref(), Some("a@b.org"));
+        assert_eq!(g(""), None);
+        assert_eq!(g("not an email"), None);
     }
 }

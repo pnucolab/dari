@@ -10,6 +10,10 @@
     let created = $state(false);
     let hasVpn = $derived(created || !!data.user?.vpn);
 
+    // VPN username: the Linux username, or the guest ID of a guest account
+    let vpnName = $derived(data.user?.linux?.username ?? data.user?.username ?? '');
+    let isGuest = $derived(!!data.user?.is_guest && !data.user?.linux);
+
     let qr = $state(null);
     let show_qr = $state(false);
 
@@ -75,6 +79,13 @@
 </table>
 
 {@html i18n.t('user.vpn_content_4')}
+
+{#if isGuest}
+<Alert color="blue" class="mb-4">
+    {#snippet icon()}<Icon name="info-circle-solid" class="w-5 h-5" />{/snippet}
+    <span>{i18n.t('user.vpn_guest_note')}</span>
+</Alert>
+{/if}
 
 </section>
 
@@ -146,7 +157,7 @@
 
 {i18n.t(`user.vpn_openvpn_content_5`)}
 
-- Username: {i18n.t(`user.vpn_openvpn_content_6`)}
+- Username: {i18n.t(`user.vpn_openvpn_content_6`)} ({i18n.t(`user.vpn_username_is`)} <code>{vpnName}</code>)
 - Password: {i18n.t(`user.vpn_openvpn_content_7`)}
 
 {@html i18n.t('user.vpn_openvpn_content_8')}

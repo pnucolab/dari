@@ -9,7 +9,7 @@ use sqlx::{FromRow, PgConnection, PgExecutor};
 
 use crate::error::{ApiError, ApiResult};
 use crate::jobs;
-use crate::ldap::LdapUser;
+use crate::ldap::{GuestSync, LdapGuest, LdapUser, guest_ldap_hash};
 use crate::state::AppState;
 
 /// Ninja `UserSchema` shape (+ `mfa_enabled`).
@@ -25,6 +25,8 @@ pub struct UserOut {
     pub is_active: bool,
     pub is_staff: bool,
     pub mfa_enabled: bool,
+    /// Guest account (`guestN`): no Linux account; VPN / SSO with the portal username.
+    pub is_guest: bool,
 }
 
 #[derive(Serialize)]
@@ -68,6 +70,7 @@ struct UserRow {
     is_groupadmin: bool,
     is_active: bool,
     is_staff: bool,
+    is_guest: bool,
     has_guest: bool,
     institute: Option<String>,
     date_of_birth: Option<NaiveDate>,
@@ -109,12 +112,13 @@ impl From<UserRow> for UserOut {
             is_active: r.is_active,
             is_staff: r.is_staff,
             mfa_enabled: r.has_secret,
+            is_guest: r.is_guest,
         }
     }
 }
 
 const USER_SELECT: &str = "SELECT u.username, u.email, u.date_joined, u.name, u.sta, u.date_expire, u.date_removal,
-        u.is_groupadmin, u.is_active, u.is_staff,
+        u.is_groupadmin, u.is_active, u.is_staff, (u.kind = 'guest') AS is_guest,
         (g.user_id IS NOT NULL) AS has_guest, g.institute, g.date_of_birth, g.mobile, g.reference,
         (v.user_id IS NOT NULL) AS has_vpn, (v.totp_secret_enc IS NOT NULL) AS has_secret,
         l.username AS linux_username, l.uid AS linux_uid, lg.name AS linux_group
@@ -185,14 +189,69 @@ pub async fn ldap_set_password(st: &AppState, acct: &Account, password: &str) ->
     Ok(())
 }
 
-/// Full VPN revoke: drop the row (secret), agent deletes /etc/qr/<user> and kills sessions.
-pub async fn revoke_vpn(conn: &mut PgConnection, user_id: i64, linux_username: Option<&str>) -> sqlx::Result<bool> {
+/// Name a user has on the VPN: `/etc/qr/<name>`, OpenVPN common name, policy `acl` and the LDAP bind
+/// (`cn=<name>,ou=users` or `cn=<name>,ou=guests`). Regular users: their Linux username; guests
+/// without a Linux account: the portal username (`guestN`). `None`: the user cannot use the VPN.
+pub fn vpn_name_of(kind: &str, username: &str, linux_username: Option<&str>) -> Option<String> {
+    match linux_username {
+        Some(l) => Some(l.to_string()),
+        None if kind == "guest" && crate::validate::is_guest_username(username) && crate::validate::is_valid_username(username) => {
+            Some(username.to_string())
+        }
+        None => None,
+    }
+}
+
+/// SQL expression of [`vpn_name_of`] for `users u LEFT JOIN linux_accounts l`.
+pub const VPN_NAME_SQL: &str =
+    "COALESCE(l.username, CASE WHEN u.kind = 'guest' AND u.username ~ '^guest[0-9]{1,26}$' THEN u.username END)";
+
+pub async fn vpn_name<'e>(ex: impl PgExecutor<'e>, user_id: i64) -> sqlx::Result<Option<String>> {
+    let row: Option<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT u.kind, u.username, l.username FROM users u LEFT JOIN linux_accounts l ON l.user_id = u.id WHERE u.id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(ex)
+    .await?;
+    Ok(row.and_then(|(kind, username, linux)| vpn_name_of(&kind, &username, linux.as_deref())))
+}
+
+/// Full VPN revoke: drop the row (secret), agent deletes /etc/qr/<name> and kills sessions.
+/// `vpn_name` from [`vpn_name`].
+pub async fn revoke_vpn(conn: &mut PgConnection, user_id: i64, vpn_name: Option<&str>) -> sqlx::Result<bool> {
     let deleted = sqlx::query("DELETE FROM vpn WHERE user_id = $1").bind(user_id).execute(&mut *conn).await?.rows_affected() > 0;
-    if let Some(name) = linux_username {
+    if let Some(name) = vpn_name {
         jobs::enqueue(&mut *conn, jobs::AGENT, jobs::VPN_REVOKE, json!({ "username": name })).await?;
         jobs::policy_sync(&mut *conn).await?;
     }
     Ok(deleted)
+}
+
+/// Mirror a guest into `ou=guests` from the DB row (read through `conn`, so uncommitted changes of the
+/// caller's transaction count): mail and `userPassword` (= `{ARGON2}` + users.password_hash).
+/// `lock`: see [`crate::ldap::Ldap::sync_guest`]; inactive guests are always locked.
+/// Not a guest / unknown user: `Ok(None)`.
+pub async fn sync_guest_ldap(
+    conn: &mut PgConnection,
+    ldap: &crate::ldap::Ldap,
+    user_id: i64,
+    lock: Option<bool>,
+) -> ApiResult<Option<GuestSync>> {
+    let row: Option<(String, String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT username, email, password_hash, is_active FROM users WHERE id = $1 AND kind = 'guest'",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((username, email, hash, active)) = row else { return Ok(None) };
+    if !crate::validate::is_guest_username(&username) || !crate::validate::is_valid_username(&username) {
+        tracing::warn!("guest {username:?} has no valid guest name; not mirrored to LDAP");
+        return Ok(None);
+    }
+    let ldap_hash = hash.as_deref().and_then(guest_ldap_hash);
+    let lock = if active { lock } else { Some(true) };
+    let r = ldap.sync_guest(&LdapGuest { username, email }, ldap_hash.as_deref(), lock).await?;
+    Ok(Some(r))
 }
 
 pub fn today() -> NaiveDate {
@@ -213,11 +272,14 @@ pub async fn deactivate(conn: &mut PgConnection, ldap: &crate::ldap::Ldap, user_
         .execute(&mut *conn)
         .await?;
     let acct = account(&mut *conn, user_id).await?;
-    revoke_vpn(conn, user_id, acct.as_ref().map(|a| a.username.as_str())).await?;
+    let name = vpn_name(&mut *conn, user_id).await?;
+    revoke_vpn(conn, user_id, name.as_deref()).await?;
     crate::web::session::delete_all_for_user(&mut *conn, user_id).await?;
     if let Some(a) = &acct {
         ldap.lock(&a.username).await?;
     }
+    // guests: lock the ou=guests entry (no-op for regular users)
+    sync_guest_ldap(conn, ldap, user_id, Some(true)).await?;
     Ok(())
 }
 
@@ -276,6 +338,16 @@ mod tests {
         assert!(!is_valid_logo("data:text/html;base64,PGh0bWw+"));
         assert!(!is_valid_logo("data:image/png;base64,abc\"onerror"));
         assert!(!is_valid_logo("https://example.org/logo.png"));
+    }
+
+    #[test]
+    fn vpn_names() {
+        assert_eq!(vpn_name_of("regular", "alice@x", Some("alice")).as_deref(), Some("alice"));
+        assert_eq!(vpn_name_of("guest", "guest7", None).as_deref(), Some("guest7"));
+        assert_eq!(vpn_name_of("guest", "guest7", Some("bob")).as_deref(), Some("bob"));
+        assert_eq!(vpn_name_of("regular", "carol", None), None);
+        assert_eq!(vpn_name_of("guest", "visitor", None), None);
+        assert_eq!(vpn_name_of("guest", "guest", None), None);
     }
 
     #[test]

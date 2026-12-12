@@ -6,8 +6,8 @@
 #  2. First start: builds cn=config and the base entry.
 #  3. Every start: brings cn=config and the tree up to date (idempotent, also upgrades existing
 #     installs in place): argon2 + ppolicy modules, {ARGON2} hashing, PQ-only TLS 1.3, peercred
-#     ACLs for root (uid 0) and dari (uid 10001), size limits, ppolicy overlay, ou=users/groups/
-#     nodes/policies and the default password policy. This runs against a private ldapi socket so
+#     ACLs for root (uid 0) and dari (uid 10001), size limits, ppolicy overlay, ou=users/guests/
+#     groups/nodes/policies and the default password policy. This runs against a private ldapi socket so
 #     nobody can connect before the directory is upgraded.
 #  4. Runs slapd in the foreground: LDAPS on 636 and ldapi in the shared ldap_run volume.
 set -euo pipefail
@@ -221,9 +221,10 @@ dn: $mdb
 changetype: modify
 add: olcAccess
 olcAccess: {0}to * by dn.exact=$PEER_ROOT manage by dn.exact=$PEER_DARI manage by * break
-olcAccess: {1}to attrs=userPassword,shadowLastChange by self =w by anonymous auth by * none
-olcAccess: {2}to dn.base="$LDAP_BASE_DN" by users search by * none
-olcAccess: {3}to * by * none
+olcAccess: {1}to dn.subtree="ou=guests,$LDAP_BASE_DN" attrs=userPassword,shadowLastChange,pwdAccountLockedTime by anonymous auth by * none
+olcAccess: {2}to attrs=userPassword,shadowLastChange by self =w by anonymous auth by * none
+olcAccess: {3}to dn.base="$LDAP_BASE_DN" by users search by * none
+olcAccess: {4}to * by * none
 EOF
         else
             lmodify <<EOF

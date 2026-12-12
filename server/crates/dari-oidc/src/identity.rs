@@ -30,6 +30,9 @@ pub struct UserClaims {
     pub group_names: Vec<String>,
     /// Whether the user has a TOTP secret enrolled (needed for clients with `require_mfa`).
     pub mfa_enrolled: bool,
+    /// Guest account (created and vetted by an administrator, no Linux account / groups). Guests may
+    /// sign in without a verified email; tokens carry `dari_guest: true`.
+    pub is_guest: bool,
 }
 
 /// Implemented by the host binary.

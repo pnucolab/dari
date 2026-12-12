@@ -356,6 +356,13 @@ pub async fn login(
         )
         .await?;
     }
+    if u.kind == "guest" {
+        // Mirror the (possibly just re-hashed) password into ou=guests for VPN binds; creates the entry
+        // for guests imported with a legacy hash. Best effort: the portal login does not need LDAP.
+        if let Err(e) = common::sync_guest_ldap(&mut tx, &st.ldap, u.id, None).await {
+            tracing::warn!("cannot sync LDAP entry of guest {username}: {e:?}");
+        }
+    }
     db::add_log(&mut *tx, u.id, "Portal", "Login successful.").await?;
     tx.commit().await?;
     tracing::info!("portal user {username} logged in");
@@ -615,15 +622,24 @@ pub async fn reset_password(
     else {
         return Err(ApiError::bad("invalid_token"));
     };
-    let Some(acct) = common::account(&mut *tx, user_id).await? else {
-        return Err(ApiError::bad("invalid_token"));
-    };
-    check_password_policy(&new_password, &acct.username).map_err(weak)?;
-    common::ldap_set_password(&st, &acct, &new_password).await?;
+    let (kind, username): (String, String) = sqlx::query_as("SELECT kind, username FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if kind == "guest" {
+        check_password_policy(&new_password, &username).map_err(weak)?;
+        set_guest_password(&mut tx, &st, user_id, &new_password).await?;
+    } else {
+        let Some(acct) = common::account(&mut *tx, user_id).await? else {
+            return Err(ApiError::bad("invalid_token"));
+        };
+        check_password_policy(&new_password, &acct.username).map_err(weak)?;
+        common::ldap_set_password(&st, &acct, &new_password).await?;
+    }
     session::delete_all_for_user(&mut *tx, user_id).await?;
     db::add_log(&mut *tx, user_id, "Portal", "Password reset via email.").await?;
     tx.commit().await?;
-    tracing::info!("user {} reset the password via email", acct.username);
+    tracing::info!("user {username} reset the password via email");
     Ok(success())
 }
 
@@ -675,8 +691,7 @@ pub async fn change_password(
 
     let mut tx = st.pool.begin().await?;
     if user.is_guest() {
-        let h = crypto::hash_password(&new)?;
-        sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1").bind(user.id).bind(h).execute(&mut *tx).await?;
+        set_guest_password(&mut tx, &st, user.id, &new).await?;
     } else if let Some(a) = &acct {
         common::ldap_set_password(&st, a, &new).await?;
     }
@@ -690,6 +705,19 @@ pub async fn change_password(
     tx.commit().await?;
     st.limits.password_ok(user.id);
     Ok(success())
+}
+
+/// Guest password: argon2id hash into users.password_hash and the same hash into the ou=guests
+/// entry (created if missing), inside the caller's transaction (LDAP failure = rollback).
+pub async fn set_guest_password(conn: &mut PgConnection, st: &Shared, user_id: i64, password: &str) -> ApiResult<()> {
+    let h = crypto::hash_password(password)?;
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1 AND kind = 'guest'")
+        .bind(user_id)
+        .bind(h)
+        .execute(&mut *conn)
+        .await?;
+    common::sync_guest_ldap(conn, &st.ldap, user_id, None).await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------

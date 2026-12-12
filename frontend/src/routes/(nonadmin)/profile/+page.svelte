@@ -93,10 +93,10 @@
     </div>
 </Card>
 
-{#if user.linux}
+{#if user.linux || user.is_guest}
 <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
     <h1>{i18n.t('user.password_change')}</h1>
-    <p class="text-gray-600 mb-4">{i18n.t('user.password_change_description')}</p>
+    <p class="text-gray-600 mb-4">{i18n.t(user.is_guest && !user.linux ? 'user.password_change_description_guest' : 'user.password_change_description')}</p>
 
     <form onsubmit={handlePasswordSubmit}>
         <div class="grid gap-4">

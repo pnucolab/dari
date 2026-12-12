@@ -8,8 +8,8 @@ use ipnet::IpNet;
 use sqlx::PgPool;
 
 use crate::acl::{AclServer, build_acls};
-use crate::ldap::{Ldap, LdapUser};
-use crate::validate::{is_valid_groupname, is_valid_shell, is_valid_username};
+use crate::ldap::{GuestSync, Ldap, LdapGuest, LdapUser, guest_ldap_hash};
+use crate::validate::{is_guest_username, is_valid_groupname, is_valid_shell, is_valid_username};
 
 /// Regenerate olcAccess from the servers table.
 pub async fn regenerate_acls(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<()> {
@@ -72,6 +72,56 @@ pub struct ResyncReport {
     pub users_deleted: usize,
     pub groups_synced: usize,
     pub groups_deleted: usize,
+    pub guests: GuestReport,
+}
+
+#[derive(Default, Debug)]
+pub struct GuestReport {
+    pub created: usize,
+    pub updated: usize,
+    /// Guests whose DB hash is still a legacy Django pbkdf2 hash: no entry until their next portal login.
+    pub pending_legacy: usize,
+    pub deleted: usize,
+}
+
+/// Mirror every guest into `ou=guests` (DB is authoritative for guest passwords): create missing
+/// entries for guests with argon2 hashes, fix mail / userPassword, lock inactive guests, delete
+/// entries of guests that no longer exist. Locks of active guests are left alone (ppolicy lockouts).
+pub async fn sync_guests(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<GuestReport> {
+    let mut report = GuestReport::default();
+    let guests: Vec<(String, String, Option<String>, bool)> =
+        sqlx::query_as("SELECT username, email, password_hash, is_active FROM users WHERE kind = 'guest' ORDER BY id")
+            .fetch_all(pool)
+            .await?;
+    let mut wanted = HashSet::new();
+    for (username, email, hash, active) in guests {
+        if !is_valid_username(&username) || !is_guest_username(&username) {
+            continue;
+        }
+        wanted.insert(username.clone());
+        let ldap_hash = hash.as_deref().and_then(guest_ldap_hash);
+        let lock = (!active).then_some(true);
+        match ldap.sync_guest(&LdapGuest { username, email }, ldap_hash.as_deref(), lock).await? {
+            GuestSync::Created => report.created += 1,
+            GuestSync::Updated => report.updated += 1,
+            GuestSync::Unchanged => {}
+            GuestSync::Skipped => report.pending_legacy += 1,
+        }
+    }
+    for cn in ldap.list_cns("guests").await? {
+        if !wanted.contains(&cn) && is_guest_username(&cn) && is_valid_username(&cn) {
+            ldap.delete_guest(&cn).await?;
+            report.deleted += 1;
+        }
+    }
+    if report.pending_legacy > 0 {
+        tracing::warn!(
+            "{} guest(s) still have a legacy (pbkdf2) password hash: their LDAP entry (VPN) is created at their next portal login",
+            report.pending_legacy
+        );
+    }
+    tracing::info!("LDAP guest sync: {report:?}");
+    Ok(report)
 }
 
 /// Recreate missing entries and fix attributes; delete entries that are not in the DB.
@@ -136,6 +186,8 @@ pub async fn resync(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<ResyncReport> 
             report.groups_deleted += 1;
         }
     }
+
+    report.guests = sync_guests(pool, ldap).await?;
 
     let server_ids: HashSet<String> = sqlx::query_scalar::<_, i64>("SELECT id FROM servers")
         .fetch_all(pool)

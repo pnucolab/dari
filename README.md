@@ -123,8 +123,17 @@ See [.env.example](.env.example). Main variables:
 - **Regular users** have a Linux account (uid ≥ 70000) and an LDAP entry; the LDAP password is the
   only password (portal, SSH, VPN). Hashes are `{ARGON2}` (argon2id); old `{SSHA}` hashes keep
   working and are re-hashed at the next portal login.
-- **Guests** have no Linux account; their password hash is stored in the database.
-- **Deactivation** (expiry or admin) locks the LDAP entry (`pwdAccountLockedTime`), revokes VPN
+- **Guests** (`guest<N>`, created by admins under Admin > Users) have no Linux account and never
+  appear on compute/storage nodes, but can use the **VPN** and **SSO**. Their password hash
+  (argon2id) is stored in the database and mirrored as `{ARGON2}` into `cn=guest<N>,ou=guests,<base>`
+  (an `inetOrgPerson` without `posixAccount`; node ACLs cover only `ou=users`/`ou=groups`, and
+  guests cannot write their own LDAP password). Every password write (creation, admin reset,
+  `/api/password`) updates both; `dari serve` re-mirrors all guests at start and on
+  Admin > LDAP resync. Guests imported from DARI 1.x still have a Django pbkdf2 hash, which LDAP
+  cannot verify: their entry is created at their next portal login (the start log counts them).
+  An e-mail address entered by an admin counts as verified.
+- **Deactivation** (expiry or admin) locks the LDAP entry (`pwdAccountLockedTime`, also for
+  guests in `ou=guests`), revokes VPN
   access (OTP file removed, sessions killed) and ends portal sessions. Six months after expiry the
   home directory is archived to `/mnt/archive` and the account is removed (daily at 00:00).
 - Password policy: 12–256 characters, not the username, not a common password. LDAP locks an
@@ -136,13 +145,17 @@ For users:
 
 1. Portal > VPN: enable OTP and scan the QR code (Google Authenticator, FreeOTP, …).
 2. Download the profile (logged in; `GET /api/vpn/profile`).
-3. Connect with a client that meets the requirements above: username = Linux username,
-   password = LDAP password, then the 6-digit OTP at the challenge prompt.
+3. Connect with a client that meets the requirements above: username = Linux username (guests:
+   their guest ID, e.g. `guest3`), password = LDAP / portal password, then the 6-digit OTP at the
+   challenge prompt.
 
 Details:
 
-- PAM stack: `vpn/scripts/ldap-auth.sh` (simple bind as the user over ldapi; ppolicy applies) +
+- PAM stack: `vpn/scripts/ldap-auth.sh` (simple bind as `cn=<user>,ou=users`, and if that fails
+  with invalid credentials / no such object, as `cn=<user>,ou=guests`, over ldapi; ppolicy applies) +
   `pam_google_authenticator` (`/etc/qr/<user>`, rate limit, no code reuse).
+- The VPN name is the Linux username; guests without a Linux account use their guest ID
+  (`/etc/qr/guest<N>`, OpenVPN common name, policy `acl`).
 - After login the server issues a session token (`auth-gen-token`): reconnects and hourly key
   renegotiation don't ask for the OTP until `VPN_SESSION_LIFETIME`. `client-connect.sh` rejects a
   user whose `/etc/qr/<user>` is gone, so revoked users can't reconnect with a token; the agent also
@@ -151,7 +164,7 @@ Details:
 - Forwarding policy: new flows from the tunnel are dropped unless the pair (client IP, server IP)
   is in the ipset `vpn_allow`, rebuilt every 5 s from the OpenVPN status and
   `db/vpn_policy/acl` (written by the agent: servers without group restriction plus servers whose
-  allowed groups contain the user). Traffic to managed servers is masqueraded. `VPN_NAT_HOSTS` are
+  allowed groups contain the user; guests have no groups and reach only the unrestricted servers). Traffic to managed servers is masqueraded. `VPN_NAT_HOSTS` are
   reachable on 80/443 for everyone.
 - PKI (`db/vpn_pki`): ML-DSA-65 CA (10 years), server certificate (825 days, renewed
   automatically), tls-crypt key, token secret, all generated with `openssl`/`openvpn`.
@@ -164,7 +177,11 @@ Details:
 - Clients are managed in **Admin > OAuth clients** (secret shown once). Authorization code flow with
   **PKCE S256 required**, exact redirect URI match, refresh token rotation with reuse detection.
 - Per client: require MFA (TOTP of the VPN enrolment), skip consent, restrict to groups.
-- Scopes: `openid`, `profile`, `email`, `groups` (Linux group names); `dari:admin` claim for staff.
+- Scopes: `openid`, `profile`, `email`, `groups` (Linux group names); `dari_admin: true` claim for
+  staff.
+- Access: active account and a verified e-mail address — or a **guest** account (admin-vetted):
+  guests get `preferred_username` = guest ID, `groups: []`, a truthful `email_verified` and the claim
+  `dari_guest: true`. Clients restricted to groups stay closed to guests (they have no groups).
 
 ## Compute and storage nodes
 

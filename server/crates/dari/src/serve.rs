@@ -67,6 +67,9 @@ async fn ldap_bootstrap(st: Shared) {
             }
         }
     }
+    if let Err(e) = ldapsync::sync_guests(&st.pool, &st.ldap).await {
+        tracing::warn!("LDAP guest sync failed: {e:#}");
+    }
     if let Err(e) = jobs::regen_acl(&st.pool).await {
         tracing::warn!("cannot enqueue ACL regeneration: {e}");
     }

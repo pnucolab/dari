@@ -6,6 +6,7 @@ use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
+use super::common;
 use crate::crypto;
 use crate::db;
 use crate::error::{ApiError, ApiResult};
@@ -31,16 +32,21 @@ pub async fn qr(State(st): State<Shared>, Authed(s): Authed) -> ApiResult<Json<V
     if inserted == 0 {
         return Err(ApiError::conflict("already_enabled"));
     }
-    let linux: Option<String> = sqlx::query_scalar("SELECT username FROM linux_accounts WHERE user_id = $1")
-        .bind(user.id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    if linux.is_some() {
+    // Linux username, or the portal username of a guest (`guestN`)
+    let name = common::vpn_name(&mut *tx, user.id).await?;
+    if name.is_some() {
         jobs::enqueue(&mut *tx, jobs::AGENT, jobs::VPN_WRITE_SECRET, json!({ "user_id": user.id })).await?;
         jobs::policy_sync(&mut *tx).await?;
     }
+    if user.is_guest() {
+        // make sure the ou=guests entry (VPN password check) exists; best effort, the login and
+        // `serve` start also create it
+        if let Err(e) = common::sync_guest_ldap(&mut tx, &st.ldap, user.id, None).await {
+            tracing::warn!("cannot sync LDAP entry of guest {}: {e:?}", user.username);
+        }
+    }
     db::add_log(&mut *tx, user.id, "VPN", "OTP enrolled.").await?;
-    let account = linux.as_deref().unwrap_or(&user.username);
+    let account = name.as_deref().unwrap_or(&user.username);
     let qr = totp::qr_svg_data_url(&totp::otpauth_uri(account, &secret))?;
     tx.commit().await?;
     Ok(Json(json!({ "success": true, "qr": qr })))
@@ -73,5 +79,9 @@ pub async fn ldap_resync(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<
         "users_deleted": report.users_deleted,
         "groups_synced": report.groups_synced,
         "groups_deleted": report.groups_deleted,
+        "guests_created": report.guests.created,
+        "guests_updated": report.guests.updated,
+        "guests_deleted": report.guests.deleted,
+        "guests_pending_legacy": report.guests.pending_legacy,
     })))
 }

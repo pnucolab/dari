@@ -55,6 +55,7 @@ olcLimits: {0}dn.exact="gidNumber=0+uidNumber=0,cn=peercred,cn=external,cn=auth"
 olcLimits: {1}dn.exact="gidNumber=10001+uidNumber=10001,cn=peercred,cn=external,cn=auth" size=unlimited time=unlimited
 olcLimits: {2}dn.onelevel="ou=nodes,${LDAP_BASE_DN}" size=unlimited time=unlimited
 olcAccess: {0}to * by dn.exact=gidNumber=0+uidNumber=0,cn=peercred,cn=external,cn=auth manage by dn.exact=gidNumber=10001+uidNumber=10001,cn=peercred,cn=external,cn=auth manage by * break
-olcAccess: {1}to attrs=userPassword,shadowLastChange by self =w by anonymous auth by * none
-olcAccess: {2}to dn.base="${LDAP_BASE_DN}" by users search by * none
-olcAccess: {3}to * by * none
+olcAccess: {1}to dn.subtree="ou=guests,${LDAP_BASE_DN}" attrs=userPassword,shadowLastChange,pwdAccountLockedTime by anonymous auth by * none
+olcAccess: {2}to attrs=userPassword,shadowLastChange by self =w by anonymous auth by * none
+olcAccess: {3}to dn.base="${LDAP_BASE_DN}" by users search by * none
+olcAccess: {4}to * by * none

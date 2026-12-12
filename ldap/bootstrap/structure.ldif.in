@@ -2,6 +2,11 @@ dn: ou=users,${LDAP_BASE_DN}
 objectClass: organizationalUnit
 ou: users
 
+dn: ou=guests,${LDAP_BASE_DN}
+objectClass: organizationalUnit
+ou: guests
+description: Guest accounts (inetOrgPerson only, no posixAccount: invisible to compute nodes) for VPN and SSO
+
 dn: ou=groups,${LDAP_BASE_DN}
 objectClass: organizationalUnit
 ou: groups

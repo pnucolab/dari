@@ -34,6 +34,11 @@ pub fn build_acls(base: &str, servers: &[AclServer]) -> anyhow::Result<Vec<Strin
     }
     let mut rules: Vec<String> = vec![
         format!("to * by dn.exact=\"{PEERCRED_ROOT}\" manage by dn.exact=\"{PEERCRED_DARI}\" manage by * break"),
+        // Guests: bind only. Their password is owned by the DB (users.password_hash, mirrored here by
+        // dari), so no self-write; guest entries are not readable by anyone else (default deny below).
+        format!(
+            "to dn.subtree=\"ou=guests,{base}\" attrs=userPassword,shadowLastChange,pwdAccountLockedTime by anonymous auth by * none"
+        ),
         "to attrs=userPassword,shadowLastChange,pwdAccountLockedTime by self =w by anonymous auth by * none".to_string(),
     ];
 
@@ -109,9 +114,10 @@ mod tests {
             acls,
             vec![
                 "{0}to * by dn.exact=\"gidNumber=0+uidNumber=0,cn=peercred,cn=external,cn=auth\" manage by dn.exact=\"gidNumber=10001+uidNumber=10001,cn=peercred,cn=external,cn=auth\" manage by * break",
-                "{1}to attrs=userPassword,shadowLastChange,pwdAccountLockedTime by self =w by anonymous auth by * none",
-                "{2}to dn.base=\"dc=example,dc=org\" by users search by * none",
-                "{3}to * by * none",
+                "{1}to dn.subtree=\"ou=guests,dc=example,dc=org\" attrs=userPassword,shadowLastChange,pwdAccountLockedTime by anonymous auth by * none",
+                "{2}to attrs=userPassword,shadowLastChange,pwdAccountLockedTime by self =w by anonymous auth by * none",
+                "{3}to dn.base=\"dc=example,dc=org\" by users search by * none",
+                "{4}to * by * none",
             ]
         );
     }
@@ -132,13 +138,15 @@ mod tests {
             AclServer { id: 4, ip: "10.0.0.4".parse().unwrap(), restricted: Some((vec![], vec![])) },
         ];
         let acls = build_acls(BASE, &servers).unwrap();
-        assert_eq!(acls[2], "{2}to dn.subtree=\"ou=users,dc=example,dc=org\" filter=(|(uid=alice)(uid=bob)) by dn.exact=\"cn=node-3,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.3 read by * break");
-        assert_eq!(acls[3], "{3}to dn.subtree=\"ou=groups,dc=example,dc=org\" filter=(|(cn=lab-a)) by dn.exact=\"cn=node-3,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.3 read by * break");
-        assert_eq!(acls[4], "{4}to dn.subtree=\"ou=users,dc=example,dc=org\" by dn.exact=\"cn=node-1,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.1 read by dn.exact=\"cn=node-2,ou=nodes,dc=example,dc=org\" peername.ipv6=fd00::2 read by * break");
-        assert_eq!(acls[5], "{5}to dn.subtree=\"ou=groups,dc=example,dc=org\" by dn.exact=\"cn=node-1,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.1 read by dn.exact=\"cn=node-2,ou=nodes,dc=example,dc=org\" peername.ipv6=fd00::2 read by * break");
-        assert_eq!(acls[6], "{6}to dn.base=\"dc=example,dc=org\" by users search by * none");
-        assert_eq!(acls[7], "{7}to * by * none");
-        assert_eq!(acls.len(), 8);
+        assert_eq!(acls[3], "{3}to dn.subtree=\"ou=users,dc=example,dc=org\" filter=(|(uid=alice)(uid=bob)) by dn.exact=\"cn=node-3,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.3 read by * break");
+        assert_eq!(acls[4], "{4}to dn.subtree=\"ou=groups,dc=example,dc=org\" filter=(|(cn=lab-a)) by dn.exact=\"cn=node-3,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.3 read by * break");
+        assert_eq!(acls[5], "{5}to dn.subtree=\"ou=users,dc=example,dc=org\" by dn.exact=\"cn=node-1,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.1 read by dn.exact=\"cn=node-2,ou=nodes,dc=example,dc=org\" peername.ipv6=fd00::2 read by * break");
+        assert_eq!(acls[6], "{6}to dn.subtree=\"ou=groups,dc=example,dc=org\" by dn.exact=\"cn=node-1,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.1 read by dn.exact=\"cn=node-2,ou=nodes,dc=example,dc=org\" peername.ipv6=fd00::2 read by * break");
+        assert_eq!(acls[7], "{7}to dn.base=\"dc=example,dc=org\" by users search by * none");
+        assert_eq!(acls[8], "{8}to * by * none");
+        assert_eq!(acls.len(), 9);
+        // node rules never cover ou=guests
+        assert!(!acls.iter().any(|a| a.contains("node-") && a.contains("ou=guests")));
         assert!(!acls.iter().any(|a| a.contains("evil") || a.contains("Bad")));
     }
 

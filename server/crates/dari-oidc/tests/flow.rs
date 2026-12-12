@@ -109,6 +109,7 @@ impl Env {
             group_ids: groups.iter().map(|g| g.0).collect(),
             group_names: groups.iter().map(|g| g.1.to_string()).collect(),
             mfa_enrolled: false,
+            is_guest: false,
         };
         {
             let mut u = id.users.lock().unwrap();

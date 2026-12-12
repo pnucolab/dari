@@ -17,7 +17,7 @@ use crate::crypto::{self, Keys};
 use crate::jobs::{self, Job};
 use crate::ldap::Ldap;
 use crate::totp;
-use crate::validate::is_valid_username;
+use crate::validate::{is_guest_username, is_valid_username};
 
 pub struct Agent {
     pub cfg: Config,
@@ -106,14 +106,16 @@ impl Agent {
     }
 
     async fn write_secret(self: &Arc<Self>, user_id: i64) -> anyhow::Result<()> {
-        let row: Option<(String, Option<Vec<u8>>, bool)> = sqlx::query_as(
-            "SELECT l.username, v.totp_secret_enc, u.is_active FROM vpn v
-             JOIN linux_accounts l ON l.user_id = v.user_id JOIN users u ON u.id = v.user_id WHERE v.user_id = $1",
-        )
+        // Linux username, or guestN for guests without a Linux account
+        let row: Option<(Option<String>, Option<Vec<u8>>, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {}, v.totp_secret_enc, u.is_active FROM vpn v
+             JOIN users u ON u.id = v.user_id LEFT JOIN linux_accounts l ON l.user_id = v.user_id WHERE v.user_id = $1",
+            common::VPN_NAME_SQL
+        )))
         .bind(user_id)
         .fetch_optional(&self.pool)
         .await?;
-        let Some((username, Some(enc), true)) = row else {
+        let Some((Some(username), Some(enc), true)) = row else {
             tracing::info!("write_secret: user {user_id} has no active VPN enrolment");
             return Ok(());
         };
@@ -124,19 +126,22 @@ impl Agent {
     pub async fn policy_sync(self: &Arc<Self>) -> anyhow::Result<()> {
         let servers: Vec<String> =
             sqlx::query_scalar("SELECT DISTINCT host(ip) FROM servers ORDER BY 1").fetch_all(&self.pool).await?;
-        let acl: Vec<(String, String)> = sqlx::query_as(
-            "SELECT DISTINCT l.username, host(s.ip)
+        // Guests without a Linux account (VPN name guestN) have no groups: they reach the servers
+        // without a group restriction.
+        let acl: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT DISTINCT {name}, host(s.ip)
              FROM users u
-             JOIN linux_accounts l ON l.user_id = u.id
+             LEFT JOIN linux_accounts l ON l.user_id = u.id
              JOIN vpn v ON v.user_id = u.id AND v.totp_secret_enc IS NOT NULL
              CROSS JOIN servers s
-             WHERE u.is_active AND (
+             WHERE u.is_active AND {name} IS NOT NULL AND (
                  NOT EXISTS (SELECT 1 FROM server_allowed_groups sg WHERE sg.server_id = s.id)
                  OR EXISTS (SELECT 1 FROM server_allowed_groups sg WHERE sg.server_id = s.id AND (
                      sg.group_id = l.group_id
                      OR sg.group_id IN (SELECT m.group_id FROM linux_group_members m WHERE m.username = l.username))))
              ORDER BY 1, 2",
-        )
+            name = common::VPN_NAME_SQL
+        )))
         .fetch_all(&self.pool)
         .await?;
         let (servers_txt, acl_txt) = vpn::policy_content(&servers, &acl);
@@ -195,15 +200,27 @@ impl Agent {
 
     /// Archive + delete home, delete LDAP entry and VPN secret, delete the user.
     async fn remove_user(self: &Arc<Self>, user_id: i64) -> anyhow::Result<()> {
-        let user: Option<(String, bool, bool)> =
-            sqlx::query_as("SELECT username, is_active, is_superuser FROM users WHERE id = $1")
+        let user: Option<(String, String, bool, bool)> =
+            sqlx::query_as("SELECT username, kind, is_active, is_superuser FROM users WHERE id = $1")
                 .bind(user_id)
                 .fetch_optional(&self.pool)
                 .await?;
-        let Some((username, active, superuser)) = user else { return Ok(()) };
+        let Some((username, kind, active, superuser)) = user else { return Ok(()) };
         if active || superuser {
             tracing::warn!("remove_user: {username} is active or superuser, skipped");
             return Ok(());
+        }
+        if kind == "guest" && is_guest_username(&username) && is_valid_username(&username) {
+            // ou=guests entry, and the VPN secret / sessions of a guest without a Linux account
+            self.ldap.delete_guest(&username).await?;
+            if common::vpn_name_of(&kind, &username, None).is_some() {
+                let name = username.clone();
+                self.blocking(move |a| {
+                    vpn::delete_secret(&a.cfg.qr_dir, &name)?;
+                    vpn::kill_sessions(&a.cfg.vpn_mgmt_dir, &name)
+                })
+                .await?;
+            }
         }
         if let Some(acct) = common::account(&self.pool, user_id).await? {
             let name = acct.username.clone();
@@ -243,14 +260,15 @@ impl Agent {
 
     /// One-time import of legacy /etc/qr/<name> files into `vpn.totp_secret_enc`.
     pub async fn totp_import(self: &Arc<Self>) -> anyhow::Result<()> {
-        let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
-            "SELECT v.user_id, u.username, l.username FROM vpn v JOIN users u ON u.id = v.user_id
+        let rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT v.user_id, u.kind, u.username, l.username FROM vpn v JOIN users u ON u.id = v.user_id
              LEFT JOIN linux_accounts l ON l.user_id = v.user_id WHERE v.totp_secret_enc IS NULL",
         )
         .fetch_all(&self.pool)
         .await?;
         let (mut imported, mut dropped) = (0, 0);
-        for (user_id, portal, linux) in rows {
+        for (user_id, kind, portal, linux) in rows {
+            let vpn_name = common::vpn_name_of(&kind, &portal, linux.as_deref());
             let mut secret = None;
             let mut found_name = None;
             for name in [linux.as_deref(), Some(portal.as_str())].into_iter().flatten() {
@@ -273,7 +291,7 @@ impl Agent {
                         .bind(enc)
                         .execute(&self.pool)
                         .await?;
-                    if let Some(l) = &linux {
+                    if let Some(l) = &vpn_name {
                         let (l2, s2) = (l.clone(), secret.clone());
                         self.blocking(move |a| vpn::write_secret(&a.cfg.qr_dir, &l2, &s2)).await?;
                         if found_name.as_deref() != Some(l.as_str())

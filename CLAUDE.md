@@ -49,6 +49,11 @@ Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend 
    `gidNumber=0+uidNumber=0,cn=peercred,cn=external,cn=auth` and `gidNumber=10001+uidNumber=10001,…`.
    dari regenerates the remaining mdb ACLs (per-node read access by `cn=node-<id>,ou=nodes` +
    `peername.ip`). Password checks = simple bind as the user (empty password rejected).
+   Guests (`users.kind='guest'`, `guest<N>`, no Linux account) live in `ou=guests` as
+   `inetOrgPerson` only (never visible to nodes); their `userPassword` = `{ARGON2}` +
+   `users.password_hash` (DB is authoritative; `common::sync_guest_ldap` mirrors it on every
+   password write / email change / (de)activation, `ldapsync::sync_guests` at `serve` start and
+   resync). ACL rule `{1}` makes guest passwords bind-only (no self-write).
 2. **Password hashes**: `{ARGON2}` (argon2id, computed in Rust); old `{SSHA}` still verifies and is
    re-hashed on portal login. ppolicy default policy `cn=default,ou=policies,<base>` (10 failures →
    15 min lock). **Deactivation = `pwdAccountLockedTime: 000001010000Z`**; reactivation deletes it.
@@ -56,14 +61,17 @@ Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend 
    Agent job kinds: `home.provision`, `home.rename`, `home.archive_remove`, `home.transfer`,
    `vpn.write_secret`, `vpn.revoke`, `vpn.policy_sync`, `lifecycle.daily`, `totp.import`.
 4. **VPN**: auth-pam plugin → PAM (`vpn/pam.d/openvpn`): `pam_exec` `vpn/scripts/ldap-auth.sh`
-   (ldapwhoami bind as the user over ldapi) + `pam_google_authenticator` (`/etc/qr/<user>`, root
+   (ldapwhoami bind as `cn=<user>,ou=users`, on rc 49/32 retried as `cn=<user>,ou=guests`, over
+   ldapi) + `pam_google_authenticator` (`/etc/qr/<user>`, root
    0400, written by the agent). `client-connect.sh` rejects users without `/etc/qr/<cn>` (also on
    session-token reconnects) and assigns fixed per-device IPs. Agent kills sessions via the
    management sockets `/run/openvpn/{udp,tcp}.sock` (volume `vpn_run`).
 5. **VPN forwarding policy**: `vpn/scripts/policy.sh` (root loop, 5 s) builds ipsets
    `dari_servers` (from `/vpn_policy/servers`, MASQUERADE) and `vpn_allow` (client IP, server IP
    pairs from the status files + `/vpn_policy/acl` lines `username ip`); FORWARD drops all other
-   new flows from `tun+`.
+   new flows from `tun+`. The VPN name of a user is the Linux username, for guests without one the
+   guest ID (`api::common::vpn_name` / `VPN_NAME_SQL`); guests reach only servers without group
+   restriction.
 6. **Nodes**: `compute-node/` and `storage-node/` Debian packages call `GET /api/node/config`,
    `POST /api/node/ldap-credential`, `POST /api/node/wireguard`, `GET /api/storage/config` with
    `Authorization: Bearer <key>`; NFS only over the WireGuard overlay (`WG_SUBNET`, PSK per pair).
@@ -75,8 +83,11 @@ Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend 
 ### Data flow
 - **Registration**: `/api/register` → users row + LDAP entry (`{ARGON2}`) → agent job
   `home.provision` (copy `/etc/skel`, chown, 0750). First user requires `INIT_TOKEN`.
-- **Login**: `POST /api/login` → regular users: LDAP bind; guests: DB argon2id/pbkdf2 hash → cookie
-  `dari_session` (DB stores SHA-256 of the token).
+- **Login**: `POST /api/login` → regular users: LDAP bind; guests: DB argon2id/pbkdf2 hash (pbkdf2
+  re-hashed to argon2id, then mirrored to `ou=guests`) → cookie `dari_session` (DB stores SHA-256
+  of the token).
+- **SSO**: OIDC access requires an active account with `email_verified || is_guest` (guests are
+  admin-vetted; claim `dari_guest: true`, no groups); admin-entered guest e-mails are marked verified.
 - **VPN enable**: `POST /api/qr` → secret encrypted in DB (`SECRET_KEY` → HKDF → XChaCha20-Poly1305)
   → agent `vpn.write_secret` writes `/etc/qr/<user>`.
 - **Lifecycle**: `lifecycle.daily` at 00:00 Asia/Seoul: deactivate expired (LDAP lock + VPN revoke +
@@ -158,7 +169,8 @@ vpn: `VPN_SUBNET`, `VPN_PUSH_ROUTES`, `VPN_NAT_HOSTS`, `VPN_SESSION_LIFETIME` (4
 caddy: `SITE_DOMAIN`, `SITE_ALIASES`, `CADDY_GLOBAL_OPTIONS`, `CADDY_TRUSTED_PROXIES`.
 
 ### LDAP layout
-- `ou=users` (`cn=<user>`, posixAccount + inetOrgPerson, uid/gid ≥ 70000), `ou=groups`
+- `ou=users` (`cn=<user>`, posixAccount + inetOrgPerson, uid/gid ≥ 70000), `ou=guests`
+  (`cn=guest<N>`, inetOrgPerson only: VPN binds of guests, invisible to nodes), `ou=groups`
   (posixGroup, `memberUid`), `ou=nodes` (`cn=node-<server id>` service accounts),
   `ou=policies` (`cn=default` ppolicy)
 - Limits: unlimited size for the peercred identities and `ou=nodes` (frontend default 500)

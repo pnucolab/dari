@@ -21,6 +21,7 @@ struct ClaimsRow {
     is_active: bool,
     is_staff: bool,
     mfa_enrolled: bool,
+    is_guest: bool,
 }
 
 impl IdentityProvider for Identity {
@@ -44,7 +45,7 @@ impl IdentityProvider for Identity {
         let pool = &self.0.pool;
         let row: Option<ClaimsRow> = sqlx::query_as(
             "SELECT u.id, COALESCE(l.username, u.username) AS username, u.name, u.email, u.email_verified, u.is_active,
-                    u.is_staff, EXISTS (SELECT 1 FROM vpn v WHERE v.user_id = u.id AND v.totp_secret_enc IS NOT NULL) AS mfa_enrolled
+                    u.is_staff, (u.kind = 'guest') AS is_guest, EXISTS (SELECT 1 FROM vpn v WHERE v.user_id = u.id AND v.totp_secret_enc IS NOT NULL) AS mfa_enrolled
              FROM users u LEFT JOIN linux_accounts l ON l.user_id = u.id WHERE u.id = $1",
         )
         .bind(user_id)
@@ -52,7 +53,7 @@ impl IdentityProvider for Identity {
         .await
         .map_err(|e| tracing::error!("user_claims: {e}"))
         .ok()?;
-        let ClaimsRow { id, username, name, email, email_verified, is_active, is_staff, mfa_enrolled } = row?;
+        let ClaimsRow { id, username, name, email, email_verified, is_active, is_staff, mfa_enrolled, is_guest } = row?;
         let groups = db::user_group_ids(pool, user_id)
             .await
             .map_err(|e| tracing::error!("user_claims groups: {e}"))
@@ -69,6 +70,8 @@ impl IdentityProvider for Identity {
             group_ids,
             group_names,
             mfa_enrolled,
+            // guests: preferred_username = guestN, no groups (no Linux account), `dari_guest: true`
+            is_guest,
         })
     }
 
