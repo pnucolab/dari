@@ -1,6 +1,7 @@
 <script>
     import { get } from '#lib/translations.js';
     import { onMount } from 'svelte';
+    import { get as apiGet } from '#lib/api.js';
     import { formatDate } from '#lib/utils.js';
     import {
         Table,
@@ -34,13 +35,12 @@
     });
 
     async function refreshLogs() {
-        const response = await fetch('?/logs', {
-            method: 'POST',
-            'body': '' 
-        });
-        const result = await response.json();
-        const result_json = JSON.parse(JSON.parse(result.data)[1]);
-        logs = result_json.items || result_json;
+        const response = await apiGet('logs?all=true');
+        if (!response.ok) {
+            logs = [];
+            return;
+        }
+        logs = response.data?.items || response.data || [];
     }
 </script>
 

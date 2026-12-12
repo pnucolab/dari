@@ -1,0 +1,116 @@
+//! `dari serve`: HTTP API + OIDC, serve-queue worker (mail, LDAP ACLs), scheduler.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use chrono::{Days, TimeZone};
+use serde_json::json;
+
+use crate::config::Config;
+use crate::jobs::{self, Job};
+use crate::state::{AppState, Shared};
+use crate::{db, ldapsync, mail, seoul_now, web};
+
+async fn handle_serve_job(st: Shared, job: Job) -> anyhow::Result<()> {
+    match job.kind.as_str() {
+        jobs::MAIL_SEND => mail::run_job(&st.pool, &st.cfg, &st.keys, &job.payload).await,
+        jobs::LDAP_ACL => ldapsync::regenerate_acls(&st.pool, &st.ldap).await,
+        jobs::LDAP_LOCK_INACTIVE => ldapsync::lock_inactive(&st.pool, &st.ldap).await,
+        other => anyhow::bail!("unknown job kind {other:?}"),
+    }
+}
+
+/// Enqueue `lifecycle.daily` once per day at 00:00 Asia/Seoul (and on start for today).
+async fn scheduler(st: Shared) {
+    loop {
+        let now = seoul_now();
+        let key = format!("lifecycle.daily:{}", now.date_naive());
+        if let Err(e) = jobs::enqueue_once(&st.pool, jobs::AGENT, jobs::LIFECYCLE_DAILY, &key, json!({})).await {
+            tracing::warn!("cannot schedule lifecycle job: {e}");
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            continue;
+        }
+        let next_midnight = now
+            .date_naive()
+            .checked_add_days(Days::new(1))
+            .and_then(|d| d.and_hms_opt(0, 0, 5))
+            .and_then(|dt| now.timezone().from_local_datetime(&dt).single());
+        let wait = next_midnight
+            .map(|t| (t - now).to_std().unwrap_or(Duration::from_secs(60)))
+            .unwrap_or(Duration::from_secs(3600));
+        tokio::time::sleep(wait.min(Duration::from_secs(3600))).await;
+    }
+}
+
+async fn housekeeping(st: Shared) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        st.limits.gc();
+        if let Err(e) = sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(&st.pool).await {
+            tracing::warn!("session cleanup failed: {e}");
+        }
+    }
+}
+
+/// LDAP may start after us: retry creating the base OUs, then regenerate ACLs once.
+async fn ldap_bootstrap(st: Shared) {
+    let mut delay = Duration::from_secs(2);
+    loop {
+        match st.ldap.ensure_base().await {
+            Ok(()) => break,
+            Err(e) => {
+                tracing::warn!("LDAP not ready ({e}); retrying in {}s", delay.as_secs());
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(60));
+            }
+        }
+    }
+    if let Err(e) = jobs::regen_acl(&st.pool).await {
+        tracing::warn!("cannot enqueue ACL regeneration: {e}");
+    }
+}
+
+pub async fn run(cfg: Config) -> anyhow::Result<()> {
+    cfg.require_full()?;
+    let pool = db::connect(&cfg, 16).await?;
+    db::migrate(&pool).await?;
+    crate::legacy::import_if_needed(&pool).await?;
+
+    let listen = cfg.listen;
+    let state: Shared = Arc::new(AppState::new(cfg, pool.clone())?);
+    state.proxies.resolve_now(&state.cfg.trusted_proxies).await;
+    state.proxies.spawn_refresh(state.cfg.trusted_proxies.clone());
+
+    if db::user_count(&pool).await? == 0 {
+        let token = state.cfg.init_token.clone().unwrap_or_else(crate::crypto::random_token);
+        if let Ok(mut g) = state.init_token.write() {
+            *g = Some(token.clone());
+        }
+        if state.cfg.init_token.is_some() {
+            tracing::warn!("no users yet: open {}/init and use INIT_TOKEN from the environment", state.cfg.public_url);
+        } else {
+            tracing::warn!("no users yet: open {}/init with INIT_TOKEN={token}", state.cfg.public_url);
+        }
+    }
+
+    let oidc = web::oidc_state_for(&state);
+    if let Err(e) = dari_oidc::ensure_signing_key(&oidc).await {
+        tracing::warn!("OIDC signing key not ready: {e}");
+    }
+
+    tokio::spawn(ldap_bootstrap(state.clone()));
+    let worker_state = state.clone();
+    tokio::spawn(jobs::run_worker(pool.clone(), jobs::SERVE, move |job| handle_serve_job(worker_state.clone(), job)));
+    tokio::spawn(scheduler(state.clone()));
+    tokio::spawn(housekeeping(state.clone()));
+
+    let app = web::app(state);
+    let listener = tokio::net::TcpListener::bind(listen).await.with_context(|| format!("binding {listen}"))?;
+    tracing::info!("dari serve listening on {listen}");
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(crate::shutdown_signal())
+        .await?;
+    Ok(())
+}

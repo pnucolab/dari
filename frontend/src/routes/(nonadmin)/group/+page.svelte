@@ -14,6 +14,7 @@
     } from '#lib/components/ui/index.js';
     import { refreshAll } from '$app/navigation';
     import { get } from '#lib/translations.js';
+    import { put } from '#lib/api.js';
 
     let { data } = $props();
 
@@ -27,13 +28,11 @@
     ));
 
     async function confirmGroupmod() {
-        const formData = new FormData();
-        let response;
-        formData.append('pk', editingGroup.pk);
-        formData.append('members', editingGroup.members);
-        response = await fetch('?/groupmod', {
-            method: 'POST',
-            body: formData,
+        const response = await put('group', {
+            pk: Number(editingGroup.pk),
+            name: editingGroup.name,
+            gid: Number(editingGroup.gid),
+            members: String(editingGroup.members ?? ''),
         });
         if (response.ok) {
             refreshAll();

@@ -1,6 +1,9 @@
 <script>
-    import { enhance } from '$app/forms';
+    import { goto } from '$app/navigation';
     import { get } from '#lib/translations.js';
+    import { post } from '#lib/api.js';
+    import { errorText } from '#lib/errors.js';
+    import { USERNAME_RE, MIN_PASSWORD, MAX_PASSWORD } from '#lib/utils.js';
     import {
         Card,
         Label,
@@ -10,7 +13,7 @@
         Alert,
     } from '#lib/components/ui/index.js';
 
-    let { data, form } = $props();
+    let { data } = $props();
 
     const i18n = get();
 
@@ -24,13 +27,14 @@
     let adminEmail = $state('');
     let adminPassword = $state('');
     let adminPasswordConfirm = $state('');
+    let initToken = $state('');
     // a key of the `init` namespace
     let step1Error = $state('');
 
     function goToStep2() {
         step1Error = '';
 
-        if (!/^[a-z][a-z0-9]{0,30}$/.test(adminUsername)) {
+        if (!USERNAME_RE.test(adminUsername)) {
             step1Error = 'init.error_username_format';
             return;
         }
@@ -38,7 +42,7 @@
             step1Error = 'init.error_username_guest';
             return;
         }
-        if (adminPassword.length < 8) {
+        if (adminPassword.length < MIN_PASSWORD || adminPassword.length > MAX_PASSWORD) {
             step1Error = 'init.error_password_length';
             return;
         }
@@ -46,16 +50,82 @@
             step1Error = 'init.error_password_mismatch';
             return;
         }
+        if (!initToken.trim()) {
+            step1Error = 'init.error_init_token';
+            return;
+        }
 
         currentStep = 2;
     }
 
-    function handleDefaultsSubmit() {
+    let success = $state(false);
+    /** @type {string | null} translated error message */
+    let error = $state(null);
+
+    const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/svg+xml'];
+
+    /** @param {File} file @returns {Promise<string>} data URL */
+    function readAsDataURL(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(file);
+        });
+    }
+
+    async function handleDefaultsSubmit(event) {
+        event.preventDefault();
+        const formdata = new FormData(event.currentTarget);
+        error = null;
         submitting = true;
-        return async ({ result, update }) => {
-            await update();
-            submitting = false;
+
+        // logo (optional): sent as a data URL
+        let logo = '';
+        const logoFile = formdata.get('logo');
+        if (logoFile instanceof File && logoFile.size > 0) {
+            if (!LOGO_TYPES.includes(logoFile.type)) {
+                error = i18n.t('init.error_logo');
+                submitting = false;
+                return;
+            }
+            logo = await readAsDataURL(logoFile);
+        }
+
+        const systemSettings = {
+            sitename: formdata.get('sitename') || '',
+            sitename_en: formdata.get('sitename_en') || '',
+            gid: formdata.get('gid') || '',
+            shell: formdata.get('shell') || '',
+            logo,
+            allowed_email_domains: formdata.get('allowed_email_domains') || '',
         };
+        // an admin is already logged in (only the system settings are missing): just save them
+        const response = data.user
+            ? await post('defaults', systemSettings)
+            : await post('init', {
+                init_token: initToken.trim(),
+                username: adminUsername,
+                name: adminName,
+                email: adminEmail,
+                password: adminPassword,
+                ...systemSettings,
+            });
+
+        if (!response.ok) {
+            submitting = false;
+            error = errorText(i18n, response.data?.error, 'init.error_failed', response.status);
+            return;
+        }
+
+        success = true;
+
+        // Auto-login with the new admin account (the server sets the session cookie)
+        if (!data.user) {
+            await post('login', { id: adminUsername, pw: adminPassword, agree: true });
+        }
+
+        await goto('/admin', { invalidateAll: true });
     }
 </script>
 
@@ -101,6 +171,11 @@
 
                     <div class="space-y-5">
                         <div class="space-y-2">
+                            <Label for="init_token" class="text-gray-700 font-medium">{i18n.t('init.init_token')}</Label>
+                            <Input type="password" id="init_token" bind:value={initToken} required autocomplete="off" class="text-base font-mono" />
+                            <p class="text-sm text-gray-500">{i18n.t('init.init_token_hint')}</p>
+                        </div>
+                        <div class="space-y-2">
                             <Label for="username" class="text-gray-700 font-medium">{i18n.t('init.username')}</Label>
                             <Input type="text" id="username" bind:value={adminUsername} required
                                    placeholder={i18n.t('init.username_placeholder')} class="text-base" />
@@ -116,7 +191,7 @@
                         </div>
                         <div class="space-y-2">
                             <Label for="password" class="text-gray-700 font-medium">{i18n.t('init.password')}</Label>
-                            <Input type="password" id="password" bind:value={adminPassword} required class="text-base" />
+                            <Input type="password" id="password" bind:value={adminPassword} required autocomplete="new-password" class="text-base" />
                             <p class="text-sm text-gray-500">{i18n.t('init.password_hint')}</p>
                         </div>
                         <div class="space-y-2">
@@ -139,15 +214,10 @@
                         <h3 class="text-2xl font-semibold text-gray-800 mb-2">{i18n.t('init.step_system')}</h3>
                     </div>
 
-                    <form method="POST" enctype="multipart/form-data" action="?/setup" use:enhance={handleDefaultsSubmit} class="space-y-5">
-                        <input type="hidden" name="admin_username" value={adminUsername} />
-                        <input type="hidden" name="admin_name" value={adminName} />
-                        <input type="hidden" name="admin_email" value={adminEmail} />
-                        <input type="hidden" name="admin_password" value={adminPassword} />
-
+                    <form onsubmit={handleDefaultsSubmit} class="space-y-5">
                         <div class="space-y-2">
                             <Label class="text-gray-700 font-medium">{i18n.t('init.logo')}</Label>
-                            <Fileupload name="logo" />
+                            <Fileupload name="logo" accept="image/png,image/jpeg,image/gif,image/svg+xml" />
                         </div>
                         <div class="space-y-2">
                             <Label class="text-gray-700 font-medium">{i18n.t('init.sitename')}</Label>
@@ -172,11 +242,11 @@
                             <p class="text-sm text-gray-500">{i18n.t('init.allowed_domains_hint')}</p>
                         </div>
 
-                        {#if form?.error}
-                        <Alert color="red" class="mt-4">{form.error_i18n ? i18n.t(form.error) : form.error}</Alert>
+                        {#if error}
+                        <Alert color="red" class="mt-4">{error}</Alert>
                         {/if}
 
-                        {#if form?.success}
+                        {#if success}
                         <Alert color="green" class="mt-4">{i18n.t('init.success')}</Alert>
                         {/if}
 

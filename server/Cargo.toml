@@ -1,0 +1,55 @@
+[workspace]
+resolver = "3"
+members = ["crates/dari", "crates/dari-oidc"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+
+[workspace.dependencies]
+dari-oidc = { path = "crates/dari-oidc" }
+axum = { version = "0.8.9", features = ["macros"] }
+tokio = { version = "1.54", features = ["full"] }
+tower = { version = "0.5.3", features = ["limit", "timeout"] }
+tower-http = { version = "0.7.1", features = ["trace", "set-header", "timeout", "limit"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate", "chrono", "json", "ipnet", "uuid"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+chrono = { version = "0.4.46", features = ["serde"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
+thiserror = "2.0.21"
+anyhow = "1.0.105"
+url = "2.5.9"
+base64 = "0.23.1"
+sha2 = "0.11.3"
+hmac = "0.13.0"
+subtle = "2.6.1"
+rand = "0.10.5"
+governor = "0.10.4"
+jsonwebtoken = { version = "12.0.0", features = ["rust_crypto"] }
+rsa = { version = "0.10.0", features = ["std"] }
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+argon2 = "0.6.0"
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
+hkdf = "0.13.0"
+chacha20poly1305 = "0.11.0"
+sha1 = "0.11.0"
+hex = "0.4.3"
+ipnet = "2.12.3"
+ldap3 = { version = "0.12.1", default-features = false }
+lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "builder", "hostname", "tokio1", "tokio1-rustls", "aws-lc-rs", "rustls-native-certs"] }
+reqwest = { version = "0.13.5", default-features = false }
+tar = { version = "0.4.46", default-features = false }
+flate2 = "1.1.11"
+rustix = { version = "1.1.6", features = ["fs", "process", "std"] }
+qrcodegen = "1.8.0"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

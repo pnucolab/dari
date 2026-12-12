@@ -1,24 +1,17 @@
 #!/bin/bash
 set -e
-
 . /usr/share/debconf/confmodule
 
-# Detect available network interfaces (exclude lo)
-IFACES=$(ip -br link show | awk '$1 != "lo" {print $1}' | paste -sd ', ')
-
-if [ -n "$IFACES" ]; then
-    db_subst dari-storage-node/management_iface choices "$IFACES"
-    db_subst dari-storage-node/nfs_iface choices "$IFACES"
+CONF=/etc/dari/storage-node.conf
+if [ -f "$CONF" ]; then
+    url=$(sed -n 's/^[[:space:]]*api_url[[:space:]]*=[[:space:]]*//p' "$CONF" | tail -n 1)
+    [ -n "$url" ] && db_set dari-storage-node/api_url "$url"
 fi
 
 db_input high dari-storage-node/api_url || true
-db_go || true
-
-db_input high dari-storage-node/api_key || true
-db_go || true
-
-db_input medium dari-storage-node/management_iface || true
-db_go || true
-
-db_input medium dari-storage-node/nfs_iface || true
+if [ -s /etc/dari/api-key ]; then
+    db_input medium dari-storage-node/api_key || true
+else
+    db_input high dari-storage-node/api_key || true
+fi
 db_go || true

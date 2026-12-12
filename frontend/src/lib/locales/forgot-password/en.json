@@ -6,5 +6,6 @@
     "submit": "Send Reset Link",
     "submitting": "Sending...",
     "success": "If the information matches, a password reset link will be sent to your email. Please check your inbox.",
-    "back_to_login": "Back to login"
+    "back_to_login": "Back to login",
+    "failed": "The request could not be processed. Please try again later."
 }

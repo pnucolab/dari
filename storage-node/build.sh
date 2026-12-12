@@ -1,23 +1,19 @@
 #!/bin/bash
-# Build the dari-storage-node deb package
-set -e
+# Build the dari-storage-node deb package (needs dpkg-deb). The shared helpers (common.sh) live in
+# the compute-node package tree and are copied in at build time.
+set -euo pipefail
 
 cd "$(dirname "$0")"
+version=$(sed -n 's/^Version: //p' pkg/DEBIAN/control)
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
 
-# Set permissions
-chmod 755 pkg/DEBIAN/config
-chmod 755 pkg/DEBIAN/postinst
-chmod 755 pkg/DEBIAN/prerm
-chmod 755 pkg/usr/bin/dari-storage-setup
-chmod 755 pkg/usr/lib/dari/update-exports.sh
-chmod 644 pkg/DEBIAN/control
-chmod 644 pkg/DEBIAN/conffiles
-chmod 644 pkg/DEBIAN/templates
-chmod 644 pkg/etc/dari/storage-node.conf
-chmod 644 pkg/lib/systemd/system/dari-storage-update.service
-chmod 644 pkg/lib/systemd/system/dari-storage-update.timer
+cp -a pkg "$stage/pkg"
+cp ../compute-node/pkg/usr/lib/dari/compute/common.sh "$stage/pkg/usr/lib/dari/storage/common.sh"
+find "$stage/pkg" -type d -exec chmod 755 {} +
+find "$stage/pkg" -type f -exec chmod 644 {} +
+chmod 755 "$stage"/pkg/DEBIAN/{config,preinst,postinst,prerm,postrm} \
+    "$stage/pkg/usr/bin/dari-storage-setup" "$stage/pkg/usr/lib/dari/storage/node-sync"
 
-# Build
-dpkg-deb --build pkg dari-storage-node_1.0.0_all.deb
-
-echo "Built: dari-storage-node_1.0.0_all.deb"
+dpkg-deb --root-owner-group --build "$stage/pkg" "dari-storage-node_${version}_all.deb"
+echo "Built: dari-storage-node_${version}_all.deb"

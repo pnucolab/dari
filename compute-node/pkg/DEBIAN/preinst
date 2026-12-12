@@ -1,0 +1,20 @@
+#!/bin/bash
+# Refuse to install on systems whose TLS stack cannot do post-quantum key exchange
+# (DARI's LDAPS and API accept only ML-KEM hybrid groups): Debian 13 / Ubuntu 26.04 or newer.
+set -e
+case "$1" in
+    install|upgrade)
+        if [ -r /etc/os-release ]; then
+            . /etc/os-release
+            case "$ID" in
+                debian) [ -z "${VERSION_ID:-}" ] || dpkg --compare-versions "${VERSION_ID:-0}" ge 13 || { echo "dari-compute-node: Debian 13 or newer is required" >&2; exit 1; } ;;
+                ubuntu) dpkg --compare-versions "${VERSION_ID:-0}" ge 26.04 || { echo "dari-compute-node: Ubuntu 26.04 or newer is required" >&2; exit 1; } ;;
+            esac
+        fi
+        if command -v openssl >/dev/null; then
+            ver=$(openssl version | awk '{print $2}')
+            dpkg --compare-versions "${ver%%[a-z-]*}" ge 3.5 || { echo "dari-compute-node: OpenSSL >= 3.5 is required (found $ver)" >&2; exit 1; }
+        fi
+        ;;
+esac
+exit 0

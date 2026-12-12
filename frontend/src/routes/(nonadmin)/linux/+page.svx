@@ -10,9 +10,9 @@
 
 <section id="about">
 
-# {i18n.t(\`user.linux_title\`)}
+# {i18n.t(`user.linux_title`)}
 
-{i18n.t(\`user.linux_content_2\`)}
+{i18n.t(`user.linux_content_2`)}
 
 <table class="w-full text-sm text-left text-gray-500 dark:text-gray-400 border border-gray-200 dark:border-gray-700 mb-6">
 <thead class="text-xs text-gray-700 uppercase bg-gray-50 dark:bg-gray-700 dark:text-gray-400">
@@ -44,11 +44,11 @@
 
 <section id="connect">
 
-# {i18n.t(\`user.linux_connect_title\`)}
+# {i18n.t(`user.linux_connect_title`)}
 
-{i18n.t(\`user.linux_connect_intro\`)}
+{i18n.t(`user.linux_connect_intro`)}
 
-## {i18n.t(\`user.linux_connect_content_5\`)}
+## {i18n.t(`user.linux_connect_content_5`)}
 
 - {@html i18n.t('user.linux_connect_content_6')}
 - {@html i18n.t('user.linux_connect_content_7')}
@@ -60,7 +60,7 @@
 - {@html i18n.t('user.linux_connect_content_9')}
 - {@html i18n.t('user.linux_connect_content_10')}
 
-## {i18n.t(\`user.linux_connect_content_11\`)}
+## {i18n.t(`user.linux_connect_content_11`)}
 
 - {@html i18n.t('user.linux_connect_content_12')}
 - {@html i18n.t('user.linux_connect_content_13')}
@@ -83,11 +83,11 @@
 
 <section id="ssh-key">
 
-# {i18n.t(\`user.linux_ssh-key_title\`)}
+# {i18n.t(`user.linux_ssh-key_title`)}
 
-{i18n.t(\`user.linux_ssh-key_content_1\`)}
+{i18n.t(`user.linux_ssh-key_content_1`)}
 
-## {i18n.t(\`user.linux_ssh-key_content_2\`)}
+## {i18n.t(`user.linux_ssh-key_content_2`)}
 - {@html i18n.t('user.linux_ssh-key_content_3')}
 - {@html i18n.t('user.linux_ssh-key_content_4')}
     ```
@@ -98,7 +98,7 @@
     - {@html i18n.t('user.linux_ssh-key_content_7')}: `id_rsa.pub`
 - {@html i18n.t('user.linux_ssh-key_content_8')}
 
-## {i18n.t(\`user.linux_ssh-key_content_9\`)}
+## {i18n.t(`user.linux_ssh-key_content_9`)}
 - {@html i18n.t('user.linux_ssh-key_content_10')}
 - {@html i18n.t('user.linux_ssh-key_content_11')}
 - {@html i18n.t('user.linux_ssh-key_content_12')}

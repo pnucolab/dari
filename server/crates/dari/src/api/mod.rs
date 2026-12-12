@@ -1,0 +1,76 @@
+//! Portal API (`/api/*`), same paths as the old Django Ninja API (see plan for changes).
+
+pub mod auth;
+pub mod common;
+pub mod groups;
+pub mod servers;
+pub mod settings;
+pub mod users;
+pub mod vpn;
+
+use axum::Router;
+use axum::extract::DefaultBodyLimit;
+use axum::middleware;
+use axum::routing::{get, post};
+
+use crate::state::Shared;
+use crate::web::session::session_layer;
+
+const BIG_BODY: usize = 8 * 1024 * 1024 + 64 * 1024;
+const SMALL_BODY: usize = 64 * 1024;
+
+pub fn router(state: Shared) -> Router {
+    let api = Router::new()
+        .route("/brand", get(settings::brand))
+        .route("/allowed-email-domains", get(settings::allowed_email_domains))
+        .route("/init", post(auth::init).layer(DefaultBodyLimit::max(BIG_BODY)))
+        .route("/login", post(auth::login))
+        .route("/logout", post(auth::logout))
+        .route("/register", post(auth::register))
+        .route("/verify-email", get(auth::verify_email))
+        .route("/forgot-password", post(auth::forgot_password))
+        .route("/reset-password", post(auth::reset_password))
+        .route("/password", post(auth::change_password))
+        .route("/me", get(auth::me))
+        .route("/mfa", post(auth::mfa))
+        .route("/users", get(users::users))
+        .route("/guests", get(users::guests))
+        .route("/deactivated", get(users::deactivated))
+        .route("/user", axum::routing::patch(users::patch_user).delete(users::delete_user))
+        .route("/guest", post(users::guest))
+        .route("/transfer", post(users::transfer))
+        .route("/logs", get(users::logs))
+        .route("/groupadmins", get(users::groupadmins))
+        .route("/groupadmin", post(users::set_groupadmin).delete(users::delete_groupadmin))
+        .route("/groups", get(groups::groups))
+        .route(
+            "/group",
+            post(groups::create_group).put(groups::update_group).delete(groups::delete_group),
+        )
+        .route(
+            "/defaults",
+            get(settings::get_defaults).post(settings::set_defaults).layer(DefaultBodyLimit::max(BIG_BODY)),
+        )
+        .route("/smtp", get(settings::smtp_get).post(settings::smtp_set))
+        .route("/smtp/test", post(settings::smtp_test))
+        .route("/emailsend", post(settings::emailsend))
+        .route("/servers", get(servers::servers))
+        .route("/servers/stats", get(servers::servers_stats))
+        .route("/myservers", get(servers::myservers))
+        .route("/server", post(servers::save_server).delete(servers::delete_server))
+        .route("/server/rotate-key", post(servers::rotate_key))
+        .route("/nfsshares", get(servers::nfsshares))
+        .route("/nfsshare", post(servers::save_share).delete(servers::delete_share))
+        .route("/dari-home-server", get(servers::get_home_server).post(servers::set_home_server))
+        .route("/qr", post(vpn::qr))
+        .route("/vpn/profile", get(vpn::vpn_profile))
+        .route("/ldap/resync", post(vpn::ldap_resync))
+        .route("/node/config", get(servers::node_config))
+        .route("/node/ldap-credential", post(servers::node_ldap_credential))
+        .route("/node/wireguard", post(servers::node_wireguard))
+        .route("/storage/config", get(servers::storage_config))
+        .layer(DefaultBodyLimit::max(SMALL_BODY))
+        .layer(middleware::from_fn_with_state(state.clone(), session_layer))
+        .with_state(state);
+    Router::new().nest("/api", api)
+}

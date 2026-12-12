@@ -1,163 +1,166 @@
 # dari-compute-node
 
-A Debian package that automatically provisions compute nodes to integrate with the DARI infrastructure management system.
+Debian package that connects a compute node to DARI:
 
-## What It Does
+1. **LDAP logins** (nslcd + pam_ldap) over post-quantum LDAPS
+2. **NFS home directories and shares** (autofs) over a **WireGuard overlay** with per-peer
+   pre-shared keys
+3. **GPU monitoring** with [all-smi](https://github.com/lablup/all-smi) (API mode, polled by DARI)
 
-Upon installation, the package configures three core subsystems:
+Storage servers use the companion package [`dari-storage-node`](../storage-node/README.md).
 
-### 1. LDAP Authentication
+## Requirements
 
-Configures the node to authenticate users against the DARI LDAP server so that all DARI-managed accounts can log in seamlessly.
-
-- Installs and configures **nslcd** (LDAP NSS daemon) to resolve users/groups from `ou=users` and `ou=groups` under the DARI base DN
-- Deploys **nsswitch.conf** to look up `passwd` and `group` entries from LDAP after local files
-- Configures **PAM** modules (`pam_ldap`) for LDAP-based login
-- Fetches the LDAP TLS CA certificate from `db/ldap_certs/ca.crt` on the DARI server for secure connections (LDAPS on port 636)
-- **Server-side filtering**: The DARI backend only returns LDAP entries for users belonging to the server's allowed groups. Compute nodes only see users that are authorized to access them, preventing enumeration of unrelated accounts
-
-### 2. NFS Shares via Automounter
-
-Mounts NFS home directories and shared storage using **autofs**, with access controlled by DARI server settings. Home directories are automounted from the NFS server — `pam_mkhomedir` is intentionally not used.
-
-- Installs and configures **autofs** for on-demand NFS mounting
-- At install time, migrates existing local home directories from `/home/` to `/home.local/` and updates `/etc/passwd` accordingly, freeing `/home/` for autofs
-- Sets up a **home directory map** (`/etc/auto.home`) that automounts user home directories from the DARI NFS server under `/home/`
-- Periodically fetches the node's allowed NFS exports from the DARI API (`/api/myservers`) based on the `allowed_groups` configuration set by the admin in the DARI panel
-- Generates autofs map files from the API response — mount points and export paths are defined on the server, not hardcoded locally
-- Runs a **systemd timer** (or cron job) to poll the API and regenerate maps when the admin changes group-to-server assignments, then reloads autofs
-- Admins control which groups can access which NFS servers entirely from the DARI web admin panel (Admin > Servers > Allowed Groups)
-
-#### Mount Layout
-
-```
-/home/<username>/                     # automounted from nfs-server:/dari-home/<username>
-
-<mount_point>/                        # mount points retrieved from DARI server
-├── <server1-export>/                 # e.g., /data/shared/
-├── <server2-export>/                 # e.g., /scratch/
-└── ...
-```
-
-Mount points and export paths are configured per-server in the DARI admin panel and retrieved by the compute node at runtime. Only servers whose `allowed_groups` include a group that exists on this node will be mounted. If `allowed_groups` is empty, the server is accessible to all nodes.
-
-### 3. Server Status via all-smi
-
-Reports GPU/accelerator hardware status back to the DARI dashboard using [all-smi](https://github.com/lablup/all-smi).
-
-- Installs **all-smi** (from the lablup PPA or bundled binary)
-- Configures all-smi in **API mode** to expose Prometheus-compatible metrics on a local port
-- The DARI backend polls each registered node's all-smi endpoint to display real-time GPU temperature, utilization, and memory usage in the admin Servers panel
+- **Debian 13 (trixie) / Ubuntu 26.04 or newer.** DARI's LDAPS server and API accept only TLS 1.3
+  with hybrid ML-KEM key exchange (X25519MLKEM768, …) and present ML-DSA-65 certificates (LDAP).
+  This needs OpenSSL ≥ 3.5 and a `libldap` built against OpenSSL. Ubuntu 24.04 (libldap with
+  GnuTLS 3.8) cannot connect; the package refuses to install there (`preinst` checks the OS
+  release and `openssl version`, `postinst` checks that `libldap.so.2` links `libssl.so.3`).
+- The node is registered in the DARI admin panel (**Admin > Servers**, type *compute*). Creating
+  the server (or **Rotate key**) shows its API key **once**.
+- Network: HTTPS to the DARI portal (`/api/node/*`), TCP 636 to the DARI LDAP server, UDP
+  `WG_PORT` (default 51820) between this node and the storage nodes.
 
 ## Installation
 
-### Prerequisites
-
-- Ubuntu/Debian-based system
-- Network access to the DARI server (LDAP port 636, API port 8080)
-- NFS client support (`nfs-common`)
-
-### Install
-
 ```bash
-sudo dpkg -i dari-compute-node_<version>.deb
-sudo apt-get install -f   # resolve dependencies if needed
+sudo apt install ./dari-compute-node_2.0.0_all.deb
 ```
 
-### Configure
+debconf asks for:
 
-After installation, run the setup script or edit the configuration file:
-
-```bash
-sudo dpkg-reconfigure dari-compute-node
-```
-
-Or edit `/etc/dari/compute-node.conf` directly:
-
-```ini
-[network]
-# Network adapter for management traffic (DARI API, LDAP, all-smi)
-management_iface = eno1
-
-# Network adapter for NFS data traffic
-nfs_iface = eno2
-
-[dari]
-# DARI server URL (required)
-api_url = https://dari.example.com/api
-
-# API key for this node (generated in DARI admin panel)
-api_key = <node-api-key>
-
-[ldap]
-# LDAP server URI (defaults to the DARI LDAP server)
-uri = ldaps://dari.example.com
-base_dn =                # filled in from the DARI API
-tls_cacert = /etc/dari/ldap-ca.crt
-
-[nfs]
-# Polling interval in seconds for NFS map updates
-poll_interval = 60
-
-# autofs options (e.g., timeout, mount flags)
-mount_options = rw,soft,intr,timeo=30
-
-[allsmi]
-# Port for all-smi API mode
-port = 9100
-```
-
-## Package Contents
-
-```
-/etc/dari/
-├── compute-node.conf        # main configuration
-├── ldap-ca.crt              # LDAP TLS certificate (placed during setup)
-├── auto.home                # autofs map for home directories
-├── auto.dari.*              # generated autofs maps for shared storage (managed by daemon)
-└── update-nfs-maps.sh       # script to fetch and regenerate autofs maps
-
-/etc/nslcd.conf.d/
-└── dari.conf                # nslcd drop-in for DARI LDAP
-
-/etc/nsswitch.conf           # updated to include ldap lookups
-
-/etc/auto.master.d/
-└── dari.autofs              # autofs master map entry
-
-/usr/lib/systemd/system/
-├── dari-nfs-update.service  # NFS map update oneshot service
-└── dari-nfs-update.timer    # periodic trigger (default: every 1 min)
-
-/usr/bin/
-└── dari-compute-setup       # interactive first-time setup script
-```
-
-## How NFS Access Control Works
-
-1. Admin registers a server in the DARI web panel (Admin > Servers) with its domain name, IP, and optionally restricts access to specific Linux groups via **Allowed Groups**
-2. The `dari-nfs-update` timer periodically calls the DARI API to fetch the list of servers this node is allowed to mount (based on group membership)
-3. The response (including mount points and export paths defined on the server) is translated into autofs map files
-4. autofs mounts the NFS shares on-demand when users access the configured mount points
-5. The LDAP server only returns user/group entries for the allowed groups of this server — users outside those groups are not visible on the node
-6. When the admin changes group assignments, the next poll picks up the change, reloads autofs, and updates the LDAP filter accordingly
-
-## Uninstallation
-
-```bash
-sudo apt-get remove dari-compute-node
-```
-
-This removes all configuration and restores the original `nsswitch.conf`. Active NFS mounts are unmounted. LDAP users will no longer be resolvable on this node.
-
-## Dependencies
-
-| Package | Purpose |
+| question | meaning |
 |---|---|
-| `nslcd` | LDAP NSS lookups |
-| `libpam-ldapd` | PAM LDAP authentication (no mkhomedir) |
-| `autofs` | On-demand NFS automounting |
-| `nfs-common` | NFS client utilities |
-| `all-smi` | GPU/accelerator monitoring |
-| `curl` | API communication |
-| `jq` | JSON parsing for API responses |
+| `api_url` | DARI API URL, e.g. `https://dari.example.com/api` (HTTPS only) |
+| `api_key` | the node's API key (stored in `/etc/dari/api-key`, mode 0600; not kept in debconf) |
+| `ldap_uri` | optional override of the `ldaps://` URI announced by DARI |
+| `allsmi_port` | all-smi API port (default 9100) |
+
+Unattended installs can preseed `dari-compute-node/api_url` (string) and
+`dari-compute-node/api_key` (password) with `debconf-set-selections`.
+
+Reconfigure with `sudo dpkg-reconfigure dari-compute-node` (or `dari-compute-setup`). On
+reconfigure two more questions appear: **re-pin the LDAP CA** (only after the DARI LDAP CA was
+regenerated) and **rotate the LDAP service password**. An empty API key keeps the installed key.
+
+## What it configures
+
+### Synchronisation
+
+`dari-update.timer` runs `/usr/lib/dari/compute/node-sync` every minute (and `postinst` runs it
+once). Every API call is
+
+```
+curl --proto =https --tlsv1.3 --curves X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024 \
+     -H "Authorization: Bearer <api key>" …
+```
+
+with the bearer header passed to curl on stdin, so the key never appears in a URL or in the
+process list. `tls_groups` in `/etc/dari/compute-node.conf` overrides the group list (only needed
+if a front proxy without ML-KEM terminates TLS — this weakens the protection of the WireGuard
+pre-shared keys delivered over this channel).
+
+Every value received from the API is validated before it is written anywhere: DNs, URIs, IPv4
+addresses (strict), WireGuard keys (32-byte base64), endpoints (`host:port`), allowed IPs (exactly
+one `/32`), export paths and mount points (`^/[A-Za-z0-9._/-]+$`, no `..`, not `/`; mount points
+must not be under `/bin /boot /dev /etc /home /lib* /proc /root /run /sbin /sys /usr /var /tmp`).
+Invalid entries are skipped and logged (`journalctl -t dari-compute`).
+
+API endpoints used: `GET /api/node/config`, `POST /api/node/ldap-credential`,
+`POST /api/node/wireguard`.
+
+### LDAP (nslcd)
+
+`/etc/nslcd.conf` (mode 0600, regenerated by the sync):
+
+- `uri ldaps://…`, `ssl on`, **`tls_reqcert demand`**, `tls_cacertfile /etc/dari/ldap-ca.crt`
+- **CA pinning:** the LDAP CA certificate (`ldap_ca_pem` from the node config API) is stored on
+  first configuration and only replaced on an explicit re-pin (`dpkg-reconfigure`). If DARI later
+  announces a different CA, the sync logs a warning and keeps the pinned one.
+- **Per-node service account:** `binddn cn=node-<server id>,ou=nodes,<base>` with a random
+  password from `POST /api/node/ldap-credential` (delivered once, stored in `/etc/dari/ldap-bind`,
+  0600). The LDAP ACLs maintained by DARI let this DN (from this node's IP only) read just the
+  users and groups allowed on this server (**Admin > Servers > Allowed groups**); users outside
+  those groups are invisible on the node.
+- `nss_min_uid 70000` and a group filter `gidNumber>=70000`: DARI ids start at 70000, local system
+  accounts and groups below stay separate.
+- `pam_authc_ppolicy yes`: deactivated DARI accounts are locked by the LDAP password policy and
+  cannot log in; repeated wrong passwords lock the account for 15 minutes.
+- `/etc/nsswitch.conf`: `ldap` is appended to `passwd` and `group` (original saved as
+  `/etc/nsswitch.conf.dari-backup`). PAM uses `libpam-ldapd` (no `pam_mkhomedir`: homes come
+  from NFS).
+
+### WireGuard overlay
+
+- Key pair in `/etc/wireguard/dari.key` (0600, `wg genkey`); the public key is registered with
+  `POST /api/node/wireguard`, which returns the node's overlay address (`WG_SUBNET` + server id),
+  listen port and the peers (storage nodes) with their **per-pair 256-bit pre-shared keys**.
+- `/etc/wireguard/dari.conf` (0600) is regenerated; peer changes are applied with
+  `wg syncconf`, interface changes restart `wg-quick@dari`.
+- `/etc/dari/guard.nft` (nftables table `inet dari_guard`, loaded at boot by
+  `dari-compute-guard.service` and by `PostUp`) drops packets that carry an overlay source address
+  but did not arrive through the tunnel.
+
+Why WireGuard: NFS-over-TLS (`tlshd`) uses GnuTLS, which has no ML-KEM, so it cannot be
+post-quantum. WireGuard with a pre-shared key is quantum-resistant for confidentiality.
+
+### NFS (autofs)
+
+- `/etc/auto.master.d/dari.autofs` + `/etc/dari/auto.home` + `/etc/dari/auto.dari.<hash>` maps.
+- `/home/<user>` is automounted from the DARI home server (`<overlay ip>:/dari-home/<user>`).
+  At first install existing local homes move from `/home/<user>` to `/home.local/<user>`
+  (`/etc/passwd` updated); removal moves them back.
+- Shares (**Admin > NFS shares**) are mounted at their mount point when this node's allowed groups
+  include the share's groups. Server addresses must be WireGuard peers: an address that is not an
+  overlay address is mapped to the overlay address of the peer with that endpoint; otherwise the
+  share is skipped, so NFS traffic never leaves the tunnel.
+- Mount options: `mount_options` in the config file (default `rw,hard,timeo=600,retrans=2`,
+  always `nfs4`).
+
+Security note: exports use `sec=sys`, so root on any compute node can act as any user on the
+shares. Do not give users root/sudo on compute nodes.
+
+### all-smi
+
+`Recommends: all-smi`. DARI polls the all-smi API port (`allsmi_port`) for GPU status.
+
+## Files
+
+```
+/etc/dari/compute-node.conf      settings (api_url, ldap_uri, mount_options, allsmi_port, tls_groups)
+/etc/dari/api-key                API key (0600)
+/etc/dari/ldap-ca.crt            pinned LDAP CA
+/etc/dari/ldap-bind              per-node LDAP bind DN + password (0600)
+/etc/dari/guard.nft              nftables anti-spoofing table for the overlay
+/etc/dari/auto.home, auto.dari.* generated autofs maps
+/etc/auto.master.d/dari.autofs   generated autofs master map
+/etc/nslcd.conf                  generated (0600)
+/etc/wireguard/dari.{key,conf}   WireGuard key and configuration (0600)
+/usr/lib/dari/compute/node-sync  synchronisation script (+ common.sh)
+/usr/lib/systemd/system/dari-update.{service,timer}, dari-compute-guard.service
+/usr/bin/dari-compute-setup      = dpkg-reconfigure dari-compute-node
+```
+
+## Upgrading from 1.x
+
+1.x used anonymous LDAP reads, `tls_reqcert allow`, an EC LDAP CA bundled in the package and plain
+NFS over the physical network. After the DARI server has been upgraded:
+
+1. In **Admin > Servers**, rotate the node's API key if you want a new one (the old key keeps
+   working).
+2. `sudo apt install ./dari-compute-node_2.0.0_all.deb` — the API key moves from the config file
+   to `/etc/dari/api-key`, the old bundled CA is removed and the new ML-DSA CA is pinned from the
+   API, the node gets its LDAP service account and WireGuard key, and the maps switch to overlay
+   addresses. Upgrade the storage nodes too, otherwise the WireGuard peers are missing.
+
+## Building
+
+```bash
+./build.sh        # needs dpkg-deb; writes dari-compute-node_<version>_all.deb
+```
+
+## Removal
+
+`sudo apt remove dari-compute-node` stops the timer and WireGuard, unmounts the automounts,
+restores `nsswitch.conf` and `/home`. `purge` also deletes the API key, LDAP credential, pinned CA
+and WireGuard key.

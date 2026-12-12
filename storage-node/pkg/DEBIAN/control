@@ -1,10 +1,12 @@
 Package: dari-storage-node
-Version: 1.0.0
+Version: 2.0.0
 Architecture: all
 Maintainer: DARI Admin <admin@dari.com>
 Pre-Depends: debconf
-Depends: nfs-kernel-server, curl, jq
+Depends: nfs-kernel-server, libssl3t64 (>= 3.5) | libssl3 (>= 3.5), openssl (>= 3.5), wireguard-tools, nftables, iproute2, curl, jq
 Section: admin
 Priority: optional
 Description: DARI storage node provisioning package
- Configures NFS exports and access control for storage nodes managed by DARI.
+ Exports the NFS shares (and the DARI home directories) hosted on this server to the DARI
+ compute nodes, only over a WireGuard overlay with per-peer pre-shared keys, with root_squash.
+ Requires Debian 13 / Ubuntu 26.04 or newer (OpenSSL >= 3.5).

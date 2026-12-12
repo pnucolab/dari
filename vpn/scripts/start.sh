@@ -1,73 +1,123 @@
 #!/bin/bash
-set -ex
-
-# LDAP settings for scripts/ldap-auth.py (pam_exec does not pass the container environment)
-cat > /etc/openvpn/ldap-auth.env <<EOF
-LDAP_URI=ldap://ldap:389
-LDAP_BASE_DN=${LDAP_BASE_DN}
-EOF
-
-PKI=/etc/openvpn/easy-rsa/pki
-mkdir -p /var/log/openvpn
-
-# Initialize easy-rsa if not already done
-if [ ! -d "$PKI" ]; then
-    echo "Initializing easy-rsa PKI..."
-    # easy-rsa may already exist as an (empty) volume mount, so copy instead of make-cadir
-    mkdir -p /etc/openvpn/easy-rsa
-    cp -rn /usr/share/easy-rsa/* /etc/openvpn/easy-rsa/
-    cd /etc/openvpn/easy-rsa
-
-    # Initialize PKI without interaction
-    ./easyrsa init-pki
-
-    # Build CA without password
-    echo "Building CA..."
-    EASYRSA_BATCH=1 ./easyrsa build-ca nopass
-
-    # Generate server certificate
-    echo "Generating server certificate..."
-    EASYRSA_BATCH=1 ./easyrsa build-server-full server nopass
-
-    echo "PKI initialization complete"
-fi
-
-# Renew the server certificate well before it expires (clients trust the CA, so this is seamless).
-# auto-update.sh restarts the container when renewal is due.
-if ! openssl x509 -checkend $((VPN_CERT_RENEW_DAYS * 86400)) -noout -in "$PKI/issued/server.crt"; then
-    echo "Renewing server certificate..."
-    (cd /etc/openvpn/easy-rsa && EASYRSA_BATCH=1 ./easyrsa renew server)
-fi
+# DARI OpenVPN (post-quantum only): PKI, client profile, firewall/policy, UDP + TCP servers.
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
 cd /etc/openvpn
+# shellcheck source=netcalc.sh
+. /etc/openvpn/scripts/netcalc.sh
 
-# tls-crypt key (encrypts the control channel) and session token secret
-# (lets clients reconnect without OTP, also across server restarts)
-[ -f "$PKI/tc.key" ] || openvpn --genkey tls-crypt "$PKI/tc.key"
-[ -f "$PKI/auth-token.key" ] || openvpn --genkey auth-token "$PKI/auth-token.key"
+LDAP_BASE_DN=${LDAP_BASE_DN:-dc=${LDAP_DOMAIN//./,dc=}}
+VPN_SUBNET=${VPN_SUBNET:-10.8.0.0/20}
+VPN_SESSION_LIFETIME=${VPN_SESSION_LIFETIME:-43200}
+VPN_SESSION_RENEWAL=${VPN_SESSION_RENEWAL:-3600}
+VPN_CERT_RENEW_DAYS=${VPN_CERT_RENEW_DAYS:-60}
+VPN_MAX_DEVICES=${VPN_MAX_DEVICES:-5}
+PKI=/etc/openvpn/pki
+LEGACY=/etc/openvpn/legacy          # ./db/vpn_easy_rsa of the previous (easy-rsa) version, read-only
+IPMAP_DIR=$PKI/ipmap
+PROFILE=/etc/ovpn/client.ovpn
+MGMT_DIR=/run/openvpn
 
-# VPN_SUBNET is split in half: first half for UDP clients, second half for TCP clients.
-# In each half the first 3/4 of the hosts are fixed per-device IPs (scripts/client-ip.py),
+log() { echo "vpn: $*"; }
+
+for v in VPN_SESSION_LIFETIME VPN_SESSION_RENEWAL VPN_CERT_RENEW_DAYS VPN_MAX_DEVICES; do
+    [[ "${!v}" =~ ^[0-9]+$ ]] || { log "error: $v must be a number"; exit 1; }
+done
+
+# pam_exec does not pass the container environment to scripts/ldap-auth.sh
+printf 'LDAP_BASE_DN=%s\n' "$LDAP_BASE_DN" > /etc/openvpn/ldap-auth.conf
+
+# --- PKI: ML-DSA-65 CA (10 years) + server certificate (825 days), tls-crypt and token keys --------
+is_mldsa() { grep -q 'Public Key Algorithm: ML-DSA-65' <<< "$(openssl x509 -in "$1" -noout -text 2>/dev/null)"; }
+
+issue_server_cert() {
+    local tmp
+    tmp=$(mktemp -d)
+    openssl req -new -newkey ML-DSA-65 -nodes -subj "/CN=server" \
+        -keyout "$tmp/server.key" -out "$tmp/server.csr" 2>/dev/null
+    printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n' > "$tmp/ext"
+    openssl x509 -req -in "$tmp/server.csr" -CA "$PKI/ca.crt" -CAkey "$PKI/ca.key" \
+        -CAserial "$PKI/ca.srl" -CAcreateserial -days 825 -extfile "$tmp/ext" \
+        -out "$tmp/server.crt" 2>/dev/null
+    install -m 600 "$tmp/server.key" "$PKI/server.key"
+    install -m 644 "$tmp/server.crt" "$PKI/server.crt"
+    rm -rf "$tmp"
+}
+
+mkdir -p "$PKI" /var/log/openvpn "$MGMT_DIR"
+chmod 711 "$PKI"
+if [ ! -f "$PKI/ca.crt" ] || [ ! -f "$PKI/ca.key" ] || ! is_mldsa "$PKI/ca.crt"; then
+    if [ -n "$(find "$PKI" -maxdepth 1 -type f -print -quit)" ]; then
+        backup="$PKI/backup-$(date +%Y%m%d%H%M%S)"
+        log "replacing the classical VPN PKI with ML-DSA-65 (old files kept in $backup)"
+        mkdir -m 700 "$backup"
+        find "$PKI" -maxdepth 1 -type f -exec mv {} "$backup/" \;
+    fi
+    log "generating ML-DSA-65 VPN CA, server certificate, tls-crypt and session token keys"
+    (umask 077 && openssl req -x509 -newkey ML-DSA-65 -nodes -days 3650 -subj "/CN=DARI VPN CA" \
+        -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+        -keyout "$PKI/ca.key" -out "$PKI/ca.crt" 2>/dev/null)
+    chmod 644 "$PKI/ca.crt"
+    issue_server_cert
+    rm -f "$PKI/tc.key" "$PKI/auth-token.key"
+fi
+# Renew the server certificate well before it expires (clients trust the CA, so this is seamless);
+# auto-update.sh restarts the container when renewal is due.
+if [ ! -f "$PKI/server.crt" ] || ! is_mldsa "$PKI/server.crt" \
+    || ! openssl verify -CAfile "$PKI/ca.crt" "$PKI/server.crt" >/dev/null 2>&1 \
+    || ! openssl x509 -checkend $((VPN_CERT_RENEW_DAYS * 86400)) -noout -in "$PKI/server.crt" >/dev/null; then
+    log "issuing VPN server certificate"
+    issue_server_cert
+fi
+# tls-crypt key (encrypts the control channel) and session token secret (lets clients reconnect
+# without OTP, also across server restarts)
+[ -f "$PKI/tc.key" ] || (umask 077 && openvpn --genkey tls-crypt "$PKI/tc.key")
+[ -f "$PKI/auth-token.key" ] || (umask 077 && openvpn --genkey auth-token "$PKI/auth-token.key")
+
+# --- per-device IP map (client-connect runs as nobody) ----------------------------------------
+mkdir -p "$IPMAP_DIR"
+if [ ! -f "$IPMAP_DIR/ip-map" ] && [ -f "$LEGACY/ip-map.json" ]; then
+    log "migrating per-device VPN IPs from the previous version"
+    jq -r 'to_entries[] | "\(.key) \(.value)"' "$LEGACY/ip-map.json" 2>/dev/null \
+        | while read -r key index; do
+            user=${key%%|*} device=${key#*|}
+            [[ "$user" =~ ^[a-z][a-z0-9]{0,30}$ ]] || continue
+            [[ "$device" =~ ^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$ ]] || continue
+            [[ "$index" =~ ^[0-9]+$ ]] || continue
+            device=${device,,}
+            printf '%s|%s %s\n' "$user" "${device//-/:}" "$index"
+        done | awk '!seen[$1]++ && !used[$2]++' > "$IPMAP_DIR/ip-map.tmp"
+    mv "$IPMAP_DIR/ip-map.tmp" "$IPMAP_DIR/ip-map"
+fi
+touch "$IPMAP_DIR/ip-map" "$IPMAP_DIR/ip-map.lock"
+chown -R nobody:nogroup "$IPMAP_DIR"
+chmod 700 "$IPMAP_DIR"
+
+# --- subnets: VPN_SUBNET is split in half, first half UDP clients, second half TCP clients ------
+# In each half the first 3/4 of the hosts are fixed per-device IPs (scripts/client-connect.sh),
 # the rest is a dynamic pool for devices that do not send a device id.
-read -r UDP_CIDR UDP_NET UDP_MASK UDP_POOL TCP_CIDR TCP_NET TCP_MASK TCP_POOL STATIC_COUNT < <(python3 -c '
-import ipaddress, sys
-halves = ipaddress.ip_network(sys.argv[1], strict=False).subnets(1)
-out = []
-for n in halves:
-    hosts = n.num_addresses - 2
-    static = (hosts - 1) * 3 // 4
-    first = n.network_address + 2 + static
-    last = n.broadcast_address - 1
-    out += [str(n), n.network_address, n.netmask, f"{first},{last}"]
-print(*out, static)' "$VPN_SUBNET")
+parse_cidr "$VPN_SUBNET" || { log "error: invalid VPN_SUBNET $VPN_SUBNET"; exit 1; }
+[ "$CIDR_PREFIX" -le 28 ] || { log "error: VPN_SUBNET must be /28 or larger"; exit 1; }
+VPN_NET=$CIDR_NET VPN_PREFIX=$CIDR_PREFIX
+VPN_CIDR="$(int2ip "$VPN_NET")/$VPN_PREFIX"
+HALF_PREFIX=$((VPN_PREFIX + 1))
+HALF_SIZE=$((1 << (32 - HALF_PREFIX)))
+HALF_MASK=$(prefix2mask "$HALF_PREFIX")
+STATIC_COUNT=$(( (HALF_SIZE - 2 - 1) * 3 / 4 ))
+half() { # <0|1> -> "<cidr> <network> <pool-first> <pool-last>"
+    local net=$((VPN_NET + $1 * HALF_SIZE))
+    echo "$(int2ip "$net")/$HALF_PREFIX $(int2ip "$net") $(int2ip $((net + 2 + STATIC_COUNT))) $(int2ip $((net + HALF_SIZE - 2)))"
+}
+read -r UDP_CIDR UDP_NET UDP_POOL_FIRST UDP_POOL_LAST < <(half 0)
+read -r TCP_CIDR TCP_NET TCP_POOL_FIRST TCP_POOL_LAST < <(half 1)
 
-MAP_FILE=/etc/openvpn/easy-rsa/ip-map.json
-[ -f "$MAP_FILE" ] || echo '{}' > "$MAP_FILE"
-chown nobody:nogroup "$MAP_FILE"
-
-# Generate client ovpn file if SITE_DOMAIN is set
-if [ -n "$SITE_DOMAIN" ]; then
-    echo "Generating client configuration..."
-    cat > /etc/ovpn/client.ovpn <<EOF
+# --- client profile ---------------------------------------------------------------------------
+if [ -n "${SITE_DOMAIN:-}" ]; then
+    log "writing client profile $PROFILE"
+    cat > "$PROFILE.tmp" <<EOF
+# DARI VPN profile (post-quantum: ML-KEM key exchange, ML-DSA-65 server certificate).
+# Requires OpenVPN >= 2.6.14 or 2.7 built with OpenSSL >= 3.5 (or OpenVPN Connect built on
+# OpenSSL >= 3.5). Older clients fail the TLS handshake.
 client
 setenv CLIENT_CERT 0
 nobind
@@ -82,61 +132,77 @@ push-peer-info
 remote-cert-tls server
 verify-x509-name server name
 tls-version-min 1.3
-tls-groups X25519:prime256v1:secp384r1
 data-ciphers AES-256-GCM:CHACHA20-POLY1305
 verb 3
 auth-user-pass
 auth-nocache
 static-challenge "Enter OTP:" 1
 <ca>
-$(cat $PKI/ca.crt)
+$(cat "$PKI/ca.crt")
 </ca>
 <tls-crypt>
-$(cat $PKI/tc.key)
+$(cat "$PKI/tc.key")
 </tls-crypt>
 EOF
-    echo "Client configuration saved to /etc/ovpn/client.ovpn"
+    chmod 644 "$PROFILE.tmp"
+    mv "$PROFILE.tmp" "$PROFILE"
 fi
 
-# Set up iptables rules
-iptables -A FORWARD -i tun+ -o eth0 -m state --state NEW,RELATED,ESTABLISHED -j ACCEPT
-iptables -A FORWARD -i eth0 -o tun+ -m state --state NEW,RELATED,ESTABLISHED -j ACCEPT
-
-# NAT web traffic (80/443) from VPN clients to VPN_NAT_HOSTS (comma-separated hostnames)
+# --- firewall ---------------------------------------------------------------------------------
+# New flows from VPN clients are dropped unless the (client IP, server IP) pair is in vpn_allow
+# (scripts/policy.sh) or they go to VPN_NAT_HOSTS on 80/443. Traffic to managed servers
+# (dari_servers) and to the NAT hosts is masqueraded.
+ipset create vpn_allow hash:net,net family inet maxelem 1048576 -exist
+ipset create dari_servers hash:ip family inet maxelem 1048576 -exist
+iptables -N DARI_FWD 2>/dev/null || iptables -F DARI_FWD
+iptables -t nat -N DARI_NAT 2>/dev/null || iptables -t nat -F DARI_NAT
+iptables -C FORWARD -j DARI_FWD 2>/dev/null || iptables -I FORWARD 1 -j DARI_FWD
+iptables -t nat -C POSTROUTING -j DARI_NAT 2>/dev/null || iptables -t nat -I POSTROUTING 1 -j DARI_NAT
+iptables -A DARI_FWD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -A DARI_FWD -i tun+ -m set --match-set vpn_allow src,dst -j ACCEPT
+iptables -t nat -A DARI_NAT -s "$VPN_CIDR" -m set --match-set dari_servers dst -j MASQUERADE
 for host in ${VPN_NAT_HOSTS//,/ }; do
-    for gate_ip in $(dig +short "$host" | grep -E '^[0-9.]+$'); do
-        iptables -t nat -A POSTROUTING -s $VPN_SUBNET -d $gate_ip -j MASQUERADE -p tcp --dport 80
-        iptables -t nat -A POSTROUTING -s $VPN_SUBNET -d $gate_ip -j MASQUERADE -p tcp --dport 443
+    for gate_ip in $(dig +short "$host" | grep -E '^[0-9.]+$' || true); do
+        is_ipv4 "$gate_ip" || continue
+        iptables -A DARI_FWD -i tun+ -d "$gate_ip" -p tcp -m multiport --dports 80,443 -j ACCEPT
+        iptables -t nat -A DARI_NAT -s "$VPN_CIDR" -d "$gate_ip" -p tcp -m multiport --dports 80,443 -j MASQUERADE
     done
 done
+iptables -A DARI_FWD -i tun+ -j DROP
+iptables -A DARI_FWD -o tun+ -j DROP
 
+/etc/openvpn/scripts/policy.sh &
+
+# --- servers ----------------------------------------------------------------------------------
 # Options shared by both servers: pushed routes and session tokens
-COMMON_ARGS=(--auth-gen-token "$VPN_SESSION_LIFETIME" "$VPN_SESSION_RENEWAL" --auth-gen-token-secret "$PKI/auth-token.key")
+COMMON_ARGS=(--auth-gen-token "$VPN_SESSION_LIFETIME" "$VPN_SESSION_RENEWAL"
+    --auth-gen-token-secret "$PKI/auth-token.key")
 for cidr in ${VPN_PUSH_ROUTES//,/ }; do
-    route=$(python3 -c 'import ipaddress,sys; n=ipaddress.ip_network(sys.argv[1], strict=False); print(n.network_address, n.netmask)' "$cidr")
-    COMMON_ARGS+=(--push "route $route")
+    parse_cidr "$cidr" || { log "error: invalid route $cidr in VPN_PUSH_ROUTES"; exit 1; }
+    COMMON_ARGS+=(--push "route $(int2ip "$CIDR_NET") $(prefix2mask "$CIDR_PREFIX")")
 done
 
 # TCP fallback server for networks that block UDP
 sed -e 's/^proto udp$/proto tcp-server/' \
     -e 's/^dev tun0$/dev tun1/' \
     -e '/^explicit-exit-notify/d' \
-    -e 's#openvpn-status.log#openvpn-status-tcp.log#' \
+    -e 's#status-udp.log#status-tcp.log#' \
+    -e 's#/run/openvpn/udp.sock#/run/openvpn/tcp.sock#' \
     /etc/openvpn/server.conf > /etc/openvpn/server-tcp.conf
+rm -f "$MGMT_DIR/udp.sock" "$MGMT_DIR/tcp.sock"
 
-VPN_SUBNET="$VPN_SUBNET" scripts/update_iptables_rules.py &
-
+CONNECT=/etc/openvpn/scripts/client-connect.sh
 openvpn --config /etc/openvpn/server.conf "${COMMON_ARGS[@]}" \
-    --server $UDP_NET $UDP_MASK nopool --ifconfig-pool ${UDP_POOL/,/ } $UDP_MASK \
-    --client-connect "/etc/openvpn/scripts/client-ip.py $UDP_CIDR $STATIC_COUNT" &
+    --server "$UDP_NET" "$HALF_MASK" nopool --ifconfig-pool "$UDP_POOL_FIRST" "$UDP_POOL_LAST" "$HALF_MASK" \
+    --client-connect "$CONNECT $UDP_CIDR $STATIC_COUNT $VPN_MAX_DEVICES" &
 openvpn --config /etc/openvpn/server-tcp.conf "${COMMON_ARGS[@]}" \
-    --server $TCP_NET $TCP_MASK nopool --ifconfig-pool ${TCP_POOL/,/ } $TCP_MASK \
-    --client-connect "/etc/openvpn/scripts/client-ip.py $TCP_CIDR $STATIC_COUNT" &
+    --server "$TCP_NET" "$HALF_MASK" nopool --ifconfig-pool "$TCP_POOL_FIRST" "$TCP_POOL_LAST" "$HALF_MASK" \
+    --client-connect "$CONNECT $TCP_CIDR $STATIC_COUNT $VPN_MAX_DEVICES" &
 
 # On docker stop, let both servers shut down cleanly so they tell clients to reconnect right away
 # (explicit-exit-notify) instead of clients waiting for ping-restart
 trap 'kill -TERM $(jobs -p) 2>/dev/null; wait; exit 0' TERM INT
 
-# Exit when either server dies so Docker restarts the container
+# Exit when a server (or the policy loop) dies so Docker restarts the container
 wait -n
 exit 1

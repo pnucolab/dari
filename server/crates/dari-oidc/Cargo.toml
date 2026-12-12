@@ -1,0 +1,29 @@
+[package]
+name = "dari-oidc"
+description = "OAuth2 / OpenID Connect provider for DARI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+axum.workspace = true
+tokio.workspace = true
+sqlx.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+url.workspace = true
+base64.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+rand.workspace = true
+governor.workspace = true
+jsonwebtoken.workspace = true
+rsa.workspace = true
+chacha20poly1305 = "0.11.0"
+
+[dev-dependencies]
+tower.workspace = true

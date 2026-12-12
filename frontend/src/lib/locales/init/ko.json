@@ -9,7 +9,7 @@
     "name_placeholder": "성함을 입력하세요",
     "email": "이메일",
     "password": "비밀번호",
-    "password_hint": "최소 8자 이상",
+    "password_hint": "12~256자, 사용자명과 같지 않고 흔한 비밀번호가 아니어야 합니다",
     "password_confirm": "비밀번호 확인",
     "next": "다음",
     "previous": "이전",
@@ -28,8 +28,11 @@
     "submit": "설정 완료",
     "error_username_format": "사용자명 형식이 올바르지 않습니다. 영문 소문자로 시작하며, 영문 소문자와 숫자만 포함해야 합니다 (1-31자)",
     "error_username_guest": "사용자명은 \"guest\"로 시작할 수 없습니다",
-    "error_password_length": "비밀번호는 최소 8자 이상이어야 합니다",
+    "error_password_length": "비밀번호는 12자 이상 256자 이하여야 합니다",
     "error_password_mismatch": "비밀번호가 일치하지 않습니다",
     "error_logo": "로고 파일 형식이 올바르지 않습니다",
-    "error_failed": "초기 설정에 실패했습니다"
+    "error_failed": "초기 설정에 실패했습니다",
+    "init_token": "설정 토큰",
+    "init_token_hint": "사용자가 없는 상태로 시스템이 시작되면 dari 서비스 로그(docker compose logs dari)에 설정 토큰이 출력됩니다.",
+    "error_init_token": "dari 서비스 로그에 출력된 설정 토큰을 입력하세요"
 }

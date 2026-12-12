@@ -1,5 +1,5 @@
 <script>
-    import { enhance } from '$app/forms';
+    import { invalidate } from '$app/navigation';
     import {
         Alert,
         Button,
@@ -12,6 +12,8 @@
         Textarea,
     } from '#lib/components/ui/index.js';
     import { get } from '#lib/translations.js';
+    import { post } from '#lib/api.js';
+    import { errorText } from '#lib/errors.js';
 
     let { data } = $props();
 
@@ -53,36 +55,91 @@
         smtpModal = true;
     }
 
-    /** @type {import('./$types').SubmitFunction} */
-    function handleSmtp({ action }) {
-        const save = action.search.includes('smtptest') ? false : true;
-        smtpBusy = save ? 'save' : 'test';
+    const SMTP_FIELDS = ['smtp_host', 'smtp_port', 'smtp_user', 'smtp_security', 'smtp_from', 'smtp_subject_prefix'];
+
+    /** The SMTP fields of the modal as the JSON body the API expects. An empty password keeps the saved one. */
+    function smtpBody() {
+        /** @type {Record<string, any>} */
+        const body = {};
+        for (const key of SMTP_FIELDS) {
+            body[key] = String(smtp[key] ?? '').trim();
+        }
+        if (smtp.smtp_password_clear) {
+            body.smtp_password_clear = true;
+        } else if (smtp.smtp_password) {
+            body.smtp_password = smtp.smtp_password;
+        }
+        return body;
+    }
+
+    // save the SMTP settings
+    async function saveSmtp(event) {
+        event.preventDefault();
+        smtpBusy = 'save';
         smtpResult = null;
-        return async ({ result, update }) => {
-            smtpBusy = '';
-            if (result.type === 'success' || result.type === 'failure') {
-                smtpResult = result.data?.smtp ?? { action: save ? 'save' : 'test', error: 'unknown' };
-            } else {
-                smtpResult = { action: save ? 'save' : 'test', error: 'unknown' };
-            }
-            if (save && result.type === 'success' && result.data?.smtp?.success) {
-                smtp.smtp_password = '';
-                smtp.smtp_password_clear = false;
-            }
-            // keep the modal and its (possibly unsaved) values; reload the settings after a save
-            await update({ reset: false, invalidateAll: save && !!smtpResult?.success });
-        };
+        const response = await post('smtp', smtpBody());
+        smtpBusy = '';
+        if (response.ok) {
+            smtpResult = { action: 'save', success: true };
+            smtp.smtp_password = '';
+            smtp.smtp_password_clear = false;
+            // reload the saved settings
+            await invalidate('app:smtp');
+        } else {
+            smtpResult = { action: 'save', error: response.data?.error || 'unknown' };
+        }
+    }
+
+    // send a test email with the (possibly unsaved) values of the form
+    async function testSmtp() {
+        smtpBusy = 'test';
+        smtpResult = null;
+        const body = smtpBody();
+        const to = String(smtp.to ?? '').trim();
+        if (to) body.to = to;
+        const response = await post('smtp/test', body);
+        smtpBusy = '';
+        if (response.ok) {
+            smtpResult = { action: 'test', success: true, to: response.data?.to || to };
+        } else {
+            smtpResult = {
+                action: 'test',
+                error: response.data?.error || (response.status === 429 ? 'rate_limited' : 'unknown'),
+                detail: response.data?.detail || response.error || '',
+            };
+        }
+    }
+
+    // send the email to all active users
+    let mailBusy = $state(false);
+    /** @type {null | { ok: boolean, message: string }} */
+    let mailResult = $state(null);
+
+    async function sendMail(event) {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const formdata = new FormData(form);
+        mailBusy = true;
+        mailResult = null;
+        const response = await post('emailsend', { subject: formdata.get('subject'), body: formdata.get('body') });
+        mailBusy = false;
+        if (response.ok) {
+            mailResult = { ok: true, message: i18n.t('admin.email.sent') };
+            form.reset();
+        } else {
+            mailResult = { ok: false, message: errorText(i18n, response.data?.error, 'admin.email.failed', response.status) };
+        }
     }
 
     /** @param {string | undefined} error */
     function smtpError(error) {
-        const known = ['invalid_port', 'invalid_security', 'no_recipient', 'send_failed'];
+        const known = ['invalid_port', 'invalid_security', 'no_recipient', 'send_failed', 'rate_limited'];
         return i18n.t(`admin.smtp.error_${known.includes(error ?? '') ? error : 'unknown'}`);
     }
 </script>
 
 <Modal bind:open={smtpModal} title={i18n.t('admin.smtp.title')} size="lg">
-    <form method="POST" action="?/smtp" id="smtp-form" class="space-y-4" use:enhance={handleSmtp}>
+    <form id="smtp-form" class="space-y-4" onsubmit={saveSmtp}>
         {#if !data.smtp}
         <Alert color="yellow">{i18n.t('admin.smtp.load_failed')}</Alert>
         {/if}
@@ -140,7 +197,7 @@
             <p class="mb-0! text-sm text-gray-500">{i18n.t('admin.smtp.test_hint')}</p>
             <div class="flex flex-col gap-2 sm:flex-row">
                 <Input type="email" id="smtp_to" name="to" bind:value={smtp.to} placeholder={i18n.t('admin.smtp.test_to')} />
-                <Button type="submit" color="alternative" formaction="?/smtptest" disabled={!!smtpBusy} class="shrink-0">
+                <Button type="button" color="alternative" onclick={testSmtp} disabled={!!smtpBusy} class="shrink-0">
                     {smtpBusy === 'test' ? i18n.t('admin.smtp.testing') : i18n.t('admin.smtp.test_send')}
                 </Button>
             </div>
@@ -175,18 +232,23 @@
             <h5 class="text-2xl font-bold tracking-tight text-gray-900">{i18n.t('admin.email.title')}</h5>
             <Button color="alternative" size="sm" onclick={openSmtp}>{i18n.t('admin.smtp.open')}</Button>
         </div>
-        <form method="POST" action="?/email" class="w-full">
+        <form onsubmit={sendMail} class="w-full">
             <div class="grid gap-6 mb-6">
                 <div class="grid gap-2">
                     <Label for="email_subject">{i18n.t('admin.email.subject')}</Label>
-                    <Input type="text" id="email_subject" name="subject" />
+                    <Input type="text" id="email_subject" name="subject" required />
                 </div>
                 <div class="grid gap-2">
                     <Label for="email_body">{i18n.t('admin.email.body')}</Label>
-                    <Textarea rows="20" id="email_body" name="body" />
+                    <Textarea rows="20" id="email_body" name="body" required />
                 </div>
             </div>
-            <Button type="submit" color="blue" size="xl" class="w-full">{i18n.t('admin.email.send')}</Button>
+            {#if mailResult}
+            {#key mailResult}
+            <Alert color={mailResult.ok ? 'green' : 'red'} class="mb-4" dismissable>{mailResult.message}</Alert>
+            {/key}
+            {/if}
+            <Button type="submit" color="blue" size="xl" class="w-full" disabled={mailBusy}>{i18n.t('admin.email.send')}</Button>
         </form>
     </Card>
 </div>

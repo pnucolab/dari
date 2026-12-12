@@ -1,5 +1,15 @@
 import { defineI18n } from 'sveltekit-i18n/kit';
 
+/**
+ * Value of a cookie, read in the browser (the app is a client-side SPA).
+ * @param {string} name
+ */
+function readCookie(name) {
+  if (typeof document === 'undefined') return undefined;
+  const match = document.cookie.split('; ').find((c) => c.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.slice(name.length + 1)) : undefined;
+}
+
 /** @type {import('sveltekit-i18n').Config} */
 export const config = ({
   initLocale: 'ko',
@@ -21,7 +31,7 @@ export const config = ({
     {
       locale: 'ko',
       namespace: 'login',
-      routes: ['/login'],
+      routes: ['/login', '/mfa', '/consent', '/logout'],
       loader: async () => (
         await import('./locales/login/ko.json')
       ).default,
@@ -29,7 +39,7 @@ export const config = ({
     {
       locale: 'en',
       namespace: 'login',
-      routes: ['/login'],
+      routes: ['/login', '/mfa', '/consent', '/logout'],
       loader: async () => (
         await import('./locales/login/en.json')
       ).default,
@@ -132,6 +142,6 @@ export const config = ({
 });
 
 export const { handle, load, use, get } = defineI18n(config, {
-  // the `lang` cookie set by the language menu, Korean by default
-  preferredLocale: (event) => event.cookies ? (event.cookies.get('lang') || 'ko').toLowerCase() : undefined,
+  // the `lang` cookie set by the language menu (read client-side), Korean by default
+  preferredLocale: () => (readCookie('lang') || 'ko').toLowerCase(),
 });

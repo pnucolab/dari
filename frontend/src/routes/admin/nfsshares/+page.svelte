@@ -18,11 +18,11 @@
     import GroupSelector from '#lib/components/GroupSelector.svelte';
     import MultiSelect from '#lib/components/MultiSelect.svelte';
     import { get } from '#lib/translations.js';
+    import { get as apiGet, post, del, qs, toObject } from '#lib/api.js';
+    import { errorText } from '#lib/errors.js';
+    import { validPath } from '#lib/utils.js';
 
     import { onMount, onDestroy } from 'svelte';
-    import { enhance } from '$app/forms';
-
-    let { form } = $props();
 
     const i18n = get();
 
@@ -31,6 +31,8 @@
     let allGroups = $state([]);
     let dariHomeServer = $state(null);
     let refreshInterval;
+    /** @type {string | null} translated error message */
+    let formError = $state(null);
 
     let selectedAllowedServers = $state([]);
     let selectedAllowedGroups = $state([]);
@@ -48,80 +50,79 @@
     });
 
     async function refreshShares() {
-        const response = await fetch('?/list', {
-            method: 'POST',
-            'body': ''
-        });
-        const result = await response.json();
-        const result_json = JSON.parse(JSON.parse(result.data)[1]);
-        shares = result_json;
+        const response = await apiGet('nfsshares');
+        if (response.ok) shares = response.data;
     }
 
     async function refreshServers() {
-        const response = await fetch('?/servers', {
-            method: 'POST',
-            'body': ''
-        });
-        const result = await response.json();
-        const result_json = JSON.parse(JSON.parse(result.data)[1]);
-        servers = result_json;
+        const response = await apiGet('servers');
+        if (response.ok) servers = response.data;
     }
 
     async function refreshGroups() {
-        const response = await fetch('?/groups', {
-            method: 'POST',
-            'body': ''
-        });
-        const result = await response.json();
-        const result_json = JSON.parse(JSON.parse(result.data)[1]);
-        allGroups = result_json;
+        const response = await apiGet('groups');
+        if (response.ok) allGroups = response.data;
     }
 
     async function refreshDariHome() {
-        const response = await fetch('?/darihome', {
-            method: 'POST',
-            'body': ''
-        });
-        const result = await response.json();
-        const result_json = JSON.parse(JSON.parse(result.data)[1]);
-        dariHomeServer = result_json.server_pk;
+        const response = await apiGet('dari-home-server');
+        if (response.ok) dariHomeServer = response.data?.server_pk ?? null;
     }
 
     async function deleteShare(pk) {
-        let formData = new FormData();
-        formData.append('pk', pk);
-        const response = await fetch('?/delete', {
-            method: 'POST',
-            'body': formData
-        });
+        await del(`nfsshare${qs({ pk })}`);
         refreshShares();
     }
 
     async function setDariHome(event) {
-        let formData = new FormData();
-        formData.append('server_pk', event.target.value);
-        const response = await fetch('?/setdarihome', {
-            method: 'POST',
-            'body': formData
-        });
+        const value = event.target.value;
+        // "none" has no API call: the setting can only be moved to another storage server
+        if (value !== '') {
+            await post('dari-home-server', { server_pk: Number(value) });
+        }
         refreshDariHome();
     }
 
     let shareModal = $state(false);
 
     function openShareModal() {
+        formError = null;
         selectedAllowedServers = [];
         selectedAllowedGroups = [];
         shareModal = true;
     }
 
-    function handleSubmit() {
-        return async ({ result }) => {
-            if (!result.error) {
-                shareModal = false;
-                refreshShares();
-            }
-        };
+    async function handleSubmit(event) {
+        event.preventDefault();
+        formError = null;
+        const f = toObject(new FormData(event.currentTarget));
+        const name = String(f.name ?? '').trim();
+        const export_path = String(f.export_path ?? '').trim();
+        const mount_point = String(f.mount_point ?? '').trim();
+
+        if (!name || !f.server_ip) {
+            formError = i18n.t('admin.nfs.error_required');
+            return;
+        }
+        if (!validPath(export_path) || !validPath(mount_point)) {
+            formError = i18n.t('admin.nfs.error_path');
+            return;
+        }
+
+        const response = await post('nfsshare', {
+            name,
+            server_ip: f.server_ip,
+            export_path,
+            mount_point,
+            allowed_groups: selectedAllowedGroups.join(', '),
+            allowed_servers: selectedAllowedServers.join(', '),
+        });
+        if (!response.ok) {
+            formError = errorText(i18n, response.data?.error, 'admin.nfs.error', response.status);
+            return;
+        }
+        shareModal = false;
+        refreshShares();
     }
 
     let computeServers = $derived(servers ? servers.filter(s => s.server_type === 'compute') : []);
@@ -130,9 +131,7 @@
 </script>
 
 <Modal bind:open={shareModal} size="md" autoclose={false} class="w-full">
-    <form method="POST" action="?/create" id="share-form" class="space-y-4" use:enhance={handleSubmit}>
-        <input type="hidden" name="allowed_groups" value={selectedAllowedGroups.join(', ')} />
-        <input type="hidden" name="allowed_servers" value={selectedAllowedServers.join(', ')} />
+    <form id="share-form" class="space-y-4" onsubmit={handleSubmit}>
         <h3 class="mb-4 text-xl font-medium text-gray-900 dark:text-white">{i18n.t('admin.nfs.add_title')}</h3>
         <div class="flex gap-3 mb-3">
             <Label class="w-full space-y-2">
@@ -179,8 +178,11 @@
                     emptyText={i18n.t('admin.servers.no_compute')}
                 />
             </div>
-            {#if form?.error}
-            <Alert color="red" dismissable>{i18n.t('admin.nfs.error')}</Alert>
+            <p class="mt-3 text-sm text-gray-500">{i18n.t('admin.nfs.path_hint')}</p>
+            {#if formError}
+            {#key formError}
+            <Alert color="red" class="mt-3" dismissable>{formError}</Alert>
+            {/key}
             {/if}
         </div>
     </form>

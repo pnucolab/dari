@@ -9,3 +9,6 @@ celerybeat-schedule*
 pg_upgrade.sh
 test
 .nfs*
+target
+frontend/build
+.svelte-kit

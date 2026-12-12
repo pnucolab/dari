@@ -7,17 +7,17 @@
 
 <main class="p-10">
 
-# {i18n.t(\`common.consent.title\`)}
+# {i18n.t(`common.consent.title`)}
 
-{i18n.t(\`common.consent.content_1\`)}
+{i18n.t(`common.consent.content_1`)}
 
-- {i18n.t(\`common.consent.content_2\`)}
-  - {i18n.t(\`common.consent.content_3\`)}
-  - {i18n.t(\`common.consent.content_4\`)}
-- {i18n.t(\`common.consent.content_5\`)}
-  - {i18n.t(\`common.consent.content_6\`)}
+- {i18n.t(`common.consent.content_2`)}
+  - {i18n.t(`common.consent.content_3`)}
+  - {i18n.t(`common.consent.content_4`)}
+- {i18n.t(`common.consent.content_5`)}
+  - {i18n.t(`common.consent.content_6`)}
 
-{i18n.t(\`common.consent.content_7\`)}
+{i18n.t(`common.consent.content_7`)}
 
 <Button onclick={() => history.back()} class="mt-10" size="lg" color="blue">{i18n.t('common.back')}</Button>
 

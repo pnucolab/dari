@@ -4,10 +4,15 @@
 set -euo pipefail
 DARI_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-SCHEDULE=$(grep -E '^AUTO_UPDATE_SCHEDULE=' "$DARI_DIR/.env" | cut -d= -f2-)
+if ! command -v jq >/dev/null; then
+    echo "auto-update.sh needs jq on the Docker host (e.g. apt install jq)" >&2
+    exit 1
+fi
+
+SCHEDULE=$(grep -E '^AUTO_UPDATE_SCHEDULE=' "$DARI_DIR/.env" | cut -d= -f2- || true)
 SCHEDULE=${SCHEDULE:-"*-*-* 04:00:00"}
 
-cat > /etc/systemd/system/dari-update.service <<EOF
+cat > /etc/systemd/system/dari-update.service <<UNIT
 [Unit]
 Description=Apply security updates to DARI containers
 After=docker.service
@@ -16,9 +21,9 @@ Requires=docker.service
 [Service]
 Type=oneshot
 ExecStart=$DARI_DIR/auto-update.sh
-EOF
+UNIT
 
-cat > /etc/systemd/system/dari-update.timer <<EOF
+cat > /etc/systemd/system/dari-update.timer <<UNIT
 [Unit]
 Description=DARI security update check
 
@@ -29,7 +34,7 @@ Persistent=true
 
 [Install]
 WantedBy=timers.target
-EOF
+UNIT
 
 systemctl daemon-reload
 systemctl enable --now dari-update.timer

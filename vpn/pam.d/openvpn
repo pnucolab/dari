@@ -1,3 +1,3 @@
-auth requisite pam_exec.so quiet expose_authtok /etc/openvpn/scripts/ldap-auth.py
+auth requisite pam_exec.so quiet expose_authtok /etc/openvpn/scripts/ldap-auth.sh
 auth required pam_google_authenticator.so secret=/etc/qr/${USER} authtok_prompt=pin user=root echo_verification_code
 account required pam_permit.so

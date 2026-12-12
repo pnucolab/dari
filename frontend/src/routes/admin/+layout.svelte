@@ -21,6 +21,7 @@
         <SidebarItem href="/admin/groups" icon="users-group" label={i18n.t('common.group_manage')} />
         <SidebarItem href="/admin/servers" icon="server" label={i18n.t('admin.menu.servers')} />
         <SidebarItem href="/admin/nfsshares" icon="folder" label={i18n.t('admin.menu.nfsshares')} />
+        <SidebarItem href="/admin/oauth" icon="key" label={i18n.t('admin.menu.oauth')} />
     </ul>
     <hr class="my-2 border-gray-200" />
     <ul class="space-y-2">

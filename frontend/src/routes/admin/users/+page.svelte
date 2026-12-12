@@ -15,9 +15,12 @@
         Label,
         Icon,
     } from '#lib/components/ui/index.js';
-    import { enhance } from '$app/forms';
-    import { refreshAll } from '$app/navigation';
+    import { invalidate } from '$app/navigation';
     import { get } from '#lib/translations.js';
+    import { post, patch, del, qs, toObject } from '#lib/api.js';
+    import { errorText } from '#lib/errors.js';
+    import { Alert } from '#lib/components/ui/index.js';
+    import { USERNAME_RE } from '#lib/utils.js';
 
     let { data } = $props();
 
@@ -74,47 +77,118 @@
         guestModal = true;
     }
 
+    /** @type {string | null} translated error message of the last action */
+    let actionError = $state(null);
+    let actionOk = $state(null);
+
+    function refresh() {
+        return invalidate('app:users');
+    }
+
+    /** @param {{ ok: boolean, status: number, data: any }} response @param {string} [ok] */
+    function report(response, ok = null) {
+        actionError = response.ok ? null : errorText(i18n, response.data?.error, 'admin.users.error', response.status);
+        actionOk = response.ok ? ok : null;
+        if (response.ok) refresh();
+        return response.ok;
+    }
+
     async function deactivateUser(user) {
-        let formData = new FormData();
-        formData.append('username', user.username);
-        let response = await fetch('?/deactivate', {
-            method: 'POST',
-            body: formData,
-        });
-        if (response.ok) {
-            refreshAll();
-        }
+        report(await patch('user', { username: user.username, is_active: false }));
     }
 
     async function activateUser(user) {
-        let formData = new FormData();
-        formData.append('username', user.username);
-        let response = await fetch('?/activate', {
-            method: 'POST',
-            body: formData,
-        });
-        if (response.ok) {
-            refreshAll();
-        }
+        report(await patch('user', { username: user.username, is_active: true }));
     }
 
     async function deleteUser(user) {
-        let formData = new FormData();
-        formData.append('username', user.username);
-        let response = await fetch('?/delete', {
-            method: 'POST',
-            body: formData,
+        report(await del(`user${qs({ username: user.username })}`));
+    }
+
+    /** a copy of `values` without the empty strings (an empty value means "unchanged") */
+    function nonEmpty(values) {
+        return Object.fromEntries(Object.entries(values).filter(([, v]) => v !== '' && v !== null && v !== undefined));
+    }
+
+    async function saveUser(event) {
+        event.preventDefault();
+        const f = toObject(new FormData(event.currentTarget));
+        const body = nonEmpty({
+            username: f.username,
+            email: f.email,
+            date_expire: f.date_expire,
+            staff: editingUser.is_staff,
+            otp: editingUser.vpn,
         });
-        if (response.ok) {
-            refreshAll();
+        if (editingUser.linux) {
+            if (f.linuxid && !USERNAME_RE.test(f.linuxid)) {
+                actionError = i18n.t('admin.users.error_linuxid');
+                return;
+            }
+            Object.assign(body, nonEmpty({
+                linuxid: f.linuxid,
+                linuxuid: f.linuxuid === '' ? '' : Number(f.linuxuid),
+                linuxgroup: f.linuxgroup,
+            }));
         }
+        if (report(await patch('user', body))) userModal = false;
+    }
+
+    async function saveGuest(event) {
+        event.preventDefault();
+        const f = toObject(new FormData(event.currentTarget));
+        let response;
+        if (editingGuest) {
+            // update: an empty password keeps the current one
+            response = await patch('user', nonEmpty({
+                username: editingGuest.username,
+                pw: f.pw,
+                name: f.name,
+                institute: f.institute,
+                date_of_birth: f.date_of_birth,
+                reference: f.reference,
+                mobile: f.mobile,
+                email: f.email,
+                date_expire: f.date_expire,
+                otp: editingGuest.vpn,
+            }));
+        } else {
+            // create: the server picks the guest id
+            response = await post('guest', {
+                username: '',
+                pw: f.pw,
+                name: f.name,
+                institute: f.institute,
+                date_of_birth: f.date_of_birth,
+                reference: f.reference,
+                mobile: f.mobile,
+                email: f.email,
+                date_expire: f.date_expire,
+            });
+        }
+        if (report(response)) guestModal = false;
+    }
+
+    async function transferUser(event) {
+        event.preventDefault();
+        const f = toObject(new FormData(event.currentTarget));
+        if (report(await post('transfer', { username_from: f.username_from, username_to: f.username_to }), i18n.t('admin.users.transfer_done'))) {
+            event.currentTarget.reset();
+        }
+    }
+
+    async function resyncLdap(event) {
+        event.preventDefault();
+        const response = await post('ldap/resync');
+        ldapModal = false;
+        report(response, i18n.t('admin.users.ldap_rebuild_done'));
     }
 
     let deleteModal = $state(false);
 </script>
 
 <Modal bind:open={ldapModal} class="w-full">
-    <form method="POST" action="?/ldap" id="ldap-form" class="space-y-4">
+    <form id="ldap-form" class="space-y-4" onsubmit={resyncLdap}>
         <h3 class="mb-4 text-xl font-medium text-gray-900 dark:text-white">{i18n.t('admin.users.ldap_rebuild')}</h3>
         <p class="text-gray-900">{i18n.t('admin.users.ldap_rebuild_confirm')}</p>
     </form>
@@ -125,12 +199,13 @@
 </Modal>
 
 <Modal bind:open={guestModal} size="lg" class="w-full">
-    <form method="POST" action="?/{editingGuest?'guest':'guestnew'}" id="guest-form" class="space-y-4">
+    <form id="guest-form" class="space-y-4" onsubmit={saveGuest}>
         <h3 class="mb-4 text-xl font-medium text-gray-900 dark:text-white">{i18n.t('admin.users.basic_info')}</h3>
         <div class="flex gap-3 mb-5">
             <Label class="w-full space-y-2">
                 <span>{i18n.t('admin.users.login_password')}</span>
-                <Input type="password" name="pw" placeholder={editingGuest?'•••••••••••':''} />
+                <Input type="password" name="pw" autocomplete="new-password" placeholder={editingGuest?'•••••••••••':''} />
+                <span class="text-xs text-gray-500">{i18n.t('admin.users.password_hint')}</span>
             </Label>
             <Label class="w-full space-y-2">
                 <span>{i18n.t('user.name')}</span>
@@ -191,8 +266,7 @@
                     </TableBodyCell>
                     {#if editingGuest}
                     <TableBodyCell>
-                        <Checkbox name="otp" class="mx-auto" color="blue" bind:checked={editingGuest.vpn} />
-                        <Input type="hidden" name="otp" value={editingGuest.vpn} />
+                        <Checkbox class="mx-auto" color="blue" bind:checked={editingGuest.vpn} />
                     </TableBodyCell>
                     {/if}
                     <TableBodyCell>
@@ -211,7 +285,7 @@
 
 <Modal bind:open={userModal} size="lg" class="w-full">
     {#if editingUser}
-    <form method="POST" action="?/user" id="user-form" class="space-y-4">
+    <form id="user-form" class="space-y-4" onsubmit={saveUser}>
         <h3 class="mb-4 text-xl font-medium text-gray-900 dark:text-white">{i18n.t('admin.users.basic_info')}</h3>
         <Table class="text-center mb-5" hoverable={true}>
             <TableHead>
@@ -261,11 +335,9 @@
                     </TableBodyCell>
                     <TableBodyCell>
                         <Checkbox class="mx-auto" color="blue" bind:checked={editingUser.is_staff} />
-                        <Input type="hidden" name="staff" value={editingUser.is_staff} />
                     </TableBodyCell>
                     <TableBodyCell>
                         <Checkbox class="mx-auto" color="blue" bind:checked={editingUser.vpn} />
-                        <Input type="hidden" name="otp" value={editingUser.vpn} />
                     </TableBodyCell>
                     <TableBodyCell>
                         <Input type="date" name="date_expire" value={editingUser.profile.date_expire} />
@@ -283,8 +355,15 @@
 </Modal>
 
 <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 p-4 w-full">
+    {#if actionError || actionOk}
+    <div class="lg:col-span-2">
+        {#key actionError ?? actionOk}
+        <Alert color={actionError ? 'red' : 'green'} dismissable>{actionError ?? actionOk}</Alert>
+        {/key}
+    </div>
+    {/if}
     <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400 lg:col-span-2">
-        <form method="POST" action="?/transfer">
+        <form onsubmit={transferUser}>
             <h5 class="mb-5 text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{i18n.t('admin.users.transfer_title')}</h5>
             <Table class="text-center mb-5" hoverable={true}>
                 <TableHead>

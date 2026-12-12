@@ -1,23 +1,59 @@
 {
-    # clients connecting by IP send no SNI
-    default_sni {$SITE_DOMAIN}
-    # extra global options, e.g. "local_certs" when a TLS front proxy terminates public HTTPS
-    {$CADDY_GLOBAL_OPTIONS}
-    servers {
-        # front proxies whose X-Forwarded-For is trusted for the client address
-        trusted_proxies static {$CADDY_TRUSTED_PROXIES}
-    }
+	# clients connecting by IP send no SNI
+	default_sni {$SITE_DOMAIN}
+	# extra global options, e.g. "local_certs" when a TLS front proxy terminates public HTTPS
+	{$CADDY_GLOBAL_OPTIONS}
+	servers {
+		# front proxies whose X-Forwarded-For is trusted for the client address
+		trusted_proxies static {$CADDY_TRUSTED_PROXIES}
+		trusted_proxies_strict
+	}
 }
 
 {$SITE_DOMAIN} {$SITE_ALIASES} {
-    reverse_proxy http://frontend:3000
+	encode zstd gzip
 
-    log access_file {
-        format console
-        output file /var/log/caddy/access.log
-    }
-    log access_stderr {
-        format console
-        output stderr
-    }
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+		Cross-Origin-Opener-Policy same-origin
+		-Server
+	}
+	# Content-Security-Policy with the SPA's inline boot script hash (generated at image build)
+	import /etc/caddy/csp.caddy
+
+	# dari: REST API, OIDC provider, discovery documents, health
+	@dari path /api/* /oauth/* /.well-known/* /health
+	handle @dari {
+		request_body {
+			max_size 16MB
+		}
+		reverse_proxy dari:8080 {
+			# the real client address (honours trusted_proxies); dari trusts it only from caddy
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	# SPA: static files, unknown paths fall back to index.html (client-side routing)
+	handle {
+		root * /srv/www
+		@immutable path /_app/immutable/*
+		header @immutable Cache-Control "public, max-age=31536000, immutable"
+		@mutable not path /_app/immutable/*
+		header @mutable Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+
+	log access_file {
+		format console
+		output file /var/log/caddy/access.log
+	}
+	log access_stderr {
+		format console
+		output stderr
+	}
 }

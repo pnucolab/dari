@@ -16,11 +16,11 @@
     } from '#lib/components/ui/index.js';
     import GroupSelector from '#lib/components/GroupSelector.svelte';
     import { get } from '#lib/translations.js';
+    import { get as apiGet, post, del, qs } from '#lib/api.js';
+    import { errorText } from '#lib/errors.js';
+    import { validIp } from '#lib/utils.js';
 
     import { onMount, onDestroy } from 'svelte';
-    import { enhance } from '$app/forms';
-
-    let { form } = $props();
 
     const i18n = get();
 
@@ -38,18 +38,51 @@
     let editIp = $state('');
     let editPort = $state('');
     let editAllowedGroups = $state([]);
+    /** @type {string | null} translated error message */
+    let formError = $state(null);
 
+    // API keys are shown only once: right after creating a server or rotating its key
     let apiKeyModal = $state(false);
     let apiKeyValue = $state('');
+    let apiKeyCopied = $state(false);
+    let rotateModal = $state(false);
+    let rotateTarget = $state(null);
 
     function showApiKey(key) {
         apiKeyValue = key || '';
+        apiKeyCopied = false;
         apiKeyModal = true;
     }
 
     async function copyApiKey() {
-        await navigator.clipboard.writeText(apiKeyValue);
+        try {
+            await navigator.clipboard.writeText(apiKeyValue);
+            apiKeyCopied = true;
+        } catch {
+            // clipboard not available (e.g. an insecure context): the key is selectable in the box
+        }
+    }
+
+    function closeApiKey() {
         apiKeyModal = false;
+        apiKeyValue = '';
+    }
+
+    function askRotate(server) {
+        rotateTarget = server;
+        rotateModal = true;
+    }
+
+    async function rotateKey() {
+        const server = rotateTarget;
+        rotateModal = false;
+        rotateTarget = null;
+        if (!server) return;
+        const response = await post('server/rotate-key', { pk: Number(server.pk) });
+        if (response.ok && response.data?.api_key) {
+            showApiKey(response.data.api_key);
+            refreshServers();
+        }
     }
 
     onMount(() => {
@@ -64,40 +97,22 @@
     });
 
     async function refreshServers() {
-        const response = await fetch('?/servers', {
-            method: 'POST',
-            'body': ''
-        });
-        const result = await response.json();
-        const result_json = JSON.parse(JSON.parse(result.data)[1]);
-        servers = result_json;
+        const response = await apiGet('servers');
+        if (response.ok) servers = response.data;
     }
 
     async function refreshStats() {
-        const response = await fetch('?/stats', {
-            method: 'POST',
-            'body': ''
-        });
-        const result = await response.json();
-        stats = JSON.parse(JSON.parse(result.data)[1]);
+        const response = await apiGet('servers/stats');
+        if (response.ok) stats = response.data;
     }
 
     async function refreshGroups() {
-        const response = await fetch('?/groups', {
-            method: 'POST',
-            'body': ''
-        });
-        const result = await response.json();
-        allGroups = JSON.parse(JSON.parse(result.data)[1]);
+        const response = await apiGet('groups');
+        if (response.ok) allGroups = response.data;
     }
 
     async function deleteServer(pk) {
-        let formData = new FormData();
-        formData.append('pk', pk);
-        const response = await fetch('?/serverdelete', {
-            method: 'POST',
-            'body': formData
-        });
+        await del(`server${qs({ pk })}`);
         refreshServers();
     }
 
@@ -109,6 +124,7 @@
         editIp = '';
         editPort = '';
         editAllowedGroups = [];
+        formError = null;
         serverModal = true;
     }
 
@@ -120,16 +136,50 @@
         editIp = server.ip;
         editPort = server.port || '';
         editAllowedGroups = server.allowed_groups ? [...server.allowed_groups] : [];
+        formError = null;
         serverModal = true;
     }
 
-    function handleSubmit() {
-        return async ({ result }) => {
-            if (!result.error) {
-                serverModal = false;
-                refreshServers();
-            }
+    async function handleSubmit(event) {
+        event.preventDefault();
+        formError = null;
+
+        const domainname = editDomainname.trim();
+        const ip = editIp.trim();
+        const port = editPort === '' || editPort === null ? undefined : Number(editPort);
+        if (!domainname) {
+            formError = i18n.t('admin.servers.error_domainname');
+            return;
+        }
+        if (!validIp(ip)) {
+            formError = i18n.t('admin.servers.error_ip');
+            return;
+        }
+        if (addServerType === 'compute' && port !== undefined && !(Number.isInteger(port) && port >= 1 && port <= 65535)) {
+            formError = i18n.t('admin.servers.error_port');
+            return;
+        }
+
+        const body = {
+            domainname,
+            ip,
+            server_type: addServerType,
+            allowed_groups: addServerType === 'compute' ? editAllowedGroups.join(', ') : '',
         };
+        if (addServerType === 'compute' && port !== undefined) body.port = port;
+        if (serverModifying) body.pk = Number(editPk);
+
+        const response = await post('server', body);
+        if (!response.ok) {
+            formError = errorText(i18n, response.data?.error, 'admin.servers.error', response.status);
+            return;
+        }
+        serverModal = false;
+        refreshServers();
+        // a new server's key is returned exactly once
+        if (!serverModifying && response.data?.api_key) {
+            showApiKey(response.data.api_key);
+        }
     }
 
     let computeServers = $derived(servers ? servers.filter(s => s.server_type === 'compute') : null);
@@ -137,24 +187,21 @@
 </script>
 
 <Modal bind:open={serverModal} size="md" autoclose={false} class="w-full">
-    <form method="POST" action="?/server" id="server-form" class="space-y-4" use:enhance={handleSubmit}>
-        <input type="hidden" name="server_type" value={addServerType} />
-        <input type="hidden" name="allowed_groups" value={editAllowedGroups.join(', ')} />
-        {#if serverModifying}<input type="hidden" name="pk" value={editPk} />{/if}
+    <form id="server-form" class="space-y-4" onsubmit={handleSubmit}>
         <h3 class="mb-4 text-xl font-medium text-gray-900 dark:text-white">{i18n.t(`admin.servers.${serverModifying ? 'edit' : 'add'}_${addServerType === 'storage' ? 'storage' : 'compute'}`)}</h3>
         <div class="flex gap-3 mb-3">
             <Label class="w-full space-y-2">
                 <span>{i18n.t('admin.servers.domainname')}</span>
-                <Input type="text" name="domainname" bind:value={editDomainname} />
+                <Input type="text" name="domainname" bind:value={editDomainname} placeholder="node1.example.com" />
             </Label>
             <Label class="w-full space-y-2">
                 <span>IP</span>
-                <Input type="text" name="ip" bind:value={editIp} />
+                <Input type="text" name="ip" bind:value={editIp} placeholder="10.0.0.11" />
             </Label>
             {#if addServerType === 'compute'}
             <Label class="space-y-2" style="min-width:100px">
                 <span>{i18n.t('admin.servers.ssh_port')}</span>
-                <Input type="number" name="port" placeholder="22" bind:value={editPort} />
+                <Input type="number" name="port" min="1" max="65535" placeholder="22" bind:value={editPort} />
             </Label>
             {/if}
         </div>
@@ -166,9 +213,12 @@
             </Label>
         </div>
         {/if}
+        <p class="text-sm text-gray-500">{i18n.t('admin.servers.hint')}</p>
         <div class="mb-5">
-            {#if form?.error}
-            <Alert color="red" dismissable>{i18n.t('admin.servers.error')}</Alert>
+            {#if formError}
+            {#key formError}
+            <Alert color="red" dismissable>{formError}</Alert>
+            {/key}
             {/if}
         </div>
     </form>
@@ -212,7 +262,7 @@
                     <TableBodyCell>{server.ip}</TableBodyCell>
                     <TableBodyCell>{server.port || '-'}</TableBodyCell>
                     <TableBodyCell>{server.allowed_groups && server.allowed_groups.length > 0 ? server.allowed_groups.join(', ') : i18n.t('common.all')}</TableBodyCell>
-                    <TableBodyCell><button type="button" class="text-xs cursor-pointer hover:underline" onclick={() => showApiKey(server.api_key)}>{server.api_key ? server.api_key.substring(0, 8) + '...' : '-'}</button></TableBodyCell>
+                    <TableBodyCell><span class="text-xs">{server.has_api_key ? '••••••••' : '-'}</span></TableBodyCell>
                     {#if stats[server.pk]}
                     <TableBodyCell>{stats[server.pk].t}</TableBodyCell>
                     <TableBodyCell>{stats[server.pk].c}</TableBodyCell>
@@ -223,6 +273,7 @@
                     <TableBodyCell>
                         <div class="flex gap-1 justify-center">
                             <Button size="sm" color="alternative" class="border-0" onclick={() => openEditModal(server)}><Icon name="edit" class="w-4 h-4" /></Button>
+                            <Button size="sm" color="alternative" class="border-0" title={i18n.t('admin.servers.rotate_key')} aria-label={i18n.t('admin.servers.rotate_key')} onclick={() => askRotate(server)}><Icon name="key" class="w-4 h-4" /></Button>
                             <Button size="sm" color="alternative" class="border-0" onclick={() => deleteServer(server.pk)}><Icon name="trash-bin" class="w-4 h-4" /></Button>
                         </div>
                     </TableBodyCell>
@@ -261,7 +312,7 @@
                 <TableBodyRow>
                     <TableBodyCell>{server.domainname}</TableBodyCell>
                     <TableBodyCell>{server.ip}</TableBodyCell>
-                    <TableBodyCell><button type="button" class="text-xs cursor-pointer hover:underline" onclick={() => showApiKey(server.api_key)}>{server.api_key ? server.api_key.substring(0, 8) + '...' : '-'}</button></TableBodyCell>
+                    <TableBodyCell><span class="text-xs">{server.has_api_key ? '••••••••' : '-'}</span></TableBodyCell>
                     {#if stats[server.pk]}
                     <TableBodyCell>{stats[server.pk].t}</TableBodyCell>
                     <TableBodyCell>{stats[server.pk].c}</TableBodyCell>
@@ -272,6 +323,7 @@
                     <TableBodyCell>
                         <div class="flex gap-1 justify-center">
                             <Button size="sm" color="alternative" class="border-0" onclick={() => openEditModal(server)}><Icon name="edit" class="w-4 h-4" /></Button>
+                            <Button size="sm" color="alternative" class="border-0" title={i18n.t('admin.servers.rotate_key')} aria-label={i18n.t('admin.servers.rotate_key')} onclick={() => askRotate(server)}><Icon name="key" class="w-4 h-4" /></Button>
                             <Button size="sm" color="alternative" class="border-0" onclick={() => deleteServer(server.pk)}><Icon name="trash-bin" class="w-4 h-4" /></Button>
                         </div>
                     </TableBodyCell>
@@ -283,11 +335,24 @@
     </Card>
 </div>
 
-<Modal bind:open={apiKeyModal} size="sm" autoclose={false}>
+<Modal bind:open={apiKeyModal} size="sm" autoclose={false} dismissable={false}>
     <h3 class="mb-4 text-xl font-medium text-gray-900 dark:text-white">{i18n.t('admin.servers.api_key')}</h3>
+    <Alert color="yellow" class="mb-4">{i18n.t('admin.servers.api_key_once')}</Alert>
     <code class="block w-full p-3 text-sm bg-gray-100 dark:bg-gray-800 rounded-lg break-all select-all">{apiKeyValue}</code>
+    {#if apiKeyCopied}
+    <p class="text-sm text-green-700">{i18n.t('admin.servers.api_key_copied')}</p>
+    {/if}
     {#snippet footer()}
         <Button color="blue" onclick={copyApiKey}>{i18n.t('common.copy')}</Button>
-        <Button color="alternative" onclick={() => apiKeyModal = false}>{i18n.t('user.close')}</Button>
+        <Button color="alternative" onclick={closeApiKey}>{i18n.t('user.close')}</Button>
     {/snippet}
+</Modal>
+
+<Modal title={i18n.t('common.confirm')} bind:open={rotateModal} size="xs" autoclose>
+    <div class="text-center">
+        <Icon name="exclamation-circle" class="mx-auto mb-4 text-gray-400 w-12 h-12 dark:text-gray-200" />
+        <h3 class="mb-5 text-lg font-normal text-gray-500 dark:text-gray-400">{i18n.t('admin.servers.rotate_confirm', { name: rotateTarget?.domainname ?? '' })}</h3>
+        <Button color="red" onclick={rotateKey}>{i18n.t('common.yes')}</Button>
+        <Button color="alternative">{i18n.t('common.no')}</Button>
+    </div>
 </Modal>

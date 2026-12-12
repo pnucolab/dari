@@ -1,30 +1,24 @@
 #!/bin/bash
 set -e
-
 . /usr/share/debconf/confmodule
 
-# Detect available network interfaces (exclude lo)
-IFACES=$(ip -br link show | awk '$1 != "lo" {print $1}' | paste -sd ', ')
-
-if [ -n "$IFACES" ]; then
-    db_subst dari-compute-node/management_iface choices "$IFACES"
-    db_subst dari-compute-node/nfs_iface choices "$IFACES"
+CONF=/etc/dari/compute-node.conf
+# Pre-fill from an existing configuration
+if [ -f "$CONF" ]; then
+    url=$(sed -n 's/^[[:space:]]*api_url[[:space:]]*=[[:space:]]*//p' "$CONF" | tail -n 1)
+    [ -n "$url" ] && db_set dari-compute-node/api_url "$url"
 fi
 
 db_input high dari-compute-node/api_url || true
-db_go || true
-
-db_input high dari-compute-node/api_key || true
-db_go || true
-
-db_input medium dari-compute-node/management_iface || true
-db_go || true
-
-db_input medium dari-compute-node/nfs_iface || true
-db_go || true
-
+if [ -s /etc/dari/api-key ]; then
+    db_input medium dari-compute-node/api_key || true
+else
+    db_input high dari-compute-node/api_key || true
+fi
 db_input low dari-compute-node/ldap_uri || true
-db_go || true
-
 db_input low dari-compute-node/allsmi_port || true
+if [ "$1" = reconfigure ] || [ -n "${DEBCONF_RECONFIGURE:-}" ]; then
+    [ -s /etc/dari/ldap-ca.crt ] && { db_input high dari-compute-node/repin_ldap_ca || true; }
+    [ -s /etc/dari/ldap-bind ] && { db_input medium dari-compute-node/rotate_ldap_credential || true; }
+fi
 db_go || true

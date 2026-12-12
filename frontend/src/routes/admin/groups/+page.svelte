@@ -13,9 +13,11 @@
         Modal,
         Icon,
     } from '#lib/components/ui/index.js';
-    import { refreshAll } from '$app/navigation';
-    import { enhance } from '$app/forms';
+    import { invalidate } from '$app/navigation';
     import { get } from '#lib/translations.js';
+    import { post, put, del, qs, toObject } from '#lib/api.js';
+    import { errorText } from '#lib/errors.js';
+    import { Alert } from '#lib/components/ui/index.js';
 
     let { data } = $props();
 
@@ -33,36 +35,36 @@
         admin.linux_username.toLowerCase().includes(searchAdminTerm.toLowerCase())
     ));
 
+    /** @type {string | null} translated error message of the last action */
+    let actionError = $state(null);
+
+    const refreshAll = () => invalidate('app:groups');
+
+    /** @param {{ ok: boolean, status: number, data: any }} response */
+    function report(response) {
+        actionError = response.ok ? null : errorText(i18n, response.data?.error, 'admin.groups.error', response.status);
+        if (response.ok) refreshAll();
+        return response.ok;
+    }
+
     async function confirmGroupmod() {
-        const formData = new FormData();
-        let response;
         if (editingGroup) {
-            formData.append('pk', editingGroup.pk);
-            formData.append('name', editingGroup.name);
-            formData.append('gid', editingGroup.gid);
-            formData.append('members', editingGroup.members);
-            response = await fetch('?/groupmod', {
-                method: 'POST',
-                body: formData,
-            });
+            report(await put('group', {
+                pk: Number(editingGroup.pk),
+                name: editingGroup.name,
+                gid: Number(editingGroup.gid),
+                members: String(editingGroup.members ?? ''),
+            }));
         } else if (removingGroup) {
-            formData.append('pk', removingGroup.pk);
-            response = await fetch('?/groupdel', {
-                method: 'POST',
-                body: formData,
-            });
-        }
-        if (response.ok) {
-            refreshAll();
+            report(await del(`group${qs({ pk: removingGroup.pk })}`));
         }
     }
 
-    function checkAdd() {
-        return async ({result}) => {
-            if (result.type === 'success') {
-                refreshAll();
-                addModal = false;
-            }
+    async function submitAdd(event) {
+        event.preventDefault();
+        const f = toObject(new FormData(event.currentTarget));
+        if (report(await post('group', { name: f.name, gid: Number(f.gid), members: f.members ?? '' }))) {
+            addModal = false;
         }
     }
 
@@ -71,34 +73,24 @@
         removingGroup = null;
     }
 
+    const csv = (value) => Array.isArray(value) ? value.join(',') : String(value ?? '');
+
     async function confirmAdminmod() {
-        const formData = new FormData();
-        let response;
         if (editingAdmin) {
-            formData.append('linux_username', editingAdmin.linux_username);
-            formData.append('group_names', editingAdmin.group_names);
-            response = await fetch('?/adminpost', {
-                method: 'POST',
-                body: formData,
-            });
+            report(await post('groupadmin', {
+                linux_username: editingAdmin.linux_username,
+                group_names: csv(editingAdmin.group_names),
+            }));
         } else if (removingAdmin) {
-            formData.append('linux_username', removingAdmin.linux_username);
-            response = await fetch('?/admindel', {
-                method: 'POST',
-                body: formData,
-            });
-        }
-        if (response.ok) {
-            refreshAll();
+            report(await del(`groupadmin${qs({ linux_username: removingAdmin.linux_username })}`));
         }
     }
 
-    function checkAddAdmin() {
-        return async ({result}) => {
-            if (result.type === 'success') {
-                refreshAll();
-                addAdminModal = false;
-            }
+    async function submitAddAdmin(event) {
+        event.preventDefault();
+        const f = toObject(new FormData(event.currentTarget));
+        if (report(await post('groupadmin', { linux_username: f.linux_username, group_names: f.group_names ?? '' }))) {
+            addAdminModal = false;
         }
     }
 
@@ -127,7 +119,7 @@
 </Modal>
 
 <Modal title={i18n.t('admin.groups.add_group')} bind:open={addModal} size="xs">
-    <form method="POST" action="?/groupadd" use:enhance={checkAdd}>
+    <form onsubmit={submitAdd}>
         <Table>
             <TableHead>
                 <TableHeadCell>{i18n.t('common.group_name')}</TableHeadCell>
@@ -149,7 +141,7 @@
     </form>
 </Modal>
 <Modal title={i18n.t('admin.groups.add_admin')} bind:open={addAdminModal} size="xs">
-    <form method="POST" action="?/adminpost" use:enhance={checkAddAdmin}>
+    <form onsubmit={submitAddAdmin}>
         <Table>
             <TableHead>
                 <TableHeadCell>{i18n.t('admin.groups.admin_linux_id')}</TableHeadCell>
@@ -178,6 +170,13 @@
     </div>
 </Modal>
 <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 p-4 w-full">
+    {#if actionError}
+    <div class="lg:col-span-2">
+        {#key actionError}
+        <Alert color="red" dismissable>{actionError}</Alert>
+        {/key}
+    </div>
+    {/if}
     <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400 lg:col-span-2">
         <div class="flex justify-between mb-4">
             <h5 class="mb-5 text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{i18n.t('admin.groups.admins_title')}</h5>

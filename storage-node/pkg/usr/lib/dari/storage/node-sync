@@ -1,0 +1,64 @@
+#!/bin/bash
+# dari-storage-node: synchronise this storage node with DARI (run by dari-storage-update.timer
+# every minute and by the package's postinst).
+#  - WireGuard overlay to the compute (and other storage) nodes
+#  - NFS exports for the shares hosted here, only to WireGuard overlay addresses, root_squash
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ROLE=storage  # used by common.sh
+export ROLE
+CONF=/etc/dari/storage-node.conf
+# shellcheck source=../../../../../../compute-node/pkg/usr/lib/dari/compute/common.sh
+. /usr/lib/dari/storage/common.sh
+
+EXPORTS=/etc/exports.d/dari.exports
+DEFAULT_EXPORT_OPTIONS="rw,sync,no_subtree_check,root_squash,sec=sys"
+
+exec 9>/run/dari-storage-sync.lock
+flock -n 9 || exit 0
+
+load_api || exit 0          # not configured yet
+CFG=$(api_json GET /storage/config) || exit 1
+
+wg_sync || { log "WireGuard sync failed; keeping the current exports"; exit 1; }
+
+options=$(conf_get export_options "$DEFAULT_EXPORT_OPTIONS")
+[[ "$options" =~ ^[A-Za-z0-9=,_-]+$ ]] || die "invalid export_options in $CONF"
+# never export without root squashing or from unprivileged ports
+options=$(tr ',' '\n' <<< "$options" | grep -vxE 'no_root_squash|insecure|root_squash' | paste -sd, -)
+options="${options:+$options,}root_squash"
+
+# export_line <path> <ip>... -> "<path> <overlay ip>(<options>) ..." (empty if no valid client)
+export_line() {
+    local path=$1 line="" ip overlay
+    shift
+    for ip in "$@"; do
+        overlay=$(to_overlay "$ip") || { log "export $path: $ip is not a WireGuard peer, skipped"; continue; }
+        [[ " $line " == *" $overlay("* ]] && continue
+        line+=" $overlay($options)"
+    done
+    [ -n "$line" ] && printf '%s%s\n' "$path" "$line"
+    return 0
+}
+
+content="# Managed by dari-storage-node - do not edit (regenerated every minute)"
+count=0
+n=$(jq -r '(.exports // []) | if type == "array" then length else 0 end' <<< "$CFG")
+for ((i = 0; i < n; i++)); do
+    path=$(jq -r ".exports[$i].path // empty" <<< "$CFG")
+    valid_path "$path" || { log "skipping export $i: invalid path"; continue; }
+    mapfile -t ips < <(jq -r ".exports[$i].allowed_ips // [] | if type == \"array\" then .[] else empty end | tostring" <<< "$CFG")
+    line=$(export_line "${path%/}" "${ips[@]}")
+    [ -n "$line" ] && { content+=$'\n'"$line"; count=$((count + 1)); }
+done
+if [ "$(jq -r '.dari_home // false' <<< "$CFG")" = true ]; then
+    mapfile -t ips < <(jq -r '.dari_home_ips // [] | if type == "array" then .[] else empty end | tostring' <<< "$CFG")
+    line=$(export_line /dari-home "${ips[@]}")
+    [ -n "$line" ] && { content+=$'\n'"$line"; count=$((count + 1)); }
+fi
+
+mkdir -p /etc/exports.d
+if write_if_changed "$EXPORTS" 644 "$content"; then
+    exportfs -ra || log "exportfs -ra failed"
+    log "NFS exports updated ($count export(s))"
+fi

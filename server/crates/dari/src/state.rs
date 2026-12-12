@@ -1,0 +1,62 @@
+//! Shared application state of `dari serve`.
+
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use sqlx::PgPool;
+
+use crate::config::Config;
+use crate::crypto::Keys;
+use crate::ldap::Ldap;
+use crate::web::clientip::TrustedProxies;
+use crate::web::ratelimit::Limits;
+
+pub struct AppState {
+    pub cfg: Config,
+    pub pool: PgPool,
+    pub keys: Keys,
+    pub ldap: Ldap,
+    pub limits: Limits,
+    pub proxies: TrustedProxies,
+    /// Required by `/api/init` while no user exists.
+    pub init_token: RwLock<Option<String>>,
+    pub http: reqwest::Client,
+}
+
+pub type Shared = Arc<AppState>;
+
+impl AppState {
+    pub fn new(cfg: Config, pool: PgPool) -> anyhow::Result<Self> {
+        let keys = Keys::derive(&cfg.secret_key);
+        let ldap = Ldap::new(&cfg.ldap_uri, &cfg.ldap_base_dn);
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .connect_timeout(Duration::from_secs(2))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Ok(AppState {
+            cfg,
+            pool,
+            keys,
+            ldap,
+            limits: Limits::new(),
+            proxies: TrustedProxies::default(),
+            init_token: RwLock::new(None),
+            http,
+        })
+    }
+
+    pub fn init_token_matches(&self, given: &str) -> bool {
+        let guard = self.init_token.read();
+        match guard {
+            Ok(g) => g.as_deref().is_some_and(|t| crate::crypto::ct_eq(t.as_bytes(), given.as_bytes())),
+            Err(_) => false,
+        }
+    }
+
+    pub fn clear_init_token(&self) {
+        if let Ok(mut g) = self.init_token.write() {
+            *g = None;
+        }
+    }
+}

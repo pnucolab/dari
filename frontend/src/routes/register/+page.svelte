@@ -1,5 +1,4 @@
 <script>
-    import { enhance } from '$app/forms';
     import {
         Card,
         Button,
@@ -8,26 +7,72 @@
         Alert,
     } from '#lib/components/ui/index.js';
     import { get } from '#lib/translations.js';
+    import { post } from '#lib/api.js';
+    import { errorText } from '#lib/errors.js';
+    import { USERNAME_RE, MIN_PASSWORD, MAX_PASSWORD } from '#lib/utils.js';
 
-    let { data, form } = $props();
+    let { data } = $props();
 
     const i18n = get();
 
     let submitting = $state(false);
     let allowedDomains = $derived(data.allowed_email_domains || '');
 
-    let handleSubmit = () => {
+    let success = $state(false);
+    /** @type {string | null} translated error message */
+    let error = $state(null);
+
+    async function handleSubmit(event) {
+      event.preventDefault();
+      const formdata = new FormData(event.currentTarget);
+      const username = String(formdata.get('username') ?? '');
+      const password = String(formdata.get('password') ?? '');
+
+      error = null;
+      if (password !== formdata.get('password_confirm')) {
+        error = i18n.t('register.error_password_mismatch');
+        return;
+      }
+      if (!USERNAME_RE.test(username)) {
+        error = i18n.t('register.error_username_format');
+        return;
+      }
+      if (username.startsWith('guest')) {
+        error = i18n.t('register.error_username_guest');
+        return;
+      }
+      if (password.length < MIN_PASSWORD || password.length > MAX_PASSWORD) {
+        error = i18n.t('common.error.weak_password');
+        return;
+      }
+
       submitting = true;
-      return async ({ result, update }) => {
-        submitting = false;
-        await update();
-      };
-    };
+      const response = await post('register', {
+        username,
+        name: formdata.get('name'),
+        email: formdata.get('email'),
+        password,
+      });
+      submitting = false;
+
+      if (response.ok) {
+        success = true;
+        return;
+      }
+      const code = response.data?.error;
+      if (code === 'User already exists') {
+        error = i18n.t('register.error_user_exists');
+      } else if (code === 'Linux username already exists') {
+        error = i18n.t('register.error_linux_exists');
+      } else {
+        error = errorText(i18n, code, 'register.error_failed', response.status);
+      }
+    }
 </script>
 
 <div class="flex items-center justify-center bg-gray-100 fixed left-0 right-0 top-0 bottom-0">
     <div class="w-full max-w-md">
-        {#if form?.success}
+        {#if success}
         <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
             <h2 class="text-2xl font-bold mb-4">{i18n.t("register.title")}</h2>
             <Alert color="green" class="mb-4">{i18n.t("register.success")}</Alert>
@@ -38,7 +83,7 @@
           <h2 class="text-2xl font-bold mb-4">{i18n.t("register.title")}</h2>
           <p class="text-gray-600 mb-6">{i18n.t("register.description")}</p>
 
-          <form method="POST" action="?/register" use:enhance={handleSubmit}>
+          <form onsubmit={handleSubmit}>
             <div class="mb-4">
               <Label for="username" class="mb-2">{i18n.t("register.username")}</Label>
               <Input type="text" id="username" name="username" required
@@ -59,15 +104,18 @@
             </div>
             <div class="mb-4">
               <Label for="password" class="mb-2">{i18n.t("register.password")}</Label>
-              <Input type="password" id="password" name="password" required />
+              <Input type="password" id="password" name="password" autocomplete="new-password" minlength={MIN_PASSWORD} maxlength={MAX_PASSWORD} required />
+              <p class="text-sm text-gray-500 mt-1">{i18n.t("register.password_hint")}</p>
             </div>
             <div class="mb-6">
               <Label for="password_confirm" class="mb-2">{i18n.t("register.password_confirm")}</Label>
-              <Input type="password" id="password_confirm" name="password_confirm" required />
+              <Input type="password" id="password_confirm" name="password_confirm" autocomplete="new-password" required />
             </div>
 
-            {#if form?.error}
-            <Alert color="red" class="mb-4" dismissable>{form.error_i18n ? i18n.t(form.error) : form.error}</Alert>
+            {#if error}
+            {#key error}
+            <Alert color="red" class="mb-4" dismissable>{error}</Alert>
+            {/key}
             {/if}
 
             {#if submitting}

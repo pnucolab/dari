@@ -16,9 +16,14 @@
 
     const handleChange = (lang) => {
         i18n.setLocale(lang);
-        document.cookie = `lang=${lang}; path=/`;
+        document.cookie = `lang=${lang}; path=/; max-age=31536000; SameSite=Lax`;
         langDropdownOpen = false;
     };
+
+    // the <html lang> follows the language menu (the page is static, nothing renders it server-side)
+    $effect(() => {
+        if (i18n.locale) document.documentElement.lang = i18n.locale;
+    });
 
     let langDropdownOpen = $state(false);
     let brand = $derived(data.brand);
@@ -91,8 +96,4 @@
 {:else}
     {@render children()}
 {/if}
-
-<style>
-@import url('https://fonts.googleapis.com/css2?family=Noto%20Sans%20KR&display=swap');
-</style>
 

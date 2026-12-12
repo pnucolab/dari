@@ -1,0 +1,171 @@
+//! DB -> LDAP synchronisation: ACL regeneration, resync (never touches passwords / locks),
+//! locking of inactive accounts after the legacy import.
+
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+
+use ipnet::IpNet;
+use sqlx::PgPool;
+
+use crate::acl::{AclServer, build_acls};
+use crate::ldap::{Ldap, LdapUser};
+use crate::validate::{is_valid_groupname, is_valid_shell, is_valid_username};
+
+/// Regenerate olcAccess from the servers table.
+pub async fn regenerate_acls(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<()> {
+    let servers: Vec<(i64, IpNet)> = sqlx::query_as("SELECT id, ip FROM servers ORDER BY id").fetch_all(pool).await?;
+    let groups: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT sg.server_id, g.id, g.name FROM server_allowed_groups sg JOIN linux_groups g ON g.id = sg.group_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    let members: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT group_id, username FROM linux_accounts WHERE group_id IS NOT NULL
+         UNION SELECT group_id, username FROM linux_group_members",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut members_by_group: HashMap<i64, Vec<String>> = HashMap::new();
+    for (g, u) in members {
+        members_by_group.entry(g).or_default().push(u);
+    }
+    // primary group of each account, so `id <user>` on a restricted node resolves its group name too
+    let primaries: Vec<(String, String)> = sqlx::query_as(
+        "SELECT l.username, g.name FROM linux_accounts l JOIN linux_groups g ON g.id = l.group_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    let primary_of: HashMap<String, String> = primaries.into_iter().collect();
+    let mut groups_by_server: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
+    for (s, gid, name) in groups {
+        groups_by_server.entry(s).or_default().push((gid, name));
+    }
+    let acl_servers: Vec<AclServer> = servers
+        .into_iter()
+        .map(|(id, ip)| {
+            let ip: IpAddr = ip.addr();
+            let restricted = groups_by_server.get(&id).map(|gs| {
+                let mut users: Vec<String> =
+                    gs.iter().flat_map(|(g, _)| members_by_group.get(g).cloned().unwrap_or_default()).collect();
+                users.sort();
+                users.dedup();
+                let mut names: Vec<String> = gs.iter().map(|(_, n)| n.clone()).collect();
+                names.extend(users.iter().filter_map(|u| primary_of.get(u).cloned()));
+                names.sort();
+                names.dedup();
+                (users, names)
+            });
+            AclServer { id, ip, restricted }
+        })
+        .collect();
+    let rules = build_acls(ldap.base(), &acl_servers)?;
+    let n = rules.len();
+    ldap.apply_acls(rules).await?;
+    tracing::info!("LDAP ACLs regenerated: {n} rules for {} nodes", acl_servers.len());
+    Ok(())
+}
+
+#[derive(Default, Debug)]
+pub struct ResyncReport {
+    pub users_created: usize,
+    pub users_updated: usize,
+    pub users_deleted: usize,
+    pub groups_synced: usize,
+    pub groups_deleted: usize,
+}
+
+/// Recreate missing entries and fix attributes; delete entries that are not in the DB.
+/// Never writes userPassword or pwdAccountLockedTime of existing entries. Entries recreated here
+/// have no password (the user must use "forgot password") and are locked if the user is inactive.
+pub async fn resync(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<ResyncReport> {
+    ldap.ensure_base().await?;
+    let mut report = ResyncReport::default();
+
+    let accounts: Vec<(String, i32, Option<i32>, String, bool)> = sqlx::query_as(
+        "SELECT l.username, l.uid, g.gid, l.shell, u.is_active
+         FROM linux_accounts l JOIN users u ON u.id = l.user_id LEFT JOIN linux_groups g ON g.id = l.group_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut wanted_users = HashSet::new();
+    for (username, uid, gid, shell, active) in accounts {
+        if !is_valid_username(&username) {
+            continue;
+        }
+        // keep (never delete) the entry of an account even when it cannot be written now
+        wanted_users.insert(username.clone());
+        let Some(gid) = gid else {
+            tracing::warn!("resync: {username} has no primary group; its LDAP entry is left as is");
+            continue;
+        };
+        let shell = if is_valid_shell(&shell) { shell } else { "/bin/bash".into() };
+        let created = ldap.upsert_user(&LdapUser { username: username.clone(), uid, gid, shell }, None, !active).await?;
+        if created {
+            report.users_created += 1;
+        } else {
+            report.users_updated += 1;
+        }
+    }
+    for cn in ldap.list_cns("users").await? {
+        if !wanted_users.contains(&cn) && is_valid_username(&cn) {
+            ldap.delete_user(&cn).await?;
+            report.users_deleted += 1;
+        }
+    }
+
+    let groups: Vec<(i64, String, i32)> = sqlx::query_as("SELECT id, name, gid FROM linux_groups").fetch_all(pool).await?;
+    let members: Vec<(i64, String)> = sqlx::query_as("SELECT group_id, username FROM linux_group_members ORDER BY username")
+        .fetch_all(pool)
+        .await?;
+    let mut by_group: HashMap<i64, Vec<String>> = HashMap::new();
+    for (g, u) in members {
+        by_group.entry(g).or_default().push(u);
+    }
+    let mut wanted_groups = HashSet::new();
+    for (id, name, gid) in groups {
+        if !is_valid_groupname(&name) {
+            continue;
+        }
+        wanted_groups.insert(name.clone());
+        ldap.upsert_group(&name, gid, by_group.get(&id).map(Vec::as_slice).unwrap_or(&[])).await?;
+        report.groups_synced += 1;
+    }
+    for cn in ldap.list_cns("groups").await? {
+        if !wanted_groups.contains(&cn) && is_valid_groupname(&cn) {
+            ldap.delete_group(&cn).await?;
+            report.groups_deleted += 1;
+        }
+    }
+
+    let server_ids: HashSet<String> = sqlx::query_scalar::<_, i64>("SELECT id FROM servers")
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|id| format!("node-{id}"))
+        .collect();
+    for cn in ldap.list_cns("nodes").await? {
+        if !server_ids.contains(&cn)
+            && let Some(id) = cn.strip_prefix("node-").and_then(|n| n.parse::<i64>().ok())
+        {
+            ldap.delete_node(id).await?;
+        }
+    }
+    tracing::info!("LDAP resync: {report:?}");
+    Ok(report)
+}
+
+/// After the legacy import: lock every inactive account (the old system never locked anyone).
+pub async fn lock_inactive(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<()> {
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT l.username FROM linux_accounts l JOIN users u ON u.id = l.user_id WHERE NOT u.is_active",
+    )
+    .fetch_all(pool)
+    .await?;
+    for n in &names {
+        if is_valid_username(n) {
+            ldap.lock(n).await?;
+        }
+    }
+    tracing::info!("locked {} inactive LDAP accounts", names.len());
+    Ok(())
+}

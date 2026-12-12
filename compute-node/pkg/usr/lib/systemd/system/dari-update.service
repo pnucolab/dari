@@ -1,0 +1,8 @@
+[Unit]
+Description=DARI compute node synchronisation (LDAP, WireGuard, NFS maps)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/dari/compute/node-sync

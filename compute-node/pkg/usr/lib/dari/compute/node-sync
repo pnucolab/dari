@@ -1,0 +1,169 @@
+#!/bin/bash
+# dari-compute-node: synchronise this compute node with DARI (run by dari-update.timer every
+# minute and by the package's postinst).
+#  - LDAP (nslcd): PQ-only LDAPS, CA pinned on first install, per-node bind DN + password
+#  - WireGuard overlay to the storage nodes (NFS runs only inside it)
+#  - autofs maps for /home and the NFS shares assigned to this node's groups
+# Options: --repin-ca (replace the pinned LDAP CA with the one from DARI),
+#          --rotate-ldap-credential (request a new per-node LDAP password)
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ROLE=compute  # used by common.sh
+export ROLE
+CONF=/etc/dari/compute-node.conf
+# shellcheck source=common.sh
+. /usr/lib/dari/compute/common.sh
+
+LDAP_CA=$DARI_DIR/ldap-ca.crt
+LDAP_BIND=$DARI_DIR/ldap-bind            # line 1: bind DN, line 2: password (0600)
+NSLCD_CONF=/etc/nslcd.conf
+AUTOFS_MASTER=/etc/auto.master.d/dari.autofs
+AUTO_HOME=$DARI_DIR/auto.home
+
+repin_ca=0 rotate=0
+for arg in "$@"; do
+    case "$arg" in
+        --repin-ca) repin_ca=1 ;;
+        --rotate-ldap-credential) rotate=1 ;;
+        *) die "unknown option $arg" ;;
+    esac
+done
+
+exec 9>/run/dari-compute-sync.lock
+flock -n 9 || exit 0
+
+load_api || exit 0          # not configured yet
+CFG=$(api_json GET /node/config) || exit 1
+
+# --- LDAP ---------------------------------------------------------------------------------------
+base_dn=$(jq -r '.ldap_base_dn // empty' <<< "$CFG")
+valid_dn "$base_dn" || die "invalid ldap_base_dn from API"
+ldap_uri=$(conf_get ldap_uri)
+[ -n "$ldap_uri" ] || ldap_uri=$(jq -r '.ldap_uri // empty' <<< "$CFG")
+if [ -z "$ldap_uri" ]; then
+    host=${API_URL#https://}; host=${host%%/*}; host=${host%%:*}
+    ldap_uri="ldaps://$host"
+fi
+valid_ldap_uri "$ldap_uri" || die "invalid LDAP URI $ldap_uri (only ldaps:// is allowed)"
+
+# CA: pinned on first install; replaced only on explicit request (dpkg-reconfigure)
+api_ca=$(jq -r '.ldap_ca_pem // empty' <<< "$CFG")
+check_ca() { # <pem file>: exactly one CA certificate
+    [ "$(grep -c -- '-----BEGIN CERTIFICATE-----' "$1")" = 1 ] || return 1
+    openssl x509 -in "$1" -noout 2>/dev/null || return 1
+    grep -q 'CA:TRUE' <<< "$(openssl x509 -in "$1" -noout -ext basicConstraints 2>/dev/null)"
+}
+if [ ! -s "$LDAP_CA" ] || [ "$repin_ca" = 1 ]; then
+    tmp=$(mktemp)
+    printf '%s\n' "$api_ca" > "$tmp"
+    if check_ca "$tmp"; then
+        install -m 644 "$tmp" "$LDAP_CA"
+        log "pinned LDAP CA $(openssl x509 -in "$LDAP_CA" -noout -fingerprint -sha256 | cut -d= -f2)"
+        rm -f "$tmp"
+    else
+        rm -f "$tmp"
+        die "ldap_ca_pem from API is not a single CA certificate"
+    fi
+elif [ -n "$api_ca" ] && [ "$(printf '%s\n' "$api_ca" | openssl x509 -noout -fingerprint -sha256 2>/dev/null)" \
+        != "$(openssl x509 -in "$LDAP_CA" -noout -fingerprint -sha256)" ]; then
+    log "warning: DARI announces a different LDAP CA than the pinned one; run 'dpkg-reconfigure dari-compute-node' to re-pin"
+fi
+
+# Per-node service account (password delivered once, stored 0600)
+if [ ! -s "$LDAP_BIND" ] || [ "$rotate" = 1 ]; then
+    cred=$(api_json POST /node/ldap-credential '{}') || die "could not obtain the LDAP credential"
+    bind_dn=$(jq -r '.bind_dn // empty' <<< "$cred")
+    bind_pw=$(jq -r '.password // empty' <<< "$cred")
+    valid_dn "$bind_dn" && [[ "$bind_dn" == *",ou=nodes,$base_dn" ]] || die "invalid bind_dn from API"
+    [[ "$bind_pw" =~ ^[!-~]{16,256}$ ]] || die "invalid LDAP password from API"
+    (umask 077 && printf '%s\n%s\n' "$bind_dn" "$bind_pw" > "$LDAP_BIND.tmp" && mv "$LDAP_BIND.tmp" "$LDAP_BIND")
+    log "stored LDAP credential for $bind_dn"
+fi
+chmod 600 "$LDAP_BIND"
+bind_dn=$(sed -n 1p "$LDAP_BIND")
+bind_pw=$(sed -n 2p "$LDAP_BIND")
+
+nslcd="# managed by dari-compute-node (regenerated every minute; edit /etc/dari/compute-node.conf)
+uid nslcd
+gid nslcd
+
+uri $ldap_uri
+base $base_dn
+base passwd ou=users,$base_dn
+base shadow ou=users,$base_dn
+base group ou=groups,$base_dn
+binddn $bind_dn
+bindpw $bind_pw
+
+# post-quantum LDAPS only (the server offers ML-KEM key exchange and an ML-DSA-65 certificate)
+ssl on
+tls_reqcert demand
+tls_cacertfile $LDAP_CA
+
+# DARI accounts start at uid/gid 70000; lower ids stay local
+nss_min_uid 70000
+filter passwd (objectClass=posixAccount)
+filter group (&(objectClass=posixGroup)(gidNumber>=70000))
+pagesize 500
+# deactivated (ppolicy-locked) accounts cannot log in
+pam_authc_ppolicy yes"
+if write_if_changed "$NSLCD_CONF" 600 "$nslcd"; then
+    chown root:root "$NSLCD_CONF"
+    systemctl restart nslcd 2>/dev/null || true
+    log "nslcd configuration updated"
+fi
+
+# --- WireGuard ----------------------------------------------------------------------------------
+wg_ok=1
+wg_sync || { wg_ok=0; log "WireGuard sync failed; keeping the current NFS maps"; }
+
+# --- autofs -------------------------------------------------------------------------------------
+[ "$wg_ok" = 1 ] || exit 1
+mount_options=$(conf_get mount_options "rw,hard,timeo=600,retrans=2")
+[[ "$mount_options" =~ ^[A-Za-z0-9=,._-]+$ ]] || die "invalid mount_options in $CONF"
+changed=0
+
+master="# DARI automounter - managed by dari-compute-node"
+home_ip=$(jq -r '.home_server_ip // empty' <<< "$CFG")
+if [ -n "$home_ip" ]; then
+    if overlay=$(to_overlay "$home_ip"); then
+        write_if_changed "$AUTO_HOME" 644 "* -fstype=nfs4,$mount_options $overlay:/dari-home/&" && changed=1
+        master+="
+/home $AUTO_HOME --timeout=600"
+    else
+        log "home server $home_ip is not a WireGuard peer yet; /home not mounted"
+    fi
+fi
+
+declare -A wanted=()
+n=$(jq -r '(.nfs_shares // []) | if type == "array" then length else 0 end' <<< "$CFG")
+for ((i = 0; i < n; i++)); do
+    ip=$(jq -r ".nfs_shares[$i].server_ip // empty" <<< "$CFG")
+    export_path=$(jq -r ".nfs_shares[$i].export_path // empty" <<< "$CFG")
+    mount_point=$(jq -r ".nfs_shares[$i].mount_point // empty" <<< "$CFG")
+    if ! valid_path "$export_path" || ! valid_mount_point "$mount_point"; then
+        log "skipping NFS share $i: invalid export_path or mount_point"; continue
+    fi
+    overlay=$(to_overlay "$ip") || { log "skipping NFS share $mount_point: $ip is not a WireGuard peer"; continue; }
+    [ -z "${wanted[$mount_point]:-}" ] || { log "skipping duplicate mount point $mount_point"; continue; }
+    map="$DARI_DIR/auto.dari.$(printf '%s' "$mount_point" | sha256sum | cut -c1-16)"
+    wanted[$mount_point]=$map
+    write_if_changed "$map" 644 "* -fstype=nfs4,$mount_options $overlay:${export_path%/}/&" && changed=1
+    master+="
+$mount_point $map --timeout=600"
+done
+
+# remove maps of shares that are gone
+for f in "$DARI_DIR"/auto.dari.*; do
+    [ -e "$f" ] || continue
+    keep=0
+    for m in "${wanted[@]}"; do [ "$m" = "$f" ] && keep=1; done
+    [ "$keep" = 1 ] || { rm -f "$f"; changed=1; }
+done
+
+mkdir -p /etc/auto.master.d
+write_if_changed "$AUTOFS_MASTER" 644 "$master" && changed=1
+if [ "$changed" = 1 ]; then
+    systemctl reload autofs 2>/dev/null || systemctl restart autofs 2>/dev/null || true
+    log "autofs maps updated (${#wanted[@]} NFS share(s))"
+fi

@@ -1,5 +1,4 @@
 <script>
-    import { enhance } from '$app/forms';
     import {
         Card,
         Button,
@@ -8,8 +7,11 @@
         Alert,
     } from '#lib/components/ui/index.js';
     import { get } from '#lib/translations.js';
+    import { post } from '#lib/api.js';
+    import { errorText } from '#lib/errors.js';
+    import { MIN_PASSWORD, MAX_PASSWORD } from '#lib/utils.js';
 
-    let { data, form } = $props();
+    let { data } = $props();
 
     const i18n = get();
 
@@ -18,24 +20,37 @@
     let submitting = $state(false);
     let mismatch = $state(false);
 
-    let handleSubmit = () => {
+    let success = $state(false);
+    /** @type {string | null} translated error message */
+    let error = $state(null);
+
+    async function handleSubmit(event) {
+      event.preventDefault();
+      error = null;
       if (newPassword !== confirmPassword) {
         mismatch = true;
-        return ({ cancel }) => cancel();
+        return;
       }
       mismatch = false;
       submitting = true;
-      return async ({ result, update }) => {
-        submitting = false;
-        await update();
-      };
-    };
+      const response = await post('reset-password', {
+        uid: data.uid,
+        token: data.token,
+        new_password: newPassword,
+      });
+      submitting = false;
+      if (response.ok) {
+        success = true;
+        return;
+      }
+      error = errorText(i18n, response.data?.error, 'reset-password.failed', response.status);
+    }
 </script>
 
 <div class="flex items-center justify-center bg-gray-100 fixed left-0 right-0 top-0 bottom-0">
     <div class="w-full max-w-sm">
         <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
-            {#if form?.success}
+            {#if success}
             <Alert color="green" class="mb-4">{i18n.t("reset-password.success")}</Alert>
             <Button href="/login" class="w-full" color="blue">{i18n.t("reset-password.back_to_login")}</Button>
             {:else if !data.uid || !data.token}
@@ -43,22 +58,23 @@
             <Button href="/login" class="w-full" color="blue">{i18n.t("reset-password.back_to_login")}</Button>
             {:else}
             <h5 class="mb-4 text-xl font-medium text-gray-900">{i18n.t("reset-password.title")}</h5>
-            <form method="POST" use:enhance={handleSubmit}>
-                <input type="hidden" name="uid" value={data.uid} />
-                <input type="hidden" name="token" value={data.token} />
+            <form onsubmit={handleSubmit}>
                 <div class="mb-4">
                     <Label for="new_password" class="mb-2">{i18n.t("reset-password.new_password")}</Label>
-                    <Input type="password" id="new_password" name="new_password" bind:value={newPassword} required />
+                    <Input type="password" id="new_password" name="new_password" bind:value={newPassword} autocomplete="new-password" minlength={MIN_PASSWORD} maxlength={MAX_PASSWORD} required />
+                    <p class="text-sm text-gray-500 mt-1">{i18n.t("reset-password.password_hint")}</p>
                 </div>
                 <div class="mb-6">
                     <Label for="confirm_password" class="mb-2">{i18n.t("reset-password.confirm_password")}</Label>
-                    <Input type="password" id="confirm_password" name="confirm_password" bind:value={confirmPassword} required />
+                    <Input type="password" id="confirm_password" name="confirm_password" bind:value={confirmPassword} autocomplete="new-password" required />
                 </div>
                 {#if mismatch}
                 <Alert color="red" class="mb-4" dismissable>{i18n.t("reset-password.password_mismatch")}</Alert>
                 {/if}
-                {#if form?.error}
-                <Alert color="red" class="mb-4" dismissable>{i18n.t("reset-password.failed")}</Alert>
+                {#if error}
+                {#key error}
+                <Alert color="red" class="mb-4" dismissable>{error}</Alert>
+                {/key}
                 {/if}
                 {#if submitting}
                 <Button class="w-full mb-4" color="blue" disabled>{i18n.t("reset-password.submitting")}</Button>

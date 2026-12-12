@@ -4,230 +4,180 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is an IT infrastructure management system (DARI) that provides centralized user management, VPN access, Linux account provisioning, and LDAP-based authentication. The system manages Linux accounts, LDAP directory, VPN access with OTP, and user lifecycle management.
+DARI is an IT infrastructure management system for a compute cluster: centralized user management
+and approvals, an LDAP directory for Linux logins, OpenVPN access with OTP, Linux account and home
+directory provisioning, compute/storage node integration (LDAP, NFS over WireGuard) and an
+OAuth2/OpenID Connect SSO provider.
+
+Version 2 is a single Rust binary `dari` + a static Svelte SPA served by Caddy. **No Python anywhere**
+(not in images, not in scripts) and no Node at runtime (Node only in the SPA build stage).
+
+## Hard rules
+
+- **Post-quantum only** for VPN and LDAPS: TLS 1.3, groups `X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024`,
+  ML-DSA-65 certificates. Never add classical groups/certificates or a fallback. Node packages call
+  the API with `curl --curves` restricted to ML-KEM groups.
+- Never interpolate unvalidated strings into LDAP DNs/filters/ACLs, shell commands, autofs maps,
+  `/etc/exports`, WireGuard configs or iptables/ipset input. Usernames `^[a-z][a-z0-9]{0,30}$`,
+  group names `^[a-z][a-z0-9_-]{0,30}$`, paths `^/[A-Za-z0-9._/-]+$` without `..`, IPs strict.
+- `LDAP_BASE_DN` comes from env (derived from `LDAP_DOMAIN` if empty); never hardcode it.
+- dari (uid 10001) has no privileges and no LDAP password; anything needing root goes through an
+  agent job.
+- Shell scripts are bash, must pass `shellcheck` (run via `docker run --rm -v "$PWD":/mnt -w /mnt
+  koalaman/shellcheck-alpine shellcheck -x <files>`); with `set -o pipefail` never pipe into
+  `grep -q` (use `<<<`).
+- **NEVER read `.env`.** Use `.env.example`; for compose checks use `--env-file <test file>` and
+  `config -q`.
 
 ## Architecture
 
-### Multi-Service Docker Architecture
-- **Frontend**: SvelteKit application with SSR (port 3000 internally)
-- **Backend**: Django + Django Ninja REST API (port 8080 internally)
-- **Database**: PostgreSQL 13
-- **LDAP**: OpenLDAP server for Linux authentication (port 636)
-- **VPN**: OpenVPN server with OTP authentication (port 1194/udp, 1194/tcp fallback)
-- **Reverse Proxy**: Caddy server handling HTTPS and access control
-- **Task Queue**: Celery with RabbitMQ for async tasks (user removal, deactivation)
+### Services (compose.yml)
+| service | build/image | user | notes |
+|---|---|---|---|
+| `db` | `postgres:18-alpine` | | `./db/postgres_data` |
+| `ldap` | `ldap/` (alpine, slapd 2.6) | ldap | LDAPS :636 published; ldapi socket in named volume `ldap_run` (`/var/lib/openldap/run/ldapi`) |
+| `dari` | `server/` → image `dari-server:local`, `dari serve` | 10001:10001, read_only, cap_drop ALL | HTTP :8080 internal; runs DB migrations on start; healthcheck `/usr/local/bin/dari healthcheck` |
+| `agent` | same image, `dari agent` | root, caps CHOWN/DAC_OVERRIDE/FOWNER only | `/dari-home`, `/etc/skel:ro`, `/archive`, `/etc/qr`, `/vpn_policy`, `ldap_run`, `vpn_run` |
+| `vpn` | `vpn/` (alpine, OpenVPN 2.7) | drops to nobody | :1194 udp+tcp; NET_ADMIN, /dev/net/tun |
+| `caddy` | `web/Dockerfile` (context repo root) → `dari-web:local` | | SPA in `/srv/www`; proxies `/api/*`, `/oauth/*`, `/.well-known/*`, `/health` to `dari:8080` |
 
-### Key Integration Points
-1. **LDAP Authentication**: All regular users authenticate via LDAP with passwords stored as SSHA hashes
-2. **LDAP Sync**: Backend maintains LDAP directory synchronized with Django database for Linux PAM authentication
-3. **VPN Auth**: OpenVPN auth-pam plugin runs a PAM stack: LDAP bind as the user (`vpn/scripts/ldap-auth.py`) + Google Authenticator OTP
-4. **Session Management**: Frontend uses cookies for Django session authentication
-5. **IP Whitelisting**: Caddy restricts most routes to configured networks (configured networks)
+Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend (Node SSR).
 
-### Data Flow
-- **Registration**: User registers via `/api/register` → Backend atomically creates:
-  - Django User + Profile + LinuxInfo
-  - LDAP entry with SSHA-hashed password
-  - Home directory with proper ownership
-  - First user automatically becomes superuser
-- **Login**: User logs in via frontend → Backend authenticates via LDAP (regular users) or Django auth (guest users) → Creates session
-- **Password Management**: User changes password via `/api/password` → Backend updates LDAP password (SSHA hash)
-- **VPN Setup**: User enables VPN → Backend generates Google Authenticator QR code → Stores in `/etc/qr/` → VPN server validates OTP + LDAP password
+### Key integration points
+1. **LDAP access**: dari and agent use `ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi` with SASL
+   EXTERNAL; ACL `{0}` on `cn=config` and the mdb DB grants `manage` to
+   `gidNumber=0+uidNumber=0,cn=peercred,cn=external,cn=auth` and `gidNumber=10001+uidNumber=10001,…`.
+   dari regenerates the remaining mdb ACLs (per-node read access by `cn=node-<id>,ou=nodes` +
+   `peername.ip`). Password checks = simple bind as the user (empty password rejected).
+2. **Password hashes**: `{ARGON2}` (argon2id, computed in Rust); old `{SSHA}` still verifies and is
+   re-hashed on portal login. ppolicy default policy `cn=default,ou=policies,<base>` (10 failures →
+   15 min lock). **Deactivation = `pwdAccountLockedTime: 000001010000Z`**; reactivation deletes it.
+3. **Jobs**: table `jobs` (queues `serve`/`agent`, `FOR UPDATE SKIP LOCKED`, `NOTIFY dari_jobs`).
+   Agent job kinds: `home.provision`, `home.rename`, `home.archive_remove`, `home.transfer`,
+   `vpn.write_secret`, `vpn.revoke`, `vpn.policy_sync`, `lifecycle.daily`, `totp.import`.
+4. **VPN**: auth-pam plugin → PAM (`vpn/pam.d/openvpn`): `pam_exec` `vpn/scripts/ldap-auth.sh`
+   (ldapwhoami bind as the user over ldapi) + `pam_google_authenticator` (`/etc/qr/<user>`, root
+   0400, written by the agent). `client-connect.sh` rejects users without `/etc/qr/<cn>` (also on
+   session-token reconnects) and assigns fixed per-device IPs. Agent kills sessions via the
+   management sockets `/run/openvpn/{udp,tcp}.sock` (volume `vpn_run`).
+5. **VPN forwarding policy**: `vpn/scripts/policy.sh` (root loop, 5 s) builds ipsets
+   `dari_servers` (from `/vpn_policy/servers`, MASQUERADE) and `vpn_allow` (client IP, server IP
+   pairs from the status files + `/vpn_policy/acl` lines `username ip`); FORWARD drops all other
+   new flows from `tun+`.
+6. **Nodes**: `compute-node/` and `storage-node/` Debian packages call `GET /api/node/config`,
+   `POST /api/node/ldap-credential`, `POST /api/node/wireguard`, `GET /api/storage/config` with
+   `Authorization: Bearer <key>`; NFS only over the WireGuard overlay (`WG_SUBNET`, PSK per pair).
+7. **Client IP**: Caddy sets `X-Forwarded-For` to `{client_ip}`; dari trusts it only from
+   `TRUSTED_PROXIES` (default `caddy`).
+8. **CSRF**: every non-GET `/api/*` request needs header `X-DARI-CSRF: 1` and, if present, an
+   `Origin` equal to `PUBLIC_URL`.
+
+### Data flow
+- **Registration**: `/api/register` → users row + LDAP entry (`{ARGON2}`) → agent job
+  `home.provision` (copy `/etc/skel`, chown, 0750). First user requires `INIT_TOKEN`.
+- **Login**: `POST /api/login` → regular users: LDAP bind; guests: DB argon2id/pbkdf2 hash → cookie
+  `dari_session` (DB stores SHA-256 of the token).
+- **VPN enable**: `POST /api/qr` → secret encrypted in DB (`SECRET_KEY` → HKDF → XChaCha20-Poly1305)
+  → agent `vpn.write_secret` writes `/etc/qr/<user>`.
+- **Lifecycle**: `lifecycle.daily` at 00:00 Asia/Seoul: deactivate expired (LDAP lock + VPN revoke +
+  sessions), remove after `date_removal` (archive home to `/archive`, delete LDAP entry and user).
+
+## Code layout
+
+### `server/` (Rust workspace; image built from `server/Dockerfile`)
+- `crates/dari/src/main.rs` — subcommands `serve`, `agent`, `migrate`, `healthcheck`
+- `api/` — REST handlers (same paths/JSON shapes as the old Django API, see the plan), `web/` —
+  sessions, CSRF, rate limits, client IP, param merging (query + JSON body)
+- `ldap.rs`, `ldapsync.rs`, `acl.rs` — LDAP over ldapi, resync, ACL builder
+- `agent/` — privileged job runner (`home.rs`, `vpn.rs`); `jobs.rs` — queue
+- `legacy.rs` — one-time import of the Django tables (moved to schema `legacy` afterwards)
+- `crypto.rs`, `totp.rs`, `validate.rs`, `mail.rs`, `config.rs` (env vars)
+- `crates/dari-oidc/` — OAuth2/OIDC provider (authorize, token, keys, discovery); keep the public
+  API of `lib.rs`/`identity.rs` stable
+- Migrations: `crates/*/migrations/*.sql` (sqlx, embedded)
+
+### `frontend/` (SvelteKit, adapter-static SPA)
+- Builds to `frontend/build` + `build/csp-script-hashes.txt` (hash of the inline boot script; the web
+  image puts it into the CSP `script-src`). No SSR, no server load functions.
+- API calls send `X-DARI-CSRF: 1`, JSON bodies, `credentials: 'same-origin'`.
+- Routes: `(nonadmin)/` user pages, `admin/` (incl. OAuth clients), `init`, `login` (`?next=` only
+  `/oauth/authorize…`), `mfa`, `consent`, `register`, `forgot-password`, `reset-password`,
+  `verify-email`.
+
+### Infrastructure
+- `ldap/start.sh` — ML-DSA-65 CA/cert (renewal, replaces classical certs), first bootstrap, then an
+  **idempotent upgrade** of cn=config and the tree on every start (via a private ldapi socket before
+  the public listeners open). `ldap/bootstrap/*.ldif.in` — templates (envsubst).
+- `vpn/scripts/` — `start.sh` (PKI with openssl, subnets, profile, firewall, servers),
+  `netcalc.sh` (IPv4 math in bash), `ldap-auth.sh`, `client-connect.sh`, `policy.sh`.
+  `vpn/server.conf` is the UDP config; the TCP config is derived by `sed` in `start.sh`.
+- `web/Dockerfile` (+ `web/Dockerfile.dockerignore`, context = repo root), `caddy/Caddyfile`
+  (baked into the image; CSP snippet `/etc/caddy/csp.caddy` generated at build).
+- `compute-node/`, `storage-node/` — Debian packages (`build.sh`); shared helpers in
+  `compute-node/pkg/usr/lib/dari/compute/common.sh` (copied into the storage package at build).
+- `auto-update.sh` / `install-auto-update.sh` — host security updates (bash + jq + Go templates).
 
 ## Development Commands
 
-### Environment Setup
 ```bash
-# Copy and configure environment variables
-cp .env.example .env
-# Edit .env with required credentials (DB, LDAP, secrets)
-```
+cp .env.example .env                               # then fill in secrets (openssl rand -base64 48)
+docker compose -f compose-dev.yml up --build       # http://localhost:8080 (through Caddy)
+docker compose up -d --build                       # production
+docker compose logs -f dari agent ldap vpn caddy
 
-### Development Mode (compose-dev.yml)
-```bash
-# Start all services with hot-reload and debug enabled
-docker compose -f compose-dev.yml up --build
+cd server && cargo test                            # Rust unit/integration tests
+cd server && cargo run -p dari -- migrate          # needs DB_* env
+cd frontend && pnpm install && pnpm run dev        # SPA dev server, proxies to http://localhost:8080
+cd frontend && pnpm run build && pnpm run check
 
-# Access frontend at http://localhost:8080
-# Backend DEBUG=True, logs to /dev/null
-# Volumes mount source code for hot-reload
-```
-
-### Production Mode (compose.yml)
-```bash
-# Start production services
-docker compose up -d --build
-
-# View logs
-docker compose logs -f [service_name]
-
-# Services: db, caddy, ldap, rabbitmq, celery_worker, celery_beat, vpn, backend, frontend
-```
-
-### Backend Development
-```bash
-# Enter backend container
-docker compose exec backend bash
-
-# Run Django migrations
-python manage.py makemigrations
-python manage.py migrate
-
-# Create superuser
-python manage.py createsuperuser
-
-# Run Django shell
-python manage.py shell
-
-# Test Celery tasks
-celery -A backend inspect active
-```
-
-### Frontend Development
-```bash
-# Enter frontend container (dev mode)
-docker compose -f compose-dev.yml exec frontend sh
-
-# Install dependencies
-cd /app && pnpm install
-
-# Build for production
-pnpm run build
-
-# Preview production build
-pnpm run preview
-```
-
-### Database Operations
-```bash
-# Access PostgreSQL
 docker compose exec db psql -U dari -d dari
-
-# Backup database
-docker compose exec db pg_dump -U dari dari > backup.sql
-
-# Restore database
-docker compose exec -T db psql -U dari dari < backup.sql
+docker compose exec ldap ldapsearch -Q -Y EXTERNAL -H ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi -b <base>
+compute-node/build.sh; storage-node/build.sh       # .deb packages (dpkg-deb)
 ```
 
-## Critical Backend Components
-
-### [backend/backend/api.py](backend/backend/api.py)
-Main API endpoints using Django Ninja. Key routes:
-- `/api/register` - Register new user with Linux/LDAP account and password (creates everything atomically)
-- `/api/login` - Authenticates via LDAP (regular users) or Django auth (guest users)
-- `/api/password` - Change user's LDAP password (requires old password verification)
-- `/api/qr` - Generates Google Authenticator for VPN OTP
-- `/api/group` - Manages LDAP groups with member synchronization
-- `/api/user` - Updates user attributes including password resets (admin only)
-- `/api/guest` - Creates or updates guest user accounts (admin only)
-
-### [backend/backend/utils.py](backend/backend/utils.py)
-Core utilities:
-- `LDAPOps` class - Manages LDAP operations (add/delete users/groups, password management)
-  - `add_user()` - Creates LDAP entry with optional password (SSHA hash)
-  - `set_password()` - Updates user's LDAP password
-  - `authenticate_user()` - Validates username/password against LDAP
-- `send_email()` - Bulk email to active users via SMTP/IMAP
-
-### [backend/auth/models.py](backend/auth/models.py)
-Django models:
-- `Profile` - User profile with name, status (sta), expiration dates
-- `LinuxInfo` - Linux account details (username, UID, GID, shell)
-- `VPNInfo` - VPN/OTP enablement flag
-- `GuestInfo` - Guest user metadata
-- `LinuxGroup` - LDAP group with members
-- `Server` - Managed servers with IP addresses
-
-### [backend/auth/tasks.py](backend/auth/tasks.py)
-Celery scheduled tasks (run daily at midnight):
-- `remove_users()` - Archives and deletes expired users after 6 months
-- `deactivate_users()` - Marks users inactive after expiration date
-- `update_users_sta()` - (Placeholder for status sync)
-
-## Critical Frontend Components
-
-### [frontend/src/lib/fetch.js](frontend/src/lib/fetch.js)
-API client for backend communication. Handles:
-- Cookie-based authentication (sessionid + CSRF token)
-- Automatic header injection
-- Base URL configuration via `API_BASE_URL` env var (defaults to `http://backend:8080/api/`)
-
-### [frontend/src/routes/+layout.server.js](frontend/src/routes/+layout.server.js)
-Root layout server load function:
-- Fetches brand info (sitename, logo)
-- Validates user session via `/api/me`
-- Redirects to `/login` if unauthenticated
-- Forces admin to `/init` if sitename not configured
-- Sets up i18n locale from cookies
-
-### Route Groups
-- `(nonadmin)/` - Regular user pages: profile, VPN, Linux accounts, groups
-- `admin/` - Admin pages: user management, groups, servers, settings, email
-- `init/` - Initial setup page for first admin
-- `login/`, `logout/` - Authentication
+Useful checks after infra changes:
+```bash
+echo Q | openssl s_client -connect <host>:636 -groups X25519MLKEM768   # LDAPS: Negotiated TLS1.3 group
+echo Q | openssl s_client -connect <host>:636 -groups X25519            # must fail (no classical)
+docker compose exec vpn ipset list vpn_allow
+```
 
 ## Important Configuration
 
-### LDAP Integration
-- Base DN from `LDAP_BASE_DN` env var (e.g., "dc=example,dc=org"), derived from `LDAP_DOMAIN` if empty; never hardcode it
-- Admin credentials: `cn=admin,dc=...` with `LDAP_ADMIN_PASSWORD`
-- Two OUs: `ou=users` and `ou=groups` under base DN
-- Users: `cn=<username>,ou=users,dc=...` with posixAccount + inetOrgPerson objectClasses
-- Groups: `cn=<groupname>,ou=groups,dc=...` with posixGroup objectClass
-- Passwords stored as SSHA hashes in `userPassword` attribute
+### Environment (see `.env.example`)
+dari reads: `DB_HOST/PORT/NAME/USER/PASSWORD`, `SECRET_KEY` (≥ 32 chars, required), `PUBLIC_URL`
+(default `https://$SITE_DOMAIN`, OIDC issuer and CSRF origin), `SITE_DOMAIN`, `LISTEN`,
+`TRUSTED_PROXIES`, `INIT_TOKEN`, `LDAP_BASE_DN`/`LDAP_DOMAIN`, `LDAP_URI`, `LDAP_PUBLIC_URI`,
+`LDAP_CA_FILE` (`/etc/openldap/certs/ca.crt`, bind-mounted read-only from `db/ldap_certs`),
+`EMAIL_*`, `WG_SUBNET`, `WG_PORT`, `HOME_ROOT=/dari-home`, `SKEL_DIR`, `QR_DIR=/etc/qr`,
+`ARCHIVE_DIR=/archive`, `VPN_POLICY_DIR=/vpn_policy`, `VPN_MGMT_DIR=/run/openvpn`,
+`OVPN_PROFILE=/etc/ovpn/client.ovpn`, `TZ`, `RUST_LOG`.
+ldap: `LDAP_ADMIN_PASSWORD` (rootpw, first bootstrap only), `LDAP_CERT_RENEW_DAYS`.
+vpn: `VPN_SUBNET`, `VPN_PUSH_ROUTES`, `VPN_NAT_HOSTS`, `VPN_SESSION_LIFETIME` (43200),
+`VPN_SESSION_RENEWAL` (3600), `VPN_MAX_DEVICES` (5), `VPN_CERT_RENEW_DAYS`.
+caddy: `SITE_DOMAIN`, `SITE_ALIASES`, `CADDY_GLOBAL_OPTIONS`, `CADDY_TRUSTED_PROXIES`.
 
-### User Management
-- **Regular Users**: Authenticate via LDAP, passwords stored as SSHA hashes in LDAP
-- **Guest Users**: Authenticate via Django, passwords stored as Django password hashes
-- **User Creation**: Use `/api/register` endpoint or admin panel
-- **Password Changes**: Regular users use `/api/password`, admins can reset via `/api/user` PATCH endpoint
+### LDAP layout
+- `ou=users` (`cn=<user>`, posixAccount + inetOrgPerson, uid/gid ≥ 70000), `ou=groups`
+  (posixGroup, `memberUid`), `ou=nodes` (`cn=node-<server id>` service accounts),
+  `ou=policies` (`cn=default` ppolicy)
+- Limits: unlimited size for the peercred identities and `ou=nodes` (frontend default 500)
+- `olcPasswordHash {ARGON2}`; modules `back_mdb`, `ppolicy`, `argon2`
 
-### Home Directory Management
-- Production: `/mnt/dari-home/<username>` (mounted volume)
-- Development: `./dari-home/<username>` (local directory)
-- Created from `/etc/skel` template with proper UID/GID ownership
+### Volumes (`./db`, named volumes)
+`postgres_data/`, `ldap_data/`, `ldap_config/`, `ldap_certs/` (CA key never leaves the ldap
+container; only `ca.crt` is mounted into dari), `vpn_pki/` (ML-DSA PKI, tls-crypt, token key,
+`ipmap/`), `vpn_easy_rsa/` (v1 PKI, read-only, only for the one-time IP-map migration), `qr/`,
+`ovpn/`, `vpn_policy/`, `caddy_data/`, `caddy_config/`; named `ldap_run`, `vpn_run`.
+Homes: `/mnt/dari-home/<user>` (dev `./dari-home`), archives `/mnt/archive` (dev `./archive`).
 
-### VPN OTP Flow
-1. User requests QR via `/api/qr` → Backend runs `google-authenticator` → Stores secret in `/etc/qr/<username>`
-2. VPN server uses `openvpn-plugin-auth-pam.so`, which splits the static-challenge response (SCRV1) into password and OTP
-   for the PAM stack in [vpn/pam.d/openvpn](vpn/pam.d/openvpn):
-   - `pam_exec` + [vpn/scripts/ldap-auth.py](vpn/scripts/ldap-auth.py) - Binds as `cn=<user>,ou=users,<LDAP_BASE_DN>`
-   - `pam_google_authenticator` - Validates the OTP code
-3. VPN access granted only if both LDAP password and OTP are valid
-4. Configuration: [vpn/pam.d/openvpn](vpn/pam.d/openvpn) and [vpn/server.conf](vpn/server.conf)
-5. [vpn/scripts/start.sh](vpn/scripts/start.sh) runs a UDP server and a TCP fallback server (generated from server.conf),
-   passes subnet/routes/session-token options from env, and writes the client profile
-6. Session tokens (`auth-gen-token`) let clients reconnect without OTP; the token secret and tls-crypt key live in the PKI volume
-7. [auto-update.sh](auto-update.sh) applies security updates to all services (systemd timer via `install-auto-update.sh`); all images are Alpine based
-
-## Deployment Notes
-
-### Required Environment Variables
-See [.env.example](.env.example) for all variables. Critical ones:
-- `SECRET_KEY` - Django secret (generate with `openssl rand -base64 32`)
-- `LDAP_ADMIN_PASSWORD` - LDAP admin password
-- `LDAP_DOMAIN` / `LDAP_BASE_DN` - LDAP domain and base DN (e.g., "example.org" / "dc=example,dc=org")
-- `VPN_PUSH_ROUTES`, `VPN_NAT_HOSTS`, `VPN_SUBNET`, `VPN_SESSION_LIFETIME`, `VPN_SESSION_RENEWAL`, `VPN_CERT_RENEW_DAYS` - VPN settings
-- `LDAP_CERT_RENEW_DAYS`, `AUTO_UPDATE_SCHEDULE`, `AUTO_UPDATE_REBUILD_DAYS`, `CELERY_CONCURRENCY` - LDAP TLS, security updates, Celery
-- `RABBITMQ_DEFAULT_USER/PASS` - RabbitMQ credentials for Celery
-- `SITE_DOMAIN` - Domain for Caddy HTTPS certificates
-
-**Note**: External authentication environment variables are no longer required. The system uses LDAP-based authentication with passwords managed directly in LDAP.
-
-### Volume Mounts
-Production volumes in `./db/`:
-- `postgres_data/` - PostgreSQL database
-- `ldap_data/`, `ldap_config/`, `ldap_certs/` - LDAP directory, config, and auto-generated TLS certificates
-- `caddy_data/`, `caddy_config/` - Caddy certificates and config
-- `vpn_easy_rsa/` - VPN PKI and auto-generated certificates
-- `ovpn/` - Generated OpenVPN client profile
-- `qr/` - VPN OTP secrets
-- `ip_addresses` - Server IP whitelist file
-
-### Access Control
-Caddy enforces IP whitelist for all routes except `/guest/{uuid}`. Add IPs via admin interface → backend writes to `/etc/ip_addresses`.
+### Client / node requirements
+VPN clients: OpenVPN ≥ 2.6.14 / 2.7 with OpenSSL ≥ 3.5 (profile has no `tls-groups`). Nodes: Debian
+13 / Ubuntu 26.04+ (libldap + curl on OpenSSL 3.5); Ubuntu 24.04 cannot do PQ LDAPS.
 
 ## Testing
 
-The `test/` directory contains Docker configuration for testing LDAP/PAM integration with nslcd on a client container.
+- Rust: `cargo test` (validation, password policy, PKCE, token hashing, ACL builder, legacy pbkdf2,
+  TOTP file format, OIDC flow).
+- Infra: build `ldap`/`vpn` images and run handshake tests (`openssl s_client`, an OpenVPN client
+  container with `--tls-groups X25519` must be refused); shellcheck all scripts.

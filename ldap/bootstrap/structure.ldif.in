@@ -1,0 +1,28 @@
+dn: ou=users,${LDAP_BASE_DN}
+objectClass: organizationalUnit
+ou: users
+
+dn: ou=groups,${LDAP_BASE_DN}
+objectClass: organizationalUnit
+ou: groups
+
+dn: ou=nodes,${LDAP_BASE_DN}
+objectClass: organizationalUnit
+ou: nodes
+description: Per-node service accounts (cn=node-<server id>) used by nslcd on compute/storage nodes
+
+dn: ou=policies,${LDAP_BASE_DN}
+objectClass: organizationalUnit
+ou: policies
+
+dn: cn=default,ou=policies,${LDAP_BASE_DN}
+objectClass: device
+objectClass: pwdPolicy
+cn: default
+pwdAttribute: userPassword
+pwdMaxFailure: 10
+pwdLockout: TRUE
+pwdLockoutDuration: 900
+pwdFailureCountInterval: 900
+pwdAllowUserChange: TRUE
+pwdMustChange: FALSE

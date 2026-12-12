@@ -16,6 +16,7 @@
         'folder': { solid: false, paths: [{d: "M13.5 8H4m0-2v13a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1h-5.032a1 1 0 0 1-.768-.36l-1.9-2.28a1 1 0 0 0-.768-.36H5a1 1 0 0 0-1 1Z", cap: "round", join: "round"}] },
         'clipboard-list': { solid: false, paths: [{d: "M15 4h3a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3m0 3h6m-3 5h3m-6 0h.01M12 16h3m-6 0h.01M10 3v4h4V3h-4Z", cap: "round", join: "round"}] },
         'language': { solid: false, paths: [{d: "m13 19 3.5-9 3.5 9m-6.125-2h5.25M3 7h7m0 0h2m-2 0c0 1.63-.793 3.926-2.239 5.655M7.5 6.818V5m.261 7.655C6.79 13.82 5.521 14.725 4 15m3.761-2.345L5 10m2.761 2.655L10.2 15", cap: "round", join: "round"}] },
+        'key': { solid: false, paths: [{d: "M11 15a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-.2-2.8L20 3m-3 3 2.5 2.5", cap: "round", join: "round"}] },
         'plus': { solid: false, paths: [{d: "M5 12h14m-7 7V5", cap: "round", join: "round"}] },
         'trash-bin': { solid: false, paths: [{d: "M5 7h14m-9 3v8m4-8v8M10 3h4a1 1 0 0 1 1 1v3H9V4a1 1 0 0 1 1-1ZM6 7h12v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V7Z", cap: "round", join: "round"}] },
         'edit': { solid: false, paths: [{d: "m14.304 4.844 2.852 2.852M7 7H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-4.5m2.409-9.91a2.017 2.017 0 0 1 0 2.853l-6.844 6.844L8 14l.713-3.565 6.844-6.844a2.015 2.015 0 0 1 2.852 0Z", cap: "round", join: "round"}] },

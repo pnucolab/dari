@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@fontsource-variable/noto-sans-kr";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -44,7 +45,7 @@
    (e.g. text-white on a link styled as a button) override it, as they did in Tailwind 3. */
 @layer base {
     body {
-        font-family: 'Noto Sans KR', sans-serif;
+        font-family: 'Noto Sans KR Variable', 'Noto Sans KR', sans-serif;
         font-size: 1.125rem;
         line-height: 1.75rem;
         color: #374151;

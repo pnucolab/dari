@@ -1,33 +1,34 @@
 Template: dari-compute-node/api_url
 Type: string
-Description: DARI server API URL
- The full URL to the DARI API endpoint (e.g., https://dari.example.com/api).
+Description: DARI API URL
+ The URL of the DARI API, e.g. https://dari.example.com/api (HTTPS only).
 
 Template: dari-compute-node/api_key
-Type: string
+Type: password
 Description: API key for this compute node
- The API key assigned to this server in the DARI admin panel (Admin > Servers).
-
-Template: dari-compute-node/management_iface
-Type: select
-Choices: ${choices}
-Description: Management network interface
- Network adapter used for management traffic (DARI API, LDAP, all-smi).
-
-Template: dari-compute-node/nfs_iface
-Type: select
-Choices: ${choices}
-Description: NFS network interface
- Network adapter used for NFS data traffic.
+ The API key shown once when the server was registered (or its key rotated) in the DARI admin
+ panel (Admin > Servers). Leave empty to keep the key that is already installed.
 
 Template: dari-compute-node/ldap_uri
 Type: string
-Description: LDAP server URI
- URI of the LDAP server (e.g., ldaps://dari.example.com).
- Leave blank to auto-derive from the API URL.
+Description: LDAP server URI (optional)
+ ldaps:// URI of the DARI LDAP server. Leave empty to use the URI announced by DARI.
 
 Template: dari-compute-node/allsmi_port
 Type: string
 Default: 9100
 Description: all-smi API port
- Port for the all-smi API mode endpoint.
+ Port of the all-smi API mode endpoint polled by DARI.
+
+Template: dari-compute-node/repin_ldap_ca
+Type: boolean
+Default: false
+Description: Replace the pinned LDAP CA certificate?
+ The LDAP CA certificate was pinned when the package was first configured. Replace it with the
+ CA certificate DARI announces now (only needed after the DARI LDAP CA was regenerated)?
+
+Template: dari-compute-node/rotate_ldap_credential
+Type: boolean
+Default: false
+Description: Request a new LDAP service password for this node?
+ Each node binds to LDAP with its own service account. Request a new password from DARI now?

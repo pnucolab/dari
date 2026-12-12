@@ -1,3 +1,35 @@
+# DARI production stack. See README.md (configuration in .env, see .env.example).
+x-logging: &logging
+  driver: "json-file"
+  options:
+    max-size: "50m"
+    max-file: "4"
+
+# Settings read by dari (serve and agent)
+x-dari-env: &dari-env
+  DB_HOST: db
+  DB_PORT: "5432"
+  DB_NAME: ${DB_NAME}
+  DB_USER: ${DB_USER}
+  DB_PASSWORD: ${DB_PASSWORD}
+  SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set (openssl rand -base64 48)}
+  SITE_DOMAIN: ${SITE_DOMAIN}
+  PUBLIC_URL: ${PUBLIC_URL:-https://${SITE_DOMAIN}}
+  LDAP_DOMAIN: ${LDAP_DOMAIN}
+  LDAP_BASE_DN: ${LDAP_BASE_DN:-}
+  LDAP_PUBLIC_URI: ${LDAP_PUBLIC_URI:-ldaps://${SITE_DOMAIN}}
+  EMAIL_HOST: ${EMAIL_HOST:-}
+  EMAIL_PORT: ${EMAIL_PORT:-}
+  EMAIL_HOST_USER: ${EMAIL_HOST_USER:-}
+  EMAIL_HOST_PASSWORD: ${EMAIL_HOST_PASSWORD:-}
+  EMAIL_USE_SSL: ${EMAIL_USE_SSL:-}
+  DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-}
+  EMAIL_SUBJECT_PREFIX: ${EMAIL_SUBJECT_PREFIX:-}
+  WG_SUBNET: ${WG_SUBNET:-10.250.0.0/16}
+  WG_PORT: ${WG_PORT:-51820}
+  TZ: ${TZ:-Asia/Seoul}
+  RUST_LOG: ${RUST_LOG:-info}
+
 services:
   db:
     image: postgres:18-alpine
@@ -7,33 +39,14 @@ services:
       - POSTGRES_PASSWORD=${DB_PASSWORD}
     volumes:
       - ./db/postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
     restart: always
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "50m"
-        max-file: "4"
-
-  caddy:
-    image: caddy:2-alpine
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./caddy/Caddyfile:/etc/caddy/Caddyfile
-      - ./db/caddy_data:/data
-      - ./db/caddy_config:/config
-    environment:
-      - SITE_DOMAIN=${SITE_DOMAIN}
-      - SITE_ALIASES=${SITE_ALIASES:-}
-      - CADDY_GLOBAL_OPTIONS=${CADDY_GLOBAL_OPTIONS:-}
-      - CADDY_TRUSTED_PROXIES=${CADDY_TRUSTED_PROXIES:-127.0.0.1/32}
-    restart: always
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "50m"
-        max-file: "4"
+    logging: *logging
 
   ldap:
     build: ./ldap
@@ -42,93 +55,85 @@ services:
     environment:
       - LDAP_ORGANISATION=${LDAP_ORGANISATION}
       - LDAP_DOMAIN=${LDAP_DOMAIN}
-      - LDAP_BASE_DN=${LDAP_BASE_DN}
-      - LDAP_CONFIG_PASSWORD=${LDAP_ADMIN_PASSWORD}
+      - LDAP_BASE_DN=${LDAP_BASE_DN:-}
+      # rootdn/rootpw of the directory, used only for the first bootstrap
       - LDAP_ADMIN_PASSWORD=${LDAP_ADMIN_PASSWORD}
+      - LDAP_CONFIG_PASSWORD=${LDAP_ADMIN_PASSWORD}
       - LDAP_TLS_VERIFY_CLIENT=try
-      - LDAP_CERT_RENEW_DAYS=${LDAP_CERT_RENEW_DAYS}
+      - LDAP_CERT_RENEW_DAYS=${LDAP_CERT_RENEW_DAYS:-60}
       - SITE_DOMAIN=${SITE_DOMAIN}
     volumes:
       - ./db/ldap_data:/var/lib/openldap/openldap-data
       - ./db/ldap_config:/etc/openldap/slapd.d
       - ./db/ldap_certs:/etc/openldap/certs
+      - ldap_run:/var/lib/openldap/run
     restart: always
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "50m"
-        max-file: "4"
+    logging: *logging
 
-  rabbitmq:
-    image: rabbitmq:4-alpine
+  # Web portal API, OIDC provider, scheduler; unprivileged
+  dari:
+    build: ./server
+    image: dari-server:local
+    command: ["serve"]
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
     environment:
-      - RABBITMQ_DEFAULT_USER=${RABBITMQ_DEFAULT_USER}
-      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_DEFAULT_PASS}
-    restart: always
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "50m"
-        max-file: "4"
-
-  celery_worker:
-    build: ./backend
-    command: sh -c "celery -A backend worker -l info --concurrency ${CELERY_CONCURRENCY:-2}"
-    environment:
-      - SECRET_KEY=${SECRET_KEY}
-      - SITE_DOMAIN=${SITE_DOMAIN}
-      - DB_USER=${DB_USER}
-      - DB_PASSWORD=${DB_PASSWORD}
-      - DB_NAME=${DB_NAME}
-      - DB_HOST=db
-      - RABBITMQ_DEFAULT_USER=${RABBITMQ_DEFAULT_USER}
-      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_DEFAULT_PASS}
-      - LDAP_DOMAIN=${LDAP_DOMAIN}
-      - LDAP_BASE_DN=${LDAP_BASE_DN}
-      - LDAP_ADMIN_PASSWORD=${LDAP_ADMIN_PASSWORD}
-      - EMAIL_HOST=${EMAIL_HOST}
-      - EMAIL_PORT=${EMAIL_PORT}
-      - EMAIL_HOST_USER=${EMAIL_HOST_USER}
-      - EMAIL_HOST_PASSWORD=${EMAIL_HOST_PASSWORD}
-      - EMAIL_USE_SSL=${EMAIL_USE_SSL}
-      - DEFAULT_FROM_EMAIL=${DEFAULT_FROM_EMAIL}
-      - EMAIL_SUBJECT_PREFIX=${EMAIL_SUBJECT_PREFIX}
+      <<: *dari-env
+      LISTEN: 0.0.0.0:8080
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-caddy}
+      INIT_TOKEN: ${INIT_TOKEN:-}
     volumes:
-      - /mnt/archive:/archive
+      - ldap_run:/var/lib/openldap/run
+      # LDAP CA certificate, handed to compute/storage nodes (public; the CA key stays in ldap)
+      - ./db/ldap_certs/ca.crt:/etc/openldap/certs/ca.crt:ro
+      - ./db/ovpn:/etc/ovpn:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/dari", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 60s
+    depends_on:
+      db:
+        condition: service_healthy
+      ldap:
+        condition: service_healthy
     restart: always
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "50m"
-        max-file: "4"
+    logging: *logging
 
-  celery_beat:
-    build: ./backend
-    command: sh -c "celery -A backend beat -l info"
+  # Privileged jobs: home directories, VPN secrets/revocation, VPN policy files
+  agent:
+    image: dari-server:local
+    pull_policy: never
+    command: ["agent"]
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
     environment:
-      - SECRET_KEY=${SECRET_KEY}
-      - DB_USER=${DB_USER}
-      - DB_PASSWORD=${DB_PASSWORD}
-      - DB_NAME=${DB_NAME}
-      - DB_HOST=db
-      - RABBITMQ_DEFAULT_USER=${RABBITMQ_DEFAULT_USER}
-      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_DEFAULT_PASS}
-      - LDAP_DOMAIN=${LDAP_DOMAIN}
-      - LDAP_BASE_DN=${LDAP_BASE_DN}
-      - LDAP_ADMIN_PASSWORD=${LDAP_ADMIN_PASSWORD}
-      - EMAIL_HOST=${EMAIL_HOST}
-      - EMAIL_PORT=${EMAIL_PORT}
-      - EMAIL_HOST_USER=${EMAIL_HOST_USER}
-      - EMAIL_HOST_PASSWORD=${EMAIL_HOST_PASSWORD}
-      - EMAIL_USE_SSL=${EMAIL_USE_SSL}
-      - DEFAULT_FROM_EMAIL=${DEFAULT_FROM_EMAIL}
-      - EMAIL_SUBJECT_PREFIX=${EMAIL_SUBJECT_PREFIX}
+      <<: *dari-env
+    volumes:
+      - /mnt/dari-home:/dari-home
+      - /etc/skel:/etc/skel:ro
+      - /mnt/archive:/archive
+      - ./db/qr:/etc/qr
+      - ./db/vpn_policy:/vpn_policy
+      - ldap_run:/var/lib/openldap/run
+      - vpn_run:/run/openvpn
+    depends_on:
+      db:
+        condition: service_healthy
+      ldap:
+        condition: service_healthy
+      dari:
+        condition: service_healthy
     restart: always
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "50m"
-        max-file: "4"
+    logging: *logging
 
   vpn:
     build: ./vpn
@@ -136,72 +141,63 @@ services:
       - NET_ADMIN
     devices:
       - /dev/net/tun
+    sysctls:
+      - net.ipv4.ip_forward=1
     ports:
       - 1194:1194/udp
       - 1194:1194/tcp
     environment:
-      - LDAP_BASE_DN=${LDAP_BASE_DN}
-      - SITE_DOMAIN=${SITE_DOMAIN}
-      - VPN_PUSH_ROUTES=${VPN_PUSH_ROUTES}
-      - VPN_NAT_HOSTS=${VPN_NAT_HOSTS}
-      - VPN_SUBNET=${VPN_SUBNET}
-      - VPN_SESSION_LIFETIME=${VPN_SESSION_LIFETIME}
-      - VPN_SESSION_RENEWAL=${VPN_SESSION_RENEWAL}
-      - VPN_CERT_RENEW_DAYS=${VPN_CERT_RENEW_DAYS}
-    volumes:
-      - ./vpn/pam.d/openvpn:/etc/pam.d/openvpn
-      - ./vpn/server.conf:/etc/openvpn/server.conf
-      - ./db/vpn_easy_rsa:/etc/openvpn/easy-rsa
-      - ./db/qr:/etc/qr
-      - ./db/ip_addresses:/etc/ip_addresses
-      - ./db/ovpn:/etc/ovpn
-    restart: always
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "50m"
-        max-file: "4"
-
-  backend:
-    build: ./backend
-    environment:
-      - SECRET_KEY=${SECRET_KEY}
-      - SITE_DOMAIN=${SITE_DOMAIN}
-      - DB_USER=${DB_USER}
-      - DB_PASSWORD=${DB_PASSWORD}
-      - DB_NAME=${DB_NAME}
-      - DB_HOST=db
-      - RABBITMQ_DEFAULT_USER=${RABBITMQ_DEFAULT_USER}
-      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_DEFAULT_PASS}
       - LDAP_DOMAIN=${LDAP_DOMAIN}
-      - LDAP_BASE_DN=${LDAP_BASE_DN}
-      - LDAP_ADMIN_PASSWORD=${LDAP_ADMIN_PASSWORD}
-      - LOG_FILE=/var/log/itservice.log
-      - EMAIL_HOST=${EMAIL_HOST}
-      - EMAIL_PORT=${EMAIL_PORT}
-      - EMAIL_HOST_USER=${EMAIL_HOST_USER}
-      - EMAIL_HOST_PASSWORD=${EMAIL_HOST_PASSWORD}
-      - EMAIL_USE_SSL=${EMAIL_USE_SSL}
-      - DEFAULT_FROM_EMAIL=${DEFAULT_FROM_EMAIL}
-      - EMAIL_SUBJECT_PREFIX=${EMAIL_SUBJECT_PREFIX}
+      - LDAP_BASE_DN=${LDAP_BASE_DN:-}
+      - SITE_DOMAIN=${SITE_DOMAIN}
+      - VPN_PUSH_ROUTES=${VPN_PUSH_ROUTES:-}
+      - VPN_NAT_HOSTS=${VPN_NAT_HOSTS:-}
+      - VPN_SUBNET=${VPN_SUBNET:-10.8.0.0/20}
+      - VPN_SESSION_LIFETIME=${VPN_SESSION_LIFETIME:-43200}
+      - VPN_SESSION_RENEWAL=${VPN_SESSION_RENEWAL:-3600}
+      - VPN_CERT_RENEW_DAYS=${VPN_CERT_RENEW_DAYS:-60}
+      - VPN_MAX_DEVICES=${VPN_MAX_DEVICES:-5}
     volumes:
-      - /mnt/dari-home:/dari-home
-      - /etc/skel:/etc/skel
+      - ./db/vpn_pki:/etc/openvpn/pki
+      # PKI/IP map of the previous (easy-rsa) version: read once to keep device IPs, never modified
+      - ./db/vpn_easy_rsa:/etc/openvpn/legacy:ro
+      # OTP secrets; pam_google_authenticator rewrites them (RATE_LIMIT, DISALLOW_REUSE)
       - ./db/qr:/etc/qr
-      - ./db/ip_addresses:/etc/ip_addresses
       - ./db/ovpn:/etc/ovpn
+      - ./db/vpn_policy:/vpn_policy:ro
+      - ldap_run:/var/lib/openldap/run
+      - vpn_run:/run/openvpn
+    depends_on:
+      ldap:
+        condition: service_healthy
     restart: always
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "50m"
-        max-file: "4"
+    logging: *logging
 
-  frontend:
-    build: ./frontend
+  # HTTPS front: SPA (static files) + reverse proxy to dari
+  caddy:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    image: dari-web:local
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./db/caddy_data:/data
+      - ./db/caddy_config:/config
+    environment:
+      - SITE_DOMAIN=${SITE_DOMAIN}
+      - SITE_ALIASES=${SITE_ALIASES:-}
+      - CADDY_GLOBAL_OPTIONS=${CADDY_GLOBAL_OPTIONS:-}
+      - CADDY_TRUSTED_PROXIES=${CADDY_TRUSTED_PROXIES:-127.0.0.1/32}
+    depends_on:
+      dari:
+        condition: service_healthy
     restart: always
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "50m"
-        max-file: "4"
+    logging: *logging
+
+volumes:
+  # ldapi socket of slapd (dari, agent and vpn bind over it; dari/agent with SASL EXTERNAL)
+  ldap_run:
+  # OpenVPN management sockets (udp.sock, tcp.sock) used by the agent
+  vpn_run:

@@ -1,2 +1,5 @@
 allowBuilds:
   '@parcel/watcher': true
+minimumReleaseAgeExclude:
+  - '@sveltejs/load-config@0.2.4'
+  - svelte-check@4.8.0

@@ -8,13 +8,16 @@ olcTLSCACertificateFile: /etc/openldap/certs/ca.crt
 olcTLSCertificateFile: /etc/openldap/certs/ldap.crt
 olcTLSCertificateKeyFile: /etc/openldap/certs/ldap.key
 olcTLSVerifyClient: ${LDAP_TLS_VERIFY_CLIENT}
-olcTLSProtocolMin: 3.3
+olcTLSProtocolMin: 3.4
+olcTLSECName: X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024
 
 dn: cn=module{0},cn=config
 objectClass: olcModuleList
 cn: module{0}
 olcModulePath: /usr/lib/openldap
 olcModuleLoad: {0}back_mdb.so
+olcModuleLoad: {1}ppolicy.so
+olcModuleLoad: {2}argon2.so m=19456 t=2 p=1
 
 dn: cn=schema,cn=config
 objectClass: olcSchemaConfig
@@ -26,13 +29,14 @@ objectClass: olcDatabaseConfig
 objectClass: olcFrontendConfig
 olcDatabase: {-1}frontend
 olcSizeLimit: 500
+olcPasswordHash: {ARGON2}
 
 dn: olcDatabase={0}config,cn=config
 objectClass: olcDatabaseConfig
 olcDatabase: {0}config
 olcRootDN: cn=admin,cn=config
 olcRootPW: ${LDAP_CONFIG_HASH}
-olcAccess: {0}to * by dn.exact=gidNumber=0+uidNumber=0,cn=peercred,cn=external,cn=auth manage by * break
+olcAccess: {0}to * by dn.exact=gidNumber=0+uidNumber=0,cn=peercred,cn=external,cn=auth manage by dn.exact=gidNumber=10001+uidNumber=10001,cn=peercred,cn=external,cn=auth manage by * none
 
 dn: olcDatabase={1}mdb,cn=config
 objectClass: olcDatabaseConfig
@@ -47,6 +51,10 @@ olcDbIndex: objectClass eq
 olcDbIndex: cn,uid eq
 olcDbIndex: uidNumber,gidNumber eq
 olcDbIndex: memberUid eq
-olcAccess: {0}to * by dn.exact=gidNumber=0+uidNumber=0,cn=peercred,cn=external,cn=auth manage by * break
-olcAccess: {1}to attrs=userPassword,shadowLastChange by self write by dn="cn=admin,${LDAP_BASE_DN}" write by anonymous auth by * none
-olcAccess: {2}to * by self read by dn="cn=admin,${LDAP_BASE_DN}" write by * none
+olcLimits: {0}dn.exact="gidNumber=0+uidNumber=0,cn=peercred,cn=external,cn=auth" size=unlimited time=unlimited
+olcLimits: {1}dn.exact="gidNumber=10001+uidNumber=10001,cn=peercred,cn=external,cn=auth" size=unlimited time=unlimited
+olcLimits: {2}dn.onelevel="ou=nodes,${LDAP_BASE_DN}" size=unlimited time=unlimited
+olcAccess: {0}to * by dn.exact=gidNumber=0+uidNumber=0,cn=peercred,cn=external,cn=auth manage by dn.exact=gidNumber=10001+uidNumber=10001,cn=peercred,cn=external,cn=auth manage by * break
+olcAccess: {1}to attrs=userPassword,shadowLastChange by self =w by anonymous auth by * none
+olcAccess: {2}to dn.base="${LDAP_BASE_DN}" by users search by * none
+olcAccess: {3}to * by * none

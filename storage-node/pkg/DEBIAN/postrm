@@ -1,0 +1,14 @@
+#!/bin/bash
+set -e
+case "$1" in
+    purge)
+        rm -f /etc/dari/storage-node.conf /etc/dari/api-key /etc/dari/guard.nft \
+              /etc/wireguard/dari.conf /etc/wireguard/dari.key
+        rmdir /etc/dari 2>/dev/null || true
+        if [ -e /usr/share/debconf/confmodule ]; then
+            . /usr/share/debconf/confmodule
+            db_purge
+        fi
+        ;;
+esac
+exit 0

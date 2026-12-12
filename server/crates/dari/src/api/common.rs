@@ -1,0 +1,288 @@
+//! Helpers shared by the API handlers: user JSON shape, account lookups, VPN revoke, deactivation.
+
+use axum::http::HeaderMap;
+use axum::http::header::COOKIE;
+use chrono::{DateTime, Days, NaiveDate, Utc};
+use serde::Serialize;
+use serde_json::json;
+use sqlx::{FromRow, PgConnection, PgExecutor};
+
+use crate::error::{ApiError, ApiResult};
+use crate::jobs;
+use crate::ldap::LdapUser;
+use crate::state::AppState;
+
+/// Ninja `UserSchema` shape (+ `mfa_enabled`).
+#[derive(Serialize)]
+pub struct UserOut {
+    pub username: String,
+    pub email: String,
+    pub date_joined: DateTime<Utc>,
+    pub profile: ProfileOut,
+    pub guestinfo: Option<GuestOut>,
+    pub vpn: Option<serde_json::Value>,
+    pub linux: Option<LinuxOut>,
+    pub is_active: bool,
+    pub is_staff: bool,
+    pub mfa_enabled: bool,
+}
+
+#[derive(Serialize)]
+pub struct ProfileOut {
+    pub name: String,
+    pub sta: String,
+    pub date_expire: Option<NaiveDate>,
+    pub date_removal: Option<NaiveDate>,
+    pub is_groupadmin: bool,
+}
+
+#[derive(Serialize)]
+pub struct GuestOut {
+    pub institute: String,
+    pub date_of_birth: Option<NaiveDate>,
+    pub mobile: String,
+    pub reference: String,
+}
+
+#[derive(Serialize)]
+pub struct LinuxOut {
+    pub username: String,
+    pub group: Option<GroupShort>,
+    pub uid: i32,
+}
+
+#[derive(Serialize)]
+pub struct GroupShort {
+    pub name: String,
+}
+
+#[derive(FromRow)]
+struct UserRow {
+    username: String,
+    email: String,
+    date_joined: DateTime<Utc>,
+    name: String,
+    sta: String,
+    date_expire: Option<NaiveDate>,
+    date_removal: Option<NaiveDate>,
+    is_groupadmin: bool,
+    is_active: bool,
+    is_staff: bool,
+    has_guest: bool,
+    institute: Option<String>,
+    date_of_birth: Option<NaiveDate>,
+    mobile: Option<String>,
+    reference: Option<String>,
+    has_vpn: bool,
+    has_secret: bool,
+    linux_username: Option<String>,
+    linux_uid: Option<i32>,
+    linux_group: Option<String>,
+}
+
+impl From<UserRow> for UserOut {
+    fn from(r: UserRow) -> Self {
+        UserOut {
+            username: r.username,
+            email: r.email,
+            date_joined: r.date_joined,
+            profile: ProfileOut {
+                name: r.name,
+                sta: r.sta,
+                date_expire: r.date_expire,
+                date_removal: r.date_removal,
+                is_groupadmin: r.is_groupadmin,
+            },
+            guestinfo: r.has_guest.then(|| GuestOut {
+                institute: r.institute.unwrap_or_default(),
+                date_of_birth: r.date_of_birth,
+                mobile: r.mobile.unwrap_or_default(),
+                reference: r.reference.unwrap_or_default(),
+            }),
+            vpn: r.has_vpn.then(|| json!({})),
+            linux: match (r.linux_username, r.linux_uid) {
+                (Some(username), Some(uid)) => {
+                    Some(LinuxOut { username, uid, group: r.linux_group.map(|name| GroupShort { name }) })
+                }
+                _ => None,
+            },
+            is_active: r.is_active,
+            is_staff: r.is_staff,
+            mfa_enabled: r.has_secret,
+        }
+    }
+}
+
+const USER_SELECT: &str = "SELECT u.username, u.email, u.date_joined, u.name, u.sta, u.date_expire, u.date_removal,
+        u.is_groupadmin, u.is_active, u.is_staff,
+        (g.user_id IS NOT NULL) AS has_guest, g.institute, g.date_of_birth, g.mobile, g.reference,
+        (v.user_id IS NOT NULL) AS has_vpn, (v.totp_secret_enc IS NOT NULL) AS has_secret,
+        l.username AS linux_username, l.uid AS linux_uid, lg.name AS linux_group
+    FROM users u
+    LEFT JOIN guest_info g ON g.user_id = u.id
+    LEFT JOIN vpn v ON v.user_id = u.id
+    LEFT JOIN linux_accounts l ON l.user_id = u.id
+    LEFT JOIN linux_groups lg ON lg.id = l.group_id";
+
+pub enum UserFilter {
+    Id(i64),
+    ActiveRegular,
+    ActiveGuests,
+    Deactivated,
+}
+
+pub async fn fetch_users<'e>(ex: impl PgExecutor<'e>, filter: UserFilter) -> sqlx::Result<Vec<UserOut>> {
+    let (clause, id) = match filter {
+        UserFilter::Id(id) => ("WHERE u.id = $1", id),
+        UserFilter::ActiveRegular => (
+            "WHERE u.kind = 'regular' AND u.is_active AND $1 = 0 ORDER BY u.is_staff DESC, u.username, u.name",
+            0,
+        ),
+        UserFilter::ActiveGuests => ("WHERE u.kind = 'guest' AND u.is_active AND $1 = 0 ORDER BY u.username", 0),
+        UserFilter::Deactivated => ("WHERE NOT u.is_active AND $1 = 0 ORDER BY u.username", 0),
+    };
+    let sql = format!("{USER_SELECT} {clause}");
+    let rows: Vec<UserRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(id).fetch_all(ex).await?;
+    Ok(rows.into_iter().map(UserOut::from).collect())
+}
+
+/// A user's Linux account with its primary group.
+#[derive(Clone, Debug, FromRow)]
+pub struct Account {
+    pub username: String,
+    pub uid: i32,
+    pub group_id: Option<i64>,
+    pub gid: Option<i32>,
+    pub shell: String,
+    pub provisioned_at: Option<DateTime<Utc>>,
+}
+
+impl Account {
+    pub fn ldap_user(&self) -> ApiResult<LdapUser> {
+        let gid = self.gid.ok_or_else(|| ApiError::conflict("no_primary_group"))?;
+        Ok(LdapUser { username: self.username.clone(), uid: self.uid, gid, shell: self.shell.clone() })
+    }
+}
+
+pub async fn account<'e>(ex: impl PgExecutor<'e>, user_id: i64) -> sqlx::Result<Option<Account>> {
+    sqlx::query_as(
+        "SELECT l.username, l.uid, l.group_id, g.gid, l.shell, l.provisioned_at
+         FROM linux_accounts l LEFT JOIN linux_groups g ON g.id = l.group_id WHERE l.user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(ex)
+    .await
+}
+
+/// Set a user's LDAP password, creating the entry if it is missing (e.g. users imported from
+/// Django who never logged in before the cutover).
+pub async fn ldap_set_password(st: &AppState, acct: &Account, password: &str) -> ApiResult<()> {
+    let hash = crate::crypto::ldap_password_hash(password)?;
+    let created = st.ldap.upsert_user(&acct.ldap_user()?, Some(&hash), false).await?;
+    if !created {
+        st.ldap.set_password_hash(&acct.username, &hash).await?;
+    }
+    Ok(())
+}
+
+/// Full VPN revoke: drop the row (secret), agent deletes /etc/qr/<user> and kills sessions.
+pub async fn revoke_vpn(conn: &mut PgConnection, user_id: i64, linux_username: Option<&str>) -> sqlx::Result<bool> {
+    let deleted = sqlx::query("DELETE FROM vpn WHERE user_id = $1").bind(user_id).execute(&mut *conn).await?.rows_affected() > 0;
+    if let Some(name) = linux_username {
+        jobs::enqueue(&mut *conn, jobs::AGENT, jobs::VPN_REVOKE, json!({ "username": name })).await?;
+        jobs::policy_sync(&mut *conn).await?;
+    }
+    Ok(deleted)
+}
+
+pub fn today() -> NaiveDate {
+    crate::seoul_now().date_naive()
+}
+
+pub fn removal_date() -> NaiveDate {
+    today().checked_add_days(Days::new(180)).unwrap_or_else(today)
+}
+
+/// Deactivate: DB flags, LDAP lock, VPN revoke, sessions. Caller commits (LDAP first: if the lock
+/// fails, the transaction is rolled back).
+pub async fn deactivate(conn: &mut PgConnection, ldap: &crate::ldap::Ldap, user_id: i64, removal: NaiveDate) -> ApiResult<()> {
+    sqlx::query("UPDATE users SET is_active = false, date_expire = $2, date_removal = $3 WHERE id = $1")
+        .bind(user_id)
+        .bind(today())
+        .bind(removal)
+        .execute(&mut *conn)
+        .await?;
+    let acct = account(&mut *conn, user_id).await?;
+    revoke_vpn(conn, user_id, acct.as_ref().map(|a| a.username.as_str())).await?;
+    crate::web::session::delete_all_for_user(&mut *conn, user_id).await?;
+    if let Some(a) = &acct {
+        ldap.lock(&a.username).await?;
+    }
+    Ok(())
+}
+
+pub fn lang(headers: &HeaderMap) -> String {
+    for v in headers.get_all(COOKIE) {
+        if let Ok(s) = v.to_str() {
+            for part in s.split(';') {
+                if let Some(l) = part.trim().strip_prefix("lang=") {
+                    return if l == "en" { "en".into() } else { "ko".into() };
+                }
+            }
+        }
+    }
+    "ko".into()
+}
+
+pub fn parse_date(s: &str) -> ApiResult<NaiveDate> {
+    let s = s.trim();
+    // accept "YYYY-MM-DD" and full ISO datetimes
+    let d = s.get(..10).unwrap_or(s);
+    NaiveDate::parse_from_str(d, "%Y-%m-%d").map_err(|_| ApiError::bad("invalid_date"))
+}
+
+pub fn opt_date(v: &Option<String>) -> ApiResult<Option<NaiveDate>> {
+    match v.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(s) => parse_date(s).map(Some),
+    }
+}
+
+/// Logo: empty, or a base64 data URL of a common image type.
+pub fn is_valid_logo(s: &str) -> bool {
+    if s.is_empty() {
+        return true;
+    }
+    let ok_prefix = ["png", "jpeg", "gif", "webp", "svg+xml"]
+        .iter()
+        .any(|t| s.starts_with(&format!("data:image/{t};base64,")));
+    ok_prefix
+        && s.len() <= 8 * 1024 * 1024
+        && s.split_once(',').is_some_and(|(_, d)| {
+            d.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logo_validation() {
+        assert!(is_valid_logo(""));
+        assert!(is_valid_logo("data:image/png;base64,iVBORw0KGgo="));
+        assert!(is_valid_logo("data:image/svg+xml;base64,PHN2Zz4="));
+        assert!(!is_valid_logo("javascript:alert(1)"));
+        assert!(!is_valid_logo("data:text/html;base64,PGh0bWw+"));
+        assert!(!is_valid_logo("data:image/png;base64,abc\"onerror"));
+        assert!(!is_valid_logo("https://example.org/logo.png"));
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(parse_date("2027-01-31").unwrap().to_string(), "2027-01-31");
+        assert_eq!(parse_date("2027-01-31T00:00:00Z").unwrap().to_string(), "2027-01-31");
+        assert!(parse_date("31/01/2027").is_err());
+        assert_eq!(opt_date(&Some(String::new())).unwrap(), None);
+    }
+}

@@ -14,6 +14,7 @@
     import { onMount, onDestroy } from 'svelte';
     import { formatDate } from '#lib/utils.js';
     import { get } from '#lib/translations.js';
+    import { get as apiGet } from '#lib/api.js';
 
     const i18n = get();
 
@@ -35,17 +36,13 @@
     });
 
     async function refreshLogs() {
-        let formData = new FormData();
-        formData.append('page', currentPage);
-        formData.append('per_page', perPage);
-        const response = await fetch('?/logs', {
-            method: 'POST',
-            'body': formData
-        });
-        const result = await response.json();
-        const result_json = JSON.parse(JSON.parse(result.data)[1]);
-        logs = result_json.items || [];
-        total = result_json.total || 0;
+        const response = await apiGet(`logs?all=true&page=${currentPage}&per_page=${perPage}`);
+        if (!response.ok) {
+            logs = logs ?? [];
+            return;
+        }
+        logs = response.data.items || [];
+        total = response.data.total || 0;
     }
 
     function goToPage(page) {

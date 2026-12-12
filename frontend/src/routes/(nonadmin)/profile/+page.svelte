@@ -1,5 +1,4 @@
 <script>
-    import { enhance } from '$app/forms';
     import {
         Card,
         Label,
@@ -8,8 +7,11 @@
         Alert,
     } from '#lib/components/ui/index.js';
     import { get } from '#lib/translations.js';
+    import { post } from '#lib/api.js';
+    import { errorText } from '#lib/errors.js';
+    import { MIN_PASSWORD, MAX_PASSWORD } from '#lib/utils.js';
 
-    let { data, form } = $props();
+    let { data } = $props();
 
     const i18n = get();
 
@@ -20,25 +22,42 @@
     let new_password_confirm = $state('');
     let passwordChanging = $state(false);
 
-    function handlePasswordSubmit() {
+    let passwordSuccess = $state(false);
+    /** @type {string | null} translated error message */
+    let passwordError = $state(null);
+
+    async function handlePasswordSubmit(event) {
+        event.preventDefault();
+        passwordSuccess = false;
+        passwordError = null;
+
+        if (new_password !== new_password_confirm) {
+            passwordError = i18n.t('user.password_error_mismatch');
+            return;
+        }
+        if (new_password.length < MIN_PASSWORD || new_password.length > MAX_PASSWORD) {
+            passwordError = i18n.t('user.password_error_length');
+            return;
+        }
+
         passwordChanging = true;
-        return async ({ result, update }) => {
-            await update();
-            passwordChanging = false;
-            if (result.type === 'success') {
-                old_password = '';
-                new_password = '';
-                new_password_confirm = '';
-            }
-        };
+        const response = await post('password', { old_password, new_password });
+        passwordChanging = false;
+
+        if (response.ok) {
+            passwordSuccess = true;
+            old_password = '';
+            new_password = '';
+            new_password_confirm = '';
+        } else if (response.status === 401) {
+            passwordError = i18n.t('user.password_error_old');
+        } else {
+            passwordError = errorText(i18n, response.data?.error, 'user.password_error_failed', response.status);
+        }
     }
 </script>
 
 <div class="grid gap-4 p-4 w-full">
-
-{#if form?.error}
-<Alert color="red" dismissable>{i18n.t(form.error)}</Alert>
-{/if}
 
 <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
     <h1>{i18n.t('common.profile')}</h1>
@@ -79,26 +98,29 @@
     <h1>{i18n.t('user.password_change')}</h1>
     <p class="text-gray-600 mb-4">{i18n.t('user.password_change_description')}</p>
 
-    <form method="POST" action="?/password" use:enhance={handlePasswordSubmit}>
+    <form onsubmit={handlePasswordSubmit}>
         <div class="grid gap-4">
             <div class="grid gap-2">
                 <Label for="old_password">{i18n.t('user.old_password')}</Label>
-                <Input type="password" id="old_password" name="old_password" bind:value={old_password} required />
+                <Input type="password" id="old_password" name="old_password" bind:value={old_password} autocomplete="current-password" required />
             </div>
             <div class="grid gap-2">
                 <Label for="new_password">{i18n.t('user.new_password')}</Label>
-                <Input type="password" id="new_password" name="new_password" bind:value={new_password} required />
+                <Input type="password" id="new_password" name="new_password" bind:value={new_password} autocomplete="new-password" minlength={MIN_PASSWORD} maxlength={MAX_PASSWORD} required />
+                <p class="text-sm text-gray-500">{i18n.t('user.password_hint')}</p>
             </div>
             <div class="grid gap-2">
                 <Label for="new_password_confirm">{i18n.t('user.new_password_confirm')}</Label>
-                <Input type="password" id="new_password_confirm" name="new_password_confirm" bind:value={new_password_confirm} required />
+                <Input type="password" id="new_password_confirm" name="new_password_confirm" bind:value={new_password_confirm} autocomplete="new-password" required />
             </div>
 
-            {#if form?.password_error}
-            <Alert color="red" dismissable>{form.password_error_i18n ? i18n.t(form.password_error) : form.password_error}</Alert>
+            {#if passwordError}
+            {#key passwordError}
+            <Alert color="red" dismissable>{passwordError}</Alert>
+            {/key}
             {/if}
 
-            {#if form?.password_success}
+            {#if passwordSuccess}
             <Alert color="green">{i18n.t('user.password_changed_success')}</Alert>
             {/if}
 

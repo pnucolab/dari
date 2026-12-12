@@ -1,6 +1,8 @@
 <script>
-    import { enhance } from '$app/forms';
+    import { invalidateAll } from '$app/navigation';
     import { get } from '#lib/translations.js';
+    import { post, toObject } from '#lib/api.js';
+    import { errorText } from '#lib/errors.js';
     import {
         Card,
         Label,
@@ -9,7 +11,7 @@
         Button,
         Alert,
     } from '#lib/components/ui/index.js';
-    let { form, data } = $props();
+    let { data } = $props();
 
     const i18n = get();
 
@@ -28,24 +30,60 @@
     const clamp = (v) => Math.min(100, Math.max(0, Math.round(Number(v) * 10) / 10 || 0));
 
     let success = $state(false);
-    function handleSubmit() {
+    /** @type {string | null} translated error message */
+    let error = $state(null);
+    let saving = $state(false);
+
+    const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/svg+xml'];
+
+    /** @param {File} file @returns {Promise<string>} data URL */
+    function readAsDataURL(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(file);
+        });
+    }
+
+    async function handleSubmit(event) {
+        event.preventDefault();
         success = false;
-        return async ({ result, update }) => {
-            if (result.type === 'success') {
-                success = true;
+        error = null;
+        const formdata = new FormData(event.currentTarget);
+        const body = toObject(formdata);
+
+        // the logo is sent as a data URL only when a new file was chosen
+        const logo = formdata.get('logo');
+        delete body.logo;
+        if (logo instanceof File && logo.size > 0) {
+            if (!LOGO_TYPES.includes(logo.type)) {
+                error = i18n.t('admin.settings.error');
+                return;
             }
-            await update({ reset: false });
-        };
+            body.logo = await readAsDataURL(logo);
+        }
+
+        saving = true;
+        const response = await post('defaults', body);
+        saving = false;
+        if (response.ok) {
+            success = true;
+            // the navbar shows the logo, the site name and the bar colors
+            await invalidateAll();
+        } else {
+            error = errorText(i18n, response.data?.error, 'admin.settings.error', response.status);
+        }
     }
 </script>
 
 <div class="p-4 w-full">
     <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
         <h5 class="mb-5 text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{i18n.t('admin.menu.settings')}</h5>
-        <form method="POST" enctype="multipart/form-data" action="?/defaults" use:enhance={handleSubmit}>
+        <form onsubmit={handleSubmit}>
             <div class="grid gap-2 mb-3">
                 <Label>{i18n.t('admin.settings.logo')}</Label>
-                <Fileupload name="logo" />
+                <Fileupload name="logo" accept="image/png,image/jpeg,image/gif,image/svg+xml" />
             </div>
             <div class="grid gap-2 mb-3">
                 <Label>{i18n.t('admin.settings.sitename')}</Label>
@@ -89,11 +127,13 @@
             {#if success}
             <Alert class="mb-4" color="green" dismissable onclose={() => success = false}>{i18n.t('admin.settings.saved')}</Alert>
             {/if}
-            {#if form?.error}
-            <Alert class="mb-4" color="red" dismissable>{i18n.t(form.error)}</Alert>
+            {#if error}
+            {#key error}
+            <Alert class="mb-4" color="red" dismissable>{error}</Alert>
+            {/key}
             {/if}
             <div class="text-center mb-2">
-                <Button type="submit" color="blue" class="w-32">{i18n.t('common.save')}</Button>
+                <Button type="submit" color="blue" class="w-32" disabled={saving}>{i18n.t('common.save')}</Button>
             </div>
         </form>
     </Card>

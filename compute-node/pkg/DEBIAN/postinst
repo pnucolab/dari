@@ -3,121 +3,115 @@ set -e
 
 . /usr/share/debconf/confmodule
 
-DARI_CONF="/etc/dari/compute-node.conf"
-NSSWITCH_BACKUP="/etc/nsswitch.conf.dari-backup"
+CONF=/etc/dari/compute-node.conf
+KEY_FILE=/etc/dari/api-key
+NSSWITCH_BACKUP=/etc/nsswitch.conf.dari-backup
+OLD_DEFAULT_MOUNT_OPTIONS="rw,soft,intr,timeo=30"
+DEFAULT_MOUNT_OPTIONS="rw,hard,timeo=600,retrans=2"
+
+confval() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONF" 2>/dev/null | tail -n 1; }
 
 case "$1" in
     configure)
-        # Read debconf values
+        # libldap must be built against OpenSSL >= 3.5 (GnuTLS has no ML-KEM)
+        lib=$(ldconfig -p | awk '/libldap\.so\.2 / { print $NF; exit }')
+        if [ -n "$lib" ] && ! ldd "$lib" | grep -q 'libssl\.so\.3'; then
+            echo "dari-compute-node: $lib is not linked against OpenSSL 3; post-quantum LDAPS is impossible on this system" >&2
+            exit 1
+        fi
+
         db_get dari-compute-node/api_url; API_URL="$RET"
         db_get dari-compute-node/api_key; API_KEY="$RET"
-        db_get dari-compute-node/management_iface; MGMT_IFACE="$RET"
-        db_get dari-compute-node/nfs_iface; NFS_IFACE="$RET"
         db_get dari-compute-node/ldap_uri; LDAP_URI="$RET"
         db_get dari-compute-node/allsmi_port; ALLSMI_PORT="$RET"
+        db_get dari-compute-node/repin_ldap_ca; REPIN="$RET"
+        db_get dari-compute-node/rotate_ldap_credential; ROTATE="$RET"
+        # secrets and one-shot actions are not kept in the debconf database
+        db_set dari-compute-node/api_key ""
+        db_set dari-compute-node/repin_ldap_ca false
+        db_set dari-compute-node/rotate_ldap_credential false
 
-        # Auto-derive LDAP URI from API URL if not set
-        if [ -z "$LDAP_URI" ] && [ -n "$API_URL" ]; then
-            LDAP_HOST=$(echo "$API_URL" | sed -E 's|https?://([^:/]+).*|\1|')
-            LDAP_URI="ldaps://${LDAP_HOST}"
+        mkdir -p /etc/dari
+        chmod 755 /etc/dari
+
+        # 1.x kept the API key in the (world-readable) config file
+        if [ -z "$API_KEY" ] && [ ! -s "$KEY_FILE" ]; then
+            API_KEY=$(confval api_key)
         fi
-
-        # LDAP base DN from the DARI server; update-config.sh keeps it in sync later
-        LDAP_BASE_DN=""
-        if [ -n "$API_URL" ] && [ -n "$API_KEY" ]; then
-            LDAP_BASE_DN=$(curl -sSf "${API_URL}/node/config?key=${API_KEY}" 2>/dev/null | jq -r '.ldap_base_dn // empty' || true)
+        if [ -n "$API_KEY" ]; then
+            if ! [[ "$API_KEY" =~ ^[A-Za-z0-9._~+/=-]{16,256}$ ]]; then
+                echo "dari-compute-node: the API key contains invalid characters" >&2
+                exit 1
+            fi
+            (umask 077 && printf '%s\n' "$API_KEY" > "$KEY_FILE")
         fi
+        [ -f "$KEY_FILE" ] && chmod 600 "$KEY_FILE"
 
-        # Write configuration file
-        cat > "$DARI_CONF" <<EOF
-[network]
-management_iface = ${MGMT_IFACE:-eno1}
-nfs_iface = ${NFS_IFACE:-eno2}
+        MOUNT_OPTIONS=$(confval mount_options)
+        if [ -z "$MOUNT_OPTIONS" ] || [ "$MOUNT_OPTIONS" = "$OLD_DEFAULT_MOUNT_OPTIONS" ]; then
+            MOUNT_OPTIONS=$DEFAULT_MOUNT_OPTIONS
+        fi
+        TLS_GROUPS=$(confval tls_groups)
 
-[dari]
+        cat > "$CONF.tmp" <<CONF
+# DARI compute node configuration (written by the package; dpkg-reconfigure dari-compute-node)
+# The API key is kept in /etc/dari/api-key (0600).
+
+# DARI API (HTTPS, TLS 1.3 with ML-KEM key exchange only)
 api_url = ${API_URL}
-api_key = ${API_KEY}
+${TLS_GROUPS:+tls_groups = ${TLS_GROUPS}}
 
-[ldap]
-uri = ${LDAP_URI}
-base_dn = ${LDAP_BASE_DN}
-tls_cacert = /etc/dari/ldap-ca.crt
+# ldaps:// URI of the DARI LDAP server; empty = the URI announced by DARI
+ldap_uri = ${LDAP_URI}
 
-[nfs]
-poll_interval = 60
-mount_options = rw,soft,intr,timeo=30
+# autofs options for NFS mounts (always NFSv4 over the WireGuard overlay)
+mount_options = ${MOUNT_OPTIONS}
 
-[allsmi]
-port = ${ALLSMI_PORT:-9100}
-EOF
+# all-smi API mode port
+allsmi_port = ${ALLSMI_PORT:-9100}
+CONF
+        chmod 644 "$CONF.tmp"
+        mv "$CONF.tmp" "$CONF"
 
-        # Configure nslcd if LDAP URI is set
-        if [ -n "$LDAP_URI" ]; then
-            cat > /etc/nslcd.conf <<NSLCD
-# managed by dari-compute-node
-uid nslcd
-gid nslcd
+        # nsswitch: look up passwd/group in LDAP after the local files
+        [ -f "$NSSWITCH_BACKUP" ] || cp /etc/nsswitch.conf "$NSSWITCH_BACKUP"
+        sed -i -E '/^(passwd|group):/{/[[:space:]]ldap([[:space:]]|$)/!s/[[:space:]]*$/ ldap/}' /etc/nsswitch.conf
 
-uri ${LDAP_URI}
-${LDAP_BASE_DN:+base ${LDAP_BASE_DN}}
-
-ssl on
-tls_reqcert allow
-tls_cacertfile /etc/dari/ldap-ca.crt
-NSLCD
-        fi
-
-        # Back up original nsswitch.conf
-        if [ ! -f "$NSSWITCH_BACKUP" ]; then
-            cp /etc/nsswitch.conf "$NSSWITCH_BACKUP"
-        fi
-
-        # Update nsswitch.conf to include ldap
-        if ! grep -q "ldap" /etc/nsswitch.conf 2>/dev/null; then
-            sed -i 's/^passwd:.*/passwd:         files ldap/' /etc/nsswitch.conf
-            sed -i 's/^group:.*/group:          files ldap/' /etc/nsswitch.conf
-        fi
-
-        # Migrate existing /home directories to /home.local
+        # Free /home for autofs: move existing local home directories to /home.local
         if [ -d /home ] && [ ! -L /home ] && [ ! -d /home.local ]; then
             echo "dari-compute-node: Migrating existing home directories to /home.local..."
             mkdir -p /home.local
-
             for dir in /home/*/; do
                 [ -d "$dir" ] || continue
                 username=$(basename "$dir")
-
-                case "$username" in
-                    lost+found) continue ;;
-                esac
-
+                case "$username" in lost+found) continue ;; esac
                 mv "$dir" "/home.local/$username"
-
                 if grep -q ":/home/$username:" /etc/passwd 2>/dev/null; then
                     sed -i "s|:/home/$username:|:/home.local/$username:|" /etc/passwd
                 fi
-
                 echo "  Moved /home/$username -> /home.local/$username"
             done
         fi
 
-        # Enable and start systemd timer
-        systemctl daemon-reload
-        systemctl enable dari-update.timer
-        systemctl start dari-update.timer
+        systemctl daemon-reload 2>/dev/null || true
+        systemctl enable dari-update.timer dari-compute-guard.service >/dev/null 2>&1 || true
+        systemctl start dari-update.timer || true
 
-        # Run initial config update if configured
-        if [ -n "$API_URL" ] && [ -n "$API_KEY" ]; then
-            /usr/lib/dari/update-config.sh || true
+        if [ -n "$API_URL" ] && [ -s "$KEY_FILE" ]; then
+            args=()
+            [ "$REPIN" = true ] && args+=(--repin-ca)
+            [ "$ROTATE" = true ] && args+=(--rotate-ldap-credential)
+            if ! /usr/lib/dari/compute/node-sync "${args[@]}"; then
+                echo "dari-compute-node: initial synchronisation failed; see 'journalctl -t dari-compute'." >&2
+                echo "dari-compute-node: the timer retries every minute." >&2
+            fi
         fi
 
-        # Restart services
         systemctl restart nslcd 2>/dev/null || true
         systemctl restart autofs 2>/dev/null || true
 
         echo ""
-        echo "dari-compute-node configured successfully."
-        echo "To reconfigure, run: sudo dpkg-reconfigure dari-compute-node"
+        echo "dari-compute-node configured. To reconfigure: sudo dpkg-reconfigure dari-compute-node"
         echo ""
         ;;
 esac
