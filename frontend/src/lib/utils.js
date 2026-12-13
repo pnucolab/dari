@@ -177,3 +177,20 @@ export function applyTheme(primary, secondary) {
     root.setProperty('--brand-primary', COLOR_RE.test(primary ?? '') ? String(primary) : THEME_DEFAULTS.primary);
     root.setProperty('--brand-secondary', COLOR_RE.test(secondary ?? '') ? String(secondary) : THEME_DEFAULTS.secondary);
 }
+
+export const BAR_MAX = 8;
+export const BAR_DEFAULT = '#00b600:66.3,#0047b4:33.7';
+
+/** `#rrggbb:width,...` → [{ color, width }]
+ *  @param {string | null | undefined} s */
+export function parseBar(s) {
+    return String(s || BAR_DEFAULT).split(',').map((seg) => {
+        const [color, width] = seg.split(':');
+        return { color: color.trim(), width: Number(width) };
+    });
+}
+
+/** @param {{ color: string, width: number }[]} bar */
+export function validBar(bar) {
+    return bar.length >= 1 && bar.length <= BAR_MAX && bar.every((s) => /^#[0-9a-fA-F]{6}$/.test(s.color) && Number(s.width) > 0 && Number(s.width) <= 1000);
+}

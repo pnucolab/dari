@@ -4,7 +4,9 @@
     import { post, ADMIN_LOGIN } from '#lib/api.js';
     import AdminLocalOnly from '#lib/components/AdminLocalOnly.svelte';
     import { errorText } from '#lib/errors.js';
-    import { ADMIN_USERNAME_RE, MIN_PASSWORD, MAX_PASSWORD, applyTheme, THEME_DEFAULTS } from '#lib/utils.js';
+    import { ADMIN_USERNAME_RE, MIN_PASSWORD, MAX_PASSWORD, applyTheme, THEME_DEFAULTS, parseBar, validBar } from '#lib/utils.js';
+    import BarEditor from '#lib/components/BarEditor.svelte';
+    import ColorInput from '#lib/components/ColorInput.svelte';
     import {
         Card,
         Label,
@@ -20,6 +22,7 @@
     let themePrimary = $state(THEME_DEFAULTS.primary);
     let themeSecondary = $state(THEME_DEFAULTS.secondary);
     $effect(() => applyTheme(themePrimary, themeSecondary));
+    let bar = $state(parseBar(null));
 
     const i18n = get();
 
@@ -141,6 +144,7 @@
             otp_host: formdata.get('otp_host') || '',
             theme_primary: themePrimary,
             theme_secondary: themeSecondary,
+            bar: bar.map((s) => `${s.color}:${s.width}`).join(','),
         };
         // an admin is already logged in (only the system settings are missing): just save them
         const response = data.admin
@@ -288,12 +292,16 @@
                         <div class="grid gap-4 md:grid-cols-2">
                             <div class="space-y-2">
                                 <Label class="text-gray-700 font-medium">{i18n.t('init.theme_primary')}</Label>
-                                <input type="color" bind:value={themePrimary} class="h-10 w-20 cursor-pointer rounded border border-gray-300" />
+                                <ColorInput bind:value={themePrimary} label={i18n.t('init.theme_primary')} />
                             </div>
                             <div class="space-y-2">
                                 <Label class="text-gray-700 font-medium">{i18n.t('init.theme_secondary')}</Label>
-                                <input type="color" bind:value={themeSecondary} class="h-10 w-20 cursor-pointer rounded border border-gray-300" />
+                                <ColorInput bind:value={themeSecondary} label={i18n.t('init.theme_secondary')} />
                             </div>
+                        </div>
+                        <div class="space-y-2">
+                            <Label class="text-gray-700 font-medium">{i18n.t('init.bar')}</Label>
+                            <BarEditor bind:bar primary={themePrimary} secondary={themeSecondary} />
                         </div>
                         <div class="grid gap-4 md:grid-cols-2">
                             <div class="space-y-2">

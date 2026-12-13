@@ -19,6 +19,7 @@
     "sitename_en_placeholder": "Name shown in the English interface",
     "theme_primary": "Primary color",
     "theme_secondary": "Secondary color",
+    "bar": "Top bar",
     "otp_issuer": "Authenticator service name (optional)",
     "otp_issuer_placeholder": "DARI",
     "otp_host": "Authenticator host name (optional)",

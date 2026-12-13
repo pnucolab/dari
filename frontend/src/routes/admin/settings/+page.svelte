@@ -3,9 +3,10 @@
     import { get } from '#lib/translations.js';
     import { post, toObject } from '#lib/api.js';
     import { errorText } from '#lib/errors.js';
-    import { validIp, normalizeForwardPorts, barGradient, applyTheme, THEME_DEFAULTS } from '#lib/utils.js';
+    import { validIp, normalizeForwardPorts, applyTheme, THEME_DEFAULTS, parseBar, validBar } from '#lib/utils.js';
+    import BarEditor from '#lib/components/BarEditor.svelte';
+    import ColorInput from '#lib/components/ColorInput.svelte';
     import { onDestroy } from 'svelte';
-    import Icon from '#lib/components/ui/Icon.svelte';
     import {
         Card,
         Label,
@@ -30,20 +31,12 @@
     $effect(() => applyTheme(themePrimary, themeSecondary));
     onDestroy(() => applyTheme(data.brand?.theme_primary, data.brand?.theme_secondary));
 
-    // Top bar: 1..BAR_MAX segments, `#rrggbb:width,...` (widths relative to their sum)
-    const BAR_MAX = 8;
+    // Top bar segments
     /** @type {{ color: string, width: number }[]} */
     let bar = $state([]);
     $effect.pre(() => {
-        bar = String(defaults.bar || '#00b600:66.3,#0047b4:33.7').split(',').map((seg) => {
-            const [color, width] = seg.split(':');
-            return { color: color.trim(), width: Number(width) };
-        });
+        bar = parseBar(defaults.bar);
     });
-    let barTotal = $derived(bar.reduce((a, s) => a + (Number(s.width) > 0 ? Number(s.width) : 0), 0));
-    let barValue = $derived(bar.map((s) => `${s.color}:${s.width}`).join(','));
-    /** @param {number} w */
-    const share = (w) => (barTotal > 0 && Number(w) > 0 ? Math.round((Number(w) / barTotal) * 1000) / 10 : 0);
 
     let success = $state(false);
     /** @type {string | null} translated error message */
@@ -69,7 +62,7 @@
         const formdata = new FormData(event.currentTarget);
         const body = toObject(formdata);
 
-        if (bar.length === 0 || bar.length > BAR_MAX || bar.some((s) => !(Number(s.width) > 0 && Number(s.width) <= 1000))) {
+        if (!validBar(bar)) {
             error = i18n.t('common.error.invalid_bar');
             return;
         }
@@ -159,37 +152,16 @@
             <div class="grid gap-2 mb-3 md:grid-cols-2">
                 <div class="grid gap-2">
                     <Label>{i18n.t('admin.settings.theme_primary')}</Label>
-                    <input type="color" name="theme_primary" bind:value={themePrimary} class="h-9 w-16 cursor-pointer rounded border border-gray-300" />
+                    <ColorInput name="theme_primary" bind:value={themePrimary} label={i18n.t('admin.settings.theme_primary')} />
                 </div>
                 <div class="grid gap-2">
                     <Label>{i18n.t('admin.settings.theme_secondary')}</Label>
-                    <input type="color" name="theme_secondary" bind:value={themeSecondary} class="h-9 w-16 cursor-pointer rounded border border-gray-300" />
+                    <ColorInput name="theme_secondary" bind:value={themeSecondary} label={i18n.t('admin.settings.theme_secondary')} />
                 </div>
             </div>
             <div class="grid gap-2 mb-3">
                 <Label>{i18n.t('admin.settings.bar_color')}</Label>
-                <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
-                    {#each bar as seg, i (i)}
-                    <div class="flex items-center gap-2">
-                        <input type="color" bind:value={seg.color} class="h-9 w-12 cursor-pointer rounded border border-gray-300"
-                            aria-label="{i18n.t('admin.settings.bar_color')} {i + 1}" />
-                        <Input type="number" min="0.1" max="1000" step="0.1" class="w-24" bind:value={seg.width}
-                            aria-label="{i18n.t('admin.settings.bar_width')} {i + 1}" />
-                        <span class="w-14 text-sm text-gray-500">{share(seg.width)}%</span>
-                        {#if bar.length > 1}
-                        <button type="button" class="rounded p-1 text-gray-500 hover:bg-gray-100" title={i18n.t('common.delete')}
-                            aria-label={i18n.t('common.delete')} onclick={() => bar.splice(i, 1)}><Icon name="trash-bin" class="w-4 h-4" /></button>
-                        {/if}
-                    </div>
-                    {/each}
-                    {#if bar.length < BAR_MAX}
-                    <button type="button" class="rounded p-1 text-gray-500 hover:bg-gray-100" title={i18n.t('common.add')}
-                        aria-label={i18n.t('common.add')}
-                        onclick={() => bar.push({ color: bar[bar.length - 1]?.color ?? '#94a3b8', width: 10 })}><Icon name="plus" class="w-4 h-4" /></button>
-                    {/if}
-                </div>
-                <input type="hidden" name="bar" value={barValue} />
-                <div class="h-2 w-full rounded" style="background: {barGradient(bar)};"></div>
+                <BarEditor bind:bar primary={themePrimary} secondary={themeSecondary} />
             </div>
             <div class="grid gap-2 mb-3">
                 <Label>{i18n.t('admin.settings.gid')}</Label>

@@ -113,6 +113,8 @@ pub struct InitP {
     #[serde(default, deserialize_with = "lenient::opt_string")]
     theme_secondary: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_string")]
+    bar: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
     username: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_string")]
     password: Option<String>,
@@ -190,6 +192,10 @@ pub async fn init(State(st): State<Shared>, ClientIp(ip): ClientIp, Params(p): P
                 return Err(ApiError::bad("invalid_color"));
             }
         }
+        let bar = s(&p.bar);
+        if !bar.is_empty() && super::settings::parse_bar(&bar).is_none() {
+            return Err(ApiError::bad("invalid_bar"));
+        }
         settings = Some((sitename, gid_name, shell, logo));
         st.ldap.ensure_base().await?;
     }
@@ -212,6 +218,7 @@ pub async fn init(State(st): State<Shared>, ClientIp(ip): ClientIp, Params(p): P
             ("otp_host", s(&p.otp_host).to_ascii_lowercase().as_str()),
             ("theme_primary", s(&p.theme_primary).to_ascii_lowercase().as_str()),
             ("theme_secondary", s(&p.theme_secondary).to_ascii_lowercase().as_str()),
+            ("bar", super::settings::parse_bar(&s(&p.bar)).map(|b| super::settings::bar_string(&b)).unwrap_or_default().as_str()),
         ] {
             db::set_setting(&mut *tx, k, v).await?;
         }
