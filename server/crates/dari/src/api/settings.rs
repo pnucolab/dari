@@ -17,8 +17,74 @@ use crate::validate::{is_valid_color, is_valid_email, is_valid_groupname, is_val
 use crate::web::params::Params;
 use crate::web::session::{Admin, Superuser};
 
-/// Top bar: two colors and the share (%) of the first one.
-const BAR_DEFAULTS: [(&str, &str); 3] = [("bar_color1", "#00b600"), ("bar_color2", "#0047b4"), ("bar_ratio", "66.3")];
+/// Top bar: 1..=BAR_MAX segments `#rrggbb:width`, comma separated (setting `bar`); the widths are
+/// relative and shown as shares of their sum.
+pub const BAR_DEFAULT: &str = "#00b600:66.3,#0047b4:33.7";
+pub const BAR_MAX: usize = 8;
+/// Settings of the old two-color bar, replaced by `bar` at the next save.
+const BAR_LEGACY: [&str; 3] = ["bar_color1", "bar_color2", "bar_ratio"];
+
+pub fn parse_bar(s: &str) -> Option<Vec<(String, f64)>> {
+    let segs: Vec<&str> = s.split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
+    if segs.is_empty() || segs.len() > BAR_MAX {
+        return None;
+    }
+    segs.into_iter()
+        .map(|seg| {
+            let (c, w) = seg.split_once(':')?;
+            let c = c.trim().to_ascii_lowercase();
+            let w: f64 = w.trim().parse().ok()?;
+            (is_valid_color(&c) && w.is_finite() && w > 0.0 && w <= 1000.0).then_some((c, w))
+        })
+        .collect()
+}
+
+fn fmt_num(x: f64) -> String {
+    let mut s = format!("{}", (x * 100.0).round() / 100.0);
+    if s.ends_with(".0") {
+        s.truncate(s.len() - 2);
+    }
+    s
+}
+
+pub fn bar_string(bar: &[(String, f64)]) -> String {
+    bar.iter().map(|(c, w)| format!("{c}:{}", fmt_num(*w))).collect::<Vec<_>>().join(",")
+}
+
+/// Theme colors (settings `theme_primary` / `theme_secondary`, `#rrggbb`; empty = default): the
+/// SPA derives its primary (buttons, links, focus, info) and secondary palettes from them.
+pub const THEME_DEFAULTS: [(&str, &str); 2] = [("theme_primary", "#1d4ed8"), ("theme_secondary", "#15803d")];
+
+/// Theme colors of a settings form: missing = unchanged, "" = default.
+pub fn theme_of(m: &Map<String, Value>) -> ApiResult<[Option<(&'static str, String)>; 2]> {
+    let mut out = [None, None];
+    for (i, (k, _)) in THEME_DEFAULTS.iter().enumerate() {
+        if m.contains_key(*k) {
+            let v = str_of(m, k).to_ascii_lowercase();
+            if !v.is_empty() && !is_valid_color(&v) {
+                return Err(ApiError::bad("invalid_color"));
+            }
+            out[i] = Some((*k, v));
+        }
+    }
+    Ok(out)
+}
+
+/// The configured bar: setting `bar`, else the old two-color settings, else the default.
+fn bar_of(s: &BTreeMap<String, String>) -> Vec<(String, f64)> {
+    if let Some(b) = s.get("bar").and_then(|v| parse_bar(v)) {
+        return b;
+    }
+    let color = |k: &str| s.get(k).map(|v| v.to_ascii_lowercase()).filter(|v| is_valid_color(v));
+    let ratio = s.get("bar_ratio").and_then(|v| v.parse::<f64>().ok()).filter(|r| (0.0..=100.0).contains(r));
+    if let (Some(c1), Some(c2), Some(r)) = (color("bar_color1"), color("bar_color2"), ratio) {
+        let b: Vec<(String, f64)> = [(c1, r), (c2, 100.0 - r)].into_iter().filter(|(_, w)| *w > 0.0).collect();
+        if !b.is_empty() {
+            return b;
+        }
+    }
+    parse_bar(BAR_DEFAULT).expect("default bar")
+}
 
 async fn settings_map(st: &Shared) -> sqlx::Result<BTreeMap<String, String>> {
     let rows: Vec<(String, String)> = sqlx::query_as("SELECT key, value FROM settings").fetch_all(&st.pool).await?;
@@ -35,9 +101,16 @@ pub async fn brand(State(st): State<Shared>) -> ApiResult<Json<Value>> {
     );
     out.insert("logo".into(), s.get("logo").map_or(Value::Null, |v| json!(v)));
     out.insert("initialized".into(), json!(is_initialized(&st.pool).await?));
-    for (k, d) in BAR_DEFAULTS {
-        out.insert(k.into(), json!(s.get(k).filter(|v| !v.is_empty()).map_or(d, |v| v.as_str())));
+    for (k, d) in THEME_DEFAULTS {
+        out.insert(k.into(), json!(s.get(k).filter(|v| is_valid_color(v)).map_or(d, |v| v.as_str())));
     }
+    // segments with their share (%) of the bar
+    let bar = bar_of(&s);
+    let total: f64 = bar.iter().map(|(_, w)| w).sum();
+    out.insert(
+        "bar".into(),
+        bar.iter().map(|(c, w)| json!({ "color": c, "width": (w / total * 10000.0).round() / 100.0 })).collect(),
+    );
     Ok(Json(Value::Object(out)))
 }
 
@@ -78,7 +151,13 @@ fn hidden(key: &str) -> bool {
 
 pub async fn get_defaults(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Value>> {
     let s = settings_map(&st).await?;
-    let mut m: Map<String, Value> = s.into_iter().filter(|(k, _)| !hidden(k)).map(|(k, v)| (k, Value::String(v))).collect();
+    let bar = bar_string(&bar_of(&s));
+    let mut m: Map<String, Value> = s
+        .into_iter()
+        .filter(|(k, _)| !hidden(k) && !BAR_LEGACY.contains(&k.as_str()))
+        .map(|(k, v)| (k, Value::String(v)))
+        .collect();
+    m.insert("bar".into(), Value::String(bar));
     m.entry("log_retention_days").or_insert_with(|| Value::String(db::DEFAULT_LOG_RETENTION_DAYS.to_string()));
     Ok(Json(Value::Object(m)))
 }
@@ -109,28 +188,12 @@ pub async fn set_defaults(State(st): State<Shared>, _a: Superuser, Params(m): Pa
         return Err(ApiError::bad("invalid_logo"));
     }
     let otp = otp_names_of(&m)?;
-    let mut bar: Vec<(&str, String)> = Vec::new();
-    for (k, d) in BAR_DEFAULTS {
-        let v = str_of(&m, k);
-        bar.push((k, if v.is_empty() { d.to_string() } else { v }));
-    }
-    if !bar.iter().filter(|(k, _)| k.starts_with("bar_color")).all(|(_, v)| is_valid_color(v)) {
-        return Err(ApiError::bad("invalid_color"));
-    }
-    let ratio: f64 = bar.iter().find(|(k, _)| *k == "bar_ratio").and_then(|(_, v)| v.parse().ok()).unwrap_or(-1.0);
-    if !(0.0..=100.0).contains(&ratio) {
-        return Err(ApiError::bad("invalid_ratio"));
-    }
-    for (k, v) in bar.iter_mut() {
-        if *k == "bar_ratio" {
-            // like Python's "{:g}"
-            let mut s = format!("{ratio}");
-            if s.ends_with(".0") {
-                s.truncate(s.len() - 2);
-            }
-            *v = s;
-        }
-    }
+    let theme = theme_of(&m)?;
+    // top bar: missing = unchanged
+    let bar: Option<String> = match m.get("bar") {
+        None => None,
+        Some(_) => Some(bar_string(&parse_bar(&str_of(&m, "bar")).ok_or_else(|| ApiError::bad("invalid_bar"))?)),
+    };
     // optional WireGuard MTU for nodes: missing = unchanged, ""/null = default (unset)
     let wg_mtu: Option<Option<u16>> = match m.get("wg_mtu") {
         None => None,
@@ -197,11 +260,13 @@ pub async fn set_defaults(State(st): State<Shared>, _a: Superuser, Params(m): Pa
     }
     db::set_setting(&mut *tx, "sitename", &sitename).await?;
     db::set_setting(&mut *tx, "sitename_en", &str_of(&m, "sitename_en")).await?;
-    for (k, v) in otp.iter().flatten() {
+    let named: Vec<(&str, String)> = otp.into_iter().chain(theme).flatten().collect();
+    for (k, v) in &named {
         db::set_setting(&mut *tx, k, v).await?;
     }
-    for (k, v) in &bar {
-        db::set_setting(&mut *tx, k, v).await?;
+    if let Some(bar) = &bar {
+        db::set_setting(&mut *tx, "bar", bar).await?;
+        sqlx::query("DELETE FROM settings WHERE key = ANY($1)").bind(&BAR_LEGACY[..]).execute(&mut *tx).await?;
     }
     db::set_setting(&mut *tx, "gid", &gid).await?;
     db::set_setting(&mut *tx, "shell", &shell).await?;
@@ -339,6 +404,36 @@ pub async fn emailsend(State(st): State<Shared>, _a: Admin, Params(p): Params<Em
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar() {
+        let b = parse_bar(" #00B600:66.3, #0047b4:33.7 ,#ffffff:5").unwrap();
+        assert_eq!(bar_string(&b), "#00b600:66.3,#0047b4:33.7,#ffffff:5");
+        assert_eq!(parse_bar("#00b600:1").unwrap().len(), 1);
+        for bad in ["", "#00b600", "#00b600:0", "#00b600:-1", "#00b60:1", "red:1", "#00b600:NaN", "#00b600:1001"] {
+            assert!(parse_bar(bad).is_none(), "{bad}");
+        }
+        assert!(parse_bar(&vec!["#000000:1"; BAR_MAX + 1].join(",")).is_none());
+        let mut s = BTreeMap::new();
+        assert_eq!(bar_string(&bar_of(&s)), BAR_DEFAULT);
+        s.insert("bar_color1".into(), "#111111".into());
+        s.insert("bar_color2".into(), "#222222".into());
+        s.insert("bar_ratio".into(), "100".into());
+        assert_eq!(bar_string(&bar_of(&s)), "#111111:100");
+        s.insert("bar".into(), "#333333:2,#444444:1".into());
+        assert_eq!(bar_string(&bar_of(&s)), "#333333:2,#444444:1");
+    }
+
+    #[test]
+    fn theme() {
+        let mut m = Map::new();
+        assert_eq!(theme_of(&m).unwrap(), [None, None]);
+        m.insert("theme_primary".into(), json!("#AABBCC"));
+        m.insert("theme_secondary".into(), json!(""));
+        assert_eq!(theme_of(&m).unwrap(), [Some(("theme_primary", "#aabbcc".into())), Some(("theme_secondary", String::new()))]);
+        m.insert("theme_secondary".into(), json!("green"));
+        assert!(theme_of(&m).is_err());
+    }
 
     #[test]
     fn smtp_merge() {

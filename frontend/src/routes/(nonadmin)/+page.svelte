@@ -21,8 +21,9 @@
 
     // A faint wash of the brand bar colors behind the dashboard (neutral when the brand sets none).
     let background = $derived.by(() => {
-        const color1 = data.brand?.bar_color1 || '#94a3b8';
-        const color2 = data.brand?.bar_color2 || '#94a3b8';
+        const bar = data.brand?.bar ?? [];
+        const color1 = bar[0]?.color || '#94a3b8';
+        const color2 = bar[bar.length - 1]?.color || '#94a3b8';
         return [
             `radial-gradient(70rem 45rem at 0% 0%, color-mix(in srgb, ${color2} 13%, transparent), transparent 70%)`,
             `radial-gradient(60rem 40rem at 100% 100%, color-mix(in srgb, ${color1} 11%, transparent), transparent 70%)`,

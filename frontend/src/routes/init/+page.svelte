@@ -4,7 +4,7 @@
     import { post, ADMIN_LOGIN } from '#lib/api.js';
     import AdminLocalOnly from '#lib/components/AdminLocalOnly.svelte';
     import { errorText } from '#lib/errors.js';
-    import { ADMIN_USERNAME_RE, MIN_PASSWORD, MAX_PASSWORD } from '#lib/utils.js';
+    import { ADMIN_USERNAME_RE, MIN_PASSWORD, MAX_PASSWORD, applyTheme, THEME_DEFAULTS } from '#lib/utils.js';
     import {
         Card,
         Label,
@@ -15,6 +15,11 @@
     } from '#lib/components/ui/index.js';
 
     let { data } = $props();
+
+    // theme colors: the page follows them while they are picked
+    let themePrimary = $state(THEME_DEFAULTS.primary);
+    let themeSecondary = $state(THEME_DEFAULTS.secondary);
+    $effect(() => applyTheme(themePrimary, themeSecondary));
 
     const i18n = get();
 
@@ -134,6 +139,8 @@
             allowed_email_domains: formdata.get('allowed_email_domains') || '',
             otp_issuer: formdata.get('otp_issuer') || '',
             otp_host: formdata.get('otp_host') || '',
+            theme_primary: themePrimary,
+            theme_secondary: themeSecondary,
         };
         // an admin is already logged in (only the system settings are missing): just save them
         const response = data.admin
@@ -169,7 +176,7 @@
 {:else}
 <!-- full screen like the login pages: on an upgraded installation (settings present) the root layout
      wraps the page in its navbar/flex area, where a plain block would shrink to its content -->
-<div class="fixed inset-0 z-40 overflow-y-auto bg-gradient-to-br from-blue-50 to-indigo-100">
+<div class="fixed inset-0 z-40 overflow-y-auto bg-gradient-to-br from-primary-50 to-secondary-100">
 <div class="flex min-h-full items-center justify-center py-12 px-4">
     <div class="w-full max-w-3xl">
         <div class="mb-8">
@@ -177,7 +184,7 @@
                 <div class="flex items-center space-x-4">
                     <div class="flex items-center">
                         <div class="w-10 h-10 rounded-full flex items-center justify-center text-white font-semibold
-                            {currentStep >= 1 ? 'bg-blue-600' : 'bg-gray-400'}">
+                            {currentStep >= 1 ? 'bg-primary-700' : 'bg-gray-400'}">
                             {#if currentStep >= 2}
                                 <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
@@ -186,18 +193,18 @@
                                 1
                             {/if}
                         </div>
-                        <span class="ml-2 font-medium {currentStep >= 1 ? 'text-blue-600' : 'text-gray-500'}">
+                        <span class="ml-2 font-medium {currentStep >= 1 ? 'text-primary-800' : 'text-gray-500'}">
                             {i18n.t('init.step_admin')}
                         </span>
                     </div>
                     {#if !data.configured}
-                    <div class="w-16 h-0.5 {currentStep >= 2 ? 'bg-blue-600' : 'bg-gray-300'}"></div>
+                    <div class="w-16 h-0.5 {currentStep >= 2 ? 'bg-primary-300' : 'bg-gray-300'}"></div>
                     <div class="flex items-center">
                         <div class="w-10 h-10 rounded-full flex items-center justify-center text-white font-semibold
-                            {currentStep >= 2 ? 'bg-blue-600' : 'bg-gray-400'}">
+                            {currentStep >= 2 ? 'bg-primary-700' : 'bg-gray-400'}">
                             2
                         </div>
-                        <span class="ml-2 font-medium {currentStep >= 2 ? 'text-blue-600' : 'text-gray-500'}">
+                        <span class="ml-2 font-medium {currentStep >= 2 ? 'text-primary-800' : 'text-gray-500'}">
                             {i18n.t('init.step_system')}
                         </span>
                     </div>
@@ -277,6 +284,16 @@
                         <div class="space-y-2">
                             <Label class="text-gray-700 font-medium">{i18n.t('init.sitename_en')}</Label>
                             <Input type="text" name="sitename_en" placeholder={i18n.t('init.sitename_en_placeholder')} class="text-base" />
+                        </div>
+                        <div class="grid gap-4 md:grid-cols-2">
+                            <div class="space-y-2">
+                                <Label class="text-gray-700 font-medium">{i18n.t('init.theme_primary')}</Label>
+                                <input type="color" bind:value={themePrimary} class="h-10 w-20 cursor-pointer rounded border border-gray-300" />
+                            </div>
+                            <div class="space-y-2">
+                                <Label class="text-gray-700 font-medium">{i18n.t('init.theme_secondary')}</Label>
+                                <input type="color" bind:value={themeSecondary} class="h-10 w-20 cursor-pointer rounded border border-gray-300" />
+                            </div>
                         </div>
                         <div class="grid gap-4 md:grid-cols-2">
                             <div class="space-y-2">

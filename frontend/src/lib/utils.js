@@ -150,3 +150,30 @@ export function normalizeForwardPorts(text) {
     if (ports.length > MAX_FORWARD_PORTS) return null;
     return ports.join(',');
 }
+
+/** CSS gradient of the top bar segments (`[{ color, width }]`, widths as shares of their sum).
+ *  @param {{ color: string, width: number }[] | undefined} bar */
+export function barGradient(bar) {
+    const segs = (bar ?? []).filter((s) => Number(s.width) > 0);
+    if (segs.length === 0) return '#94a3b8';
+    const total = segs.reduce((a, s) => a + Number(s.width), 0);
+    let at = 0;
+    const stops = segs.map((s) => {
+        const from = at;
+        at += (Number(s.width) / total) * 100;
+        return `${s.color} ${from}% ${at}%`;
+    });
+    return `linear-gradient(90deg, ${stops.join(', ')})`;
+}
+
+export const THEME_DEFAULTS = { primary: '#1d4ed8', secondary: '#15803d' };
+const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+/** Set the theme colors (CSS variables on :root; invalid or empty = default).
+ *  @param {string | null | undefined} primary @param {string | null | undefined} secondary */
+export function applyTheme(primary, secondary) {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement.style;
+    root.setProperty('--brand-primary', COLOR_RE.test(primary ?? '') ? String(primary) : THEME_DEFAULTS.primary);
+    root.setProperty('--brand-secondary', COLOR_RE.test(secondary ?? '') ? String(secondary) : THEME_DEFAULTS.secondary);
+}

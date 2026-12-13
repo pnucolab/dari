@@ -3,18 +3,61 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/*
+	Theme: the two brand colors (system settings `theme_primary` / `theme_secondary`, applied at
+	runtime on :root by applyTheme) are shade 700 of the primary and secondary palettes; the other
+	shades are mixed with white / black. blue and indigo follow the primary palette.
+*/
+:root {
+	--brand-primary: #1d4ed8;
+	--brand-secondary: #15803d;
+}
+
 @theme {
-	/* accent palette (hover color of the "alternative" buttons) */
-	--color-primary-50: #FFF5F2;
-	--color-primary-100: #FFF1EE;
-	--color-primary-200: #FFE4DE;
-	--color-primary-300: #FFD5CC;
-	--color-primary-400: #FFBCAD;
-	--color-primary-500: #FE795D;
-	--color-primary-600: #EF562F;
-	--color-primary-700: #EB4F27;
-	--color-primary-800: #CC4522;
-	--color-primary-900: #A5371B;
+	--color-primary-50: color-mix(in oklab, var(--brand-primary) 6%, white);
+	--color-primary-100: color-mix(in oklab, var(--brand-primary) 12%, white);
+	--color-primary-200: color-mix(in oklab, var(--brand-primary) 25%, white);
+	--color-primary-300: color-mix(in oklab, var(--brand-primary) 40%, white);
+	--color-primary-400: color-mix(in oklab, var(--brand-primary) 60%, white);
+	--color-primary-500: color-mix(in oklab, var(--brand-primary) 80%, white);
+	--color-primary-600: color-mix(in oklab, var(--brand-primary) 90%, white);
+	--color-primary-700: var(--brand-primary);
+	--color-primary-800: color-mix(in oklab, var(--brand-primary) 82%, black);
+	--color-primary-900: color-mix(in oklab, var(--brand-primary) 64%, black);
+	--color-primary-950: color-mix(in oklab, var(--brand-primary) 46%, black);
+	--color-secondary-50: color-mix(in oklab, var(--brand-secondary) 6%, white);
+	--color-secondary-100: color-mix(in oklab, var(--brand-secondary) 12%, white);
+	--color-secondary-200: color-mix(in oklab, var(--brand-secondary) 25%, white);
+	--color-secondary-300: color-mix(in oklab, var(--brand-secondary) 40%, white);
+	--color-secondary-400: color-mix(in oklab, var(--brand-secondary) 60%, white);
+	--color-secondary-500: color-mix(in oklab, var(--brand-secondary) 80%, white);
+	--color-secondary-600: color-mix(in oklab, var(--brand-secondary) 90%, white);
+	--color-secondary-700: var(--brand-secondary);
+	--color-secondary-800: color-mix(in oklab, var(--brand-secondary) 82%, black);
+	--color-secondary-900: color-mix(in oklab, var(--brand-secondary) 64%, black);
+	--color-secondary-950: color-mix(in oklab, var(--brand-secondary) 46%, black);
+	--color-blue-50: var(--color-primary-50);
+	--color-blue-100: var(--color-primary-100);
+	--color-blue-200: var(--color-primary-200);
+	--color-blue-300: var(--color-primary-300);
+	--color-blue-400: var(--color-primary-400);
+	--color-blue-500: var(--color-primary-500);
+	--color-blue-600: var(--color-primary-600);
+	--color-blue-700: var(--color-primary-700);
+	--color-blue-800: var(--color-primary-800);
+	--color-blue-900: var(--color-primary-900);
+	--color-blue-950: var(--color-primary-950);
+	--color-indigo-50: var(--color-primary-50);
+	--color-indigo-100: var(--color-primary-100);
+	--color-indigo-200: var(--color-primary-200);
+	--color-indigo-300: var(--color-primary-300);
+	--color-indigo-400: var(--color-primary-400);
+	--color-indigo-500: var(--color-primary-500);
+	--color-indigo-600: var(--color-primary-600);
+	--color-indigo-700: var(--color-primary-700);
+	--color-indigo-800: var(--color-primary-800);
+	--color-indigo-900: var(--color-primary-900);
+	--color-indigo-950: var(--color-primary-950);
 }
 
 /*

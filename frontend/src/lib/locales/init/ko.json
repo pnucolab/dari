@@ -17,6 +17,8 @@
     "sitename_placeholder": "기관 이름을 입력하세요",
     "sitename_en": "기관명 (영문, 선택사항)",
     "sitename_en_placeholder": "영어 화면에 표시할 이름",
+    "theme_primary": "주 색상 (primary)",
+    "theme_secondary": "보조 색상 (secondary)",
     "otp_issuer": "인증 앱 서비스명 (선택사항)",
     "otp_issuer_placeholder": "DARI",
     "otp_host": "인증 앱 호스트명 (선택사항)",

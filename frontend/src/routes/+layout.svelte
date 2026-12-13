@@ -1,4 +1,5 @@
 <script>
+    import { barGradient, applyTheme } from '#lib/utils.js';
     import "../app.css";
 
     import { page } from '$app/state';
@@ -38,6 +39,7 @@
 
     let langDropdownOpen = $state(false);
     let brand = $derived(data.brand);
+    $effect(() => applyTheme(brand?.theme_primary, brand?.theme_secondary));
     let sitename = $derived(i18n.locale === 'en' && brand?.sitename_en ? brand.sitename_en : brand?.sitename);
 </script>
 
@@ -53,7 +55,7 @@
         the layouts below start at top-16, exactly at the navbar's bottom edge.
     -->
     <nav class="sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b border-slate-300 px-2 pt-2 sm:px-4">
-        <div class="fixed top-0 start-0 end-0 h-2" style="background: linear-gradient(90deg, {brand.bar_color1} 0%, {brand.bar_color1} {brand.bar_ratio}%, {brand.bar_color2} {brand.bar_ratio}%, {brand.bar_color2} 100%);"></div>
+        <div class="fixed top-0 start-0 end-0 h-2" style="background: {barGradient(brand.bar)};"></div>
         <div class="flex items-center">
             <button
                 type="button"

@@ -46,6 +46,7 @@
     "error.rate_limited": "요청이 너무 많습니다. 잠시 후 다시 시도해주세요.",
     "error.csrf": "요청이 거부되었습니다 (보안 검사 실패). 페이지를 새로 고친 후 다시 시도해주세요.",
     "error.forbidden": "권한이 없습니다.",
+    "error.invalid_bar": "상단 바는 색 1~8개, 너비 비율은 0보다 크고 1000 이하여야 합니다.",
     "error.superuser_required": "슈퍼유저만 할 수 있습니다.",
     "error.last_superuser": "활성 슈퍼유저가 최소 한 명은 있어야 합니다.",
     "error.cannot_change_own_role": "자신의 역할은 바꿀 수 없습니다.",
