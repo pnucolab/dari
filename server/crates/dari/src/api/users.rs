@@ -16,7 +16,7 @@ use crate::ldap::GuestSync;
 use crate::state::Shared;
 use crate::validate::{check_password_policy, is_guest_username, is_valid_email, is_valid_username};
 use crate::web::params::{Params, lenient};
-use crate::web::session::{self, Admin, Authed};
+use crate::web::session::{self, Admin, Authed, Superuser};
 
 const STA_GUEST: &str = "게스트";
 
@@ -654,7 +654,7 @@ async fn user_by_linux(conn: &mut sqlx::PgConnection, linux: &str) -> ApiResult<
         .ok_or_else(ApiError::not_found)
 }
 
-pub async fn set_groupadmin(State(st): State<Shared>, _a: Admin, Params(p): Params<GroupAdminP>) -> ApiResult<Json<Value>> {
+pub async fn set_groupadmin(State(st): State<Shared>, _a: Superuser, Params(p): Params<GroupAdminP>) -> ApiResult<Json<Value>> {
     let linux = nonempty(&p.linux_username).ok_or_else(|| ApiError::bad("missing_fields"))?.to_string();
     let names = p.group_names.unwrap_or_default();
     let mut tx = st.pool.begin().await?;
@@ -684,7 +684,7 @@ pub async fn set_groupadmin(State(st): State<Shared>, _a: Admin, Params(p): Para
     Ok(success())
 }
 
-pub async fn delete_groupadmin(State(st): State<Shared>, _a: Admin, Params(p): Params<GroupAdminP>) -> ApiResult<Json<Value>> {
+pub async fn delete_groupadmin(State(st): State<Shared>, _a: Superuser, Params(p): Params<GroupAdminP>) -> ApiResult<Json<Value>> {
     let linux = nonempty(&p.linux_username).ok_or_else(|| ApiError::bad("missing_fields"))?.to_string();
     let mut tx = st.pool.begin().await?;
     let user_id = user_by_linux(&mut tx, &linux).await?;

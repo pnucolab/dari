@@ -24,7 +24,7 @@ use crate::validate::{
     labadm_name, parse_ip,
 };
 use crate::web::params::{Params, lenient};
-use crate::web::session::{Admin, Authed};
+use crate::web::session::{Admin, Authed, Superuser};
 
 
 async fn group_names_by_server(conn: &mut PgConnection) -> sqlx::Result<HashMap<i64, Vec<String>>> {
@@ -620,7 +620,7 @@ pub struct HomeP {
     home_root: Option<String>,
 }
 
-pub async fn set_home_server(State(st): State<Shared>, _a: Admin, Params(p): Params<HomeP>) -> ApiResult<Json<Value>> {
+pub async fn set_home_server(State(st): State<Shared>, _a: Superuser, Params(p): Params<HomeP>) -> ApiResult<Json<Value>> {
     let mut tx = st.pool.begin().await?;
     if let Some(root) = p.home_root.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
         let root = topology::clean_root(root);

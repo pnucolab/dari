@@ -19,6 +19,8 @@ export const PUBLIC_PATHS = [
 export const ADMIN_LOGIN = '/admin/login';
 // `error(404, ADMIN_LOCAL_ONLY)` on the public origin: the error page shows the "local admin address" note
 export const ADMIN_LOCAL_ONLY = 'admin_local_only';
+// `error(503, NOT_READY)` on the public origin before the first-run setup: the "not set up yet" page
+export const NOT_READY = 'not_ready';
 
 /** @param {string} path a URL path @returns {boolean} an admin panel page */
 export function isAdminPath(path) {

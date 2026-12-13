@@ -33,6 +33,8 @@ pub struct AdminCtx {
     pub id: i64,
     pub username: String,
     pub name: String,
+    /// superuser: admin accounts, system settings, lab admins, sites, dari-home server
+    pub is_superuser: bool,
     pub created_at: DateTime<Utc>,
     #[sqlx(skip)]
     pub id_hash: Vec<u8>,
@@ -58,7 +60,7 @@ struct SessionRow {
 pub async fn lookup(pool: &PgPool, token: &str) -> sqlx::Result<Option<AdminCtx>> {
     let id_hash = crypto::token_hash(token);
     let row: Option<SessionRow> = sqlx::query_as(
-        "SELECT a.id, a.username, a.name, s.created_at, s.last_seen
+        "SELECT a.id, a.username, a.name, a.is_superuser, s.created_at, s.last_seen
          FROM admin_sessions s JOIN admin_accounts a ON a.id = s.admin_id
          WHERE s.id_hash = $1 AND NOT a.disabled",
     )
@@ -206,6 +208,22 @@ impl<S: Send + Sync> FromRequestParts<S> for Admin {
             return Err(ApiError::not_found());
         }
         parts.extensions.get::<Arc<AdminCtx>>().cloned().map(Admin).ok_or_else(ApiError::unauthorized)
+    }
+}
+
+/// A logged-in **superuser** admin account: admin accounts, system settings (defaults, SMTP),
+/// appointing lab admins (group admins), sites and the dari-home server. Other admin accounts get
+/// 403 `superuser_required`.
+pub struct Superuser(pub Arc<AdminCtx>);
+
+impl<S: Send + Sync> FromRequestParts<S> for Superuser {
+    type Rejection = ApiError;
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let Admin(a) = Admin::from_request_parts(parts, state).await?;
+        if !a.is_superuser {
+            return Err(ApiError::status(StatusCode::FORBIDDEN, "superuser_required"));
+        }
+        Ok(Superuser(a))
     }
 }
 

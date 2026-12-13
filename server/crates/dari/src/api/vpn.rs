@@ -47,7 +47,8 @@ pub async fn qr(State(st): State<Shared>, Authed(s): Authed) -> ApiResult<Json<V
     }
     db::add_log(&mut *tx, user.id, "VPN", "OTP enrolled.").await?;
     let account = name.as_deref().unwrap_or(&user.username);
-    let qr = totp::qr_svg_data_url(&totp::otpauth_uri(account, &secret))?;
+    let names = totp::OtpNames::load(&mut *tx).await?;
+    let qr = totp::qr_svg_data_url(&totp::otpauth_uri(&names, account, &secret))?;
     tx.commit().await?;
     Ok(Json(json!({ "success": true, "qr": qr })))
 }

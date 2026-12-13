@@ -121,7 +121,7 @@ pub async fn delete_all_for_user<'e>(ex: impl PgExecutor<'e>, user_id: i64) -> s
     sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(user_id).execute(ex).await.map(|_| ())
 }
 
-pub use super::admin::{Admin, Viewer};
+pub use super::admin::{Admin, Superuser, Viewer};
 
 pub fn cookie(token: &str, secure: bool) -> HeaderValue {
     let secure = if secure { "; Secure" } else { "" };

@@ -132,6 +132,8 @@
             shell: formdata.get('shell') || '',
             logo,
             allowed_email_domains: formdata.get('allowed_email_domains') || '',
+            otp_issuer: formdata.get('otp_issuer') || '',
+            otp_host: formdata.get('otp_host') || '',
         };
         // an admin is already logged in (only the system settings are missing): just save them
         const response = data.admin
@@ -279,6 +281,17 @@
                         <div class="space-y-2">
                             <Label class="text-gray-700 font-medium">{i18n.t('init.sitename_en')}</Label>
                             <Input type="text" name="sitename_en" placeholder={i18n.t('init.sitename_en_placeholder')} class="text-base" />
+                        </div>
+                        <div class="grid gap-4 md:grid-cols-2">
+                            <div class="space-y-2">
+                                <Label class="text-gray-700 font-medium">{i18n.t('init.otp_issuer')}</Label>
+                                <Input type="text" name="otp_issuer" maxlength="64" placeholder={i18n.t('init.otp_issuer_placeholder')} class="text-base" />
+                            </div>
+                            <div class="space-y-2">
+                                <Label class="text-gray-700 font-medium">{i18n.t('init.otp_host')}</Label>
+                                <Input type="text" name="otp_host" maxlength="253" placeholder="gate.example.org" class="text-base" />
+                            </div>
+                            <p class="text-sm text-gray-500 md:col-span-2">{i18n.t('init.otp_hint')}</p>
                         </div>
                         <div class="space-y-2">
                             <Label class="text-gray-700 font-medium">{i18n.t('init.gid')}</Label>

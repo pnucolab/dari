@@ -93,9 +93,48 @@ pub fn parse_pam_file(content: &str) -> Option<String> {
     is_valid_secret(first).then(|| first.to_string())
 }
 
-pub fn otpauth_uri(account: &str, secret_b32: &str) -> String {
-    let label: String = url::form_urlencoded::byte_serialize(format!("{account}@DARI").as_bytes()).collect();
-    format!("otpauth://totp/{label}?secret={secret_b32}&issuer=DARI")
+/// Default service name (issuer) shown by authenticator apps.
+pub const DEFAULT_ISSUER: &str = "DARI";
+
+/// Names shown by authenticator apps: settings `otp_issuer` (service name) and `otp_host`
+/// (host name appended to the account, `account@host`; empty = account only).
+#[derive(Clone, Debug)]
+pub struct OtpNames {
+    pub issuer: String,
+    pub host: String,
+}
+
+impl OtpNames {
+    pub async fn load<'e>(ex: impl sqlx::PgExecutor<'e>) -> sqlx::Result<Self> {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT key, value FROM settings WHERE key IN ('otp_issuer', 'otp_host')").fetch_all(ex).await?;
+        let get = |k: &str| rows.iter().find(|(key, _)| key == k).map(|(_, v)| v.trim().to_string()).unwrap_or_default();
+        let issuer = get("otp_issuer");
+        Ok(Self { issuer: if issuer.is_empty() { DEFAULT_ISSUER.to_string() } else { issuer }, host: get("otp_host") })
+    }
+}
+
+/// Service name: one line, 1..=64 characters, no `:` (the label separator).
+pub fn is_valid_issuer(s: &str) -> bool {
+    let n = s.chars().count();
+    (1..=64).contains(&n) && !s.chars().any(|c| c == ':' || c.is_control())
+}
+
+/// Host name: letters, digits, `.` and `-`, at most 253 characters (empty allowed: no host).
+pub fn is_valid_host(s: &str) -> bool {
+    s.len() <= 253 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
+fn enc(s: &str) -> String {
+    // path / query component: percent-encode everything but unreserved characters
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>().replace('+', "%20")
+}
+
+/// `otpauth://totp/<issuer>:<account>[@<host>]?secret=…&issuer=<issuer>`
+pub fn otpauth_uri(names: &OtpNames, account: &str, secret_b32: &str) -> String {
+    let account = if names.host.is_empty() { account.to_string() } else { format!("{account}@{}", names.host) };
+    let issuer = enc(&names.issuer);
+    format!("otpauth://totp/{issuer}:{}?secret={secret_b32}&issuer={issuer}", enc(&account))
 }
 
 /// `data:image/svg+xml;base64,...` QR code.
@@ -166,8 +205,16 @@ mod tests {
 
     #[test]
     fn qr() {
-        let uri = otpauth_uri("alice", "JBSWY3DPEHPK3PXP");
-        assert_eq!(uri, "otpauth://totp/alice%40DARI?secret=JBSWY3DPEHPK3PXP&issuer=DARI");
-        assert!(qr_svg_data_url(&uri).unwrap().starts_with("data:image/svg+xml;base64,"));
+        let names = OtpNames { issuer: DEFAULT_ISSUER.into(), host: String::new() };
+        let uri = otpauth_uri(&names, "alice", "JBSWY3DPEHPK3PXP");
+        assert_eq!(uri, "otpauth://totp/DARI:alice?secret=JBSWY3DPEHPK3PXP&issuer=DARI");
+        let names = OtpNames { issuer: "My Lab VPN".into(), host: "gate.example.org".into() };
+        assert_eq!(
+            otpauth_uri(&names, "alice", "JBSWY3DPEHPK3PXP"),
+            "otpauth://totp/My%20Lab%20VPN:alice%40gate.example.org?secret=JBSWY3DPEHPK3PXP&issuer=My%20Lab%20VPN"
+        );
+        assert!(is_valid_issuer("My Lab VPN") && !is_valid_issuer("a:b") && !is_valid_issuer(""));
+        assert!(is_valid_host("") && is_valid_host("gate.example.org") && !is_valid_host("a b"));
+        assert!(qr_svg_data_url(&otpauth_uri(&names, "alice", "JBSWY3DPEHPK3PXP")).unwrap().starts_with("data:image/svg+xml;base64,"));
     }
 }

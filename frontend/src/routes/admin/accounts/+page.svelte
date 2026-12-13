@@ -43,6 +43,7 @@
     let editName = $state('');
     let editPassword = $state('');
     let editPasswordConfirm = $state('');
+    let editSuperuser = $state(false);
     /** @type {string | null} */
     let formError = $state(null);
     let saving = $state(false);
@@ -63,6 +64,8 @@
 
     // pk of the logged-in admin account (`/api/admin/me`)
     let me = $derived(data.admin?.pk ?? null);
+    /** superusers manage all accounts; other admins see and edit only their own */
+    let superuser = $derived(data.admin?.is_superuser === true);
     /** passwords of other accounts change only through a reset */
     let ownPassword = $derived(editPk === null || editPk === me);
 
@@ -85,6 +88,7 @@
         editName = '';
         editPassword = '';
         editPasswordConfirm = '';
+        editSuperuser = false;
         formError = null;
         accountModal = true;
     }
@@ -95,6 +99,7 @@
         editName = account.name ?? '';
         editPassword = '';
         editPasswordConfirm = '';
+        editSuperuser = account.is_superuser === true;
         formError = null;
         accountModal = true;
     }
@@ -129,6 +134,8 @@
         const body = { username: editUsername, name: editName.trim() };
         if (!creating) body.pk = editPk;
         if (ownPassword && editPassword !== '') body.password = editPassword;
+        // the role: superusers set it for other accounts (never their own)
+        if (superuser && editPk !== me) body.is_superuser = editSuperuser;
 
         saving = true;
         const response = await post('admin/account', body);
@@ -210,6 +217,15 @@
         {:else}
         <p class="text-xs text-gray-500">{i18n.t('admin.accounts.password_other_note')}</p>
         {/if}
+        {#if superuser && editPk !== me}
+        <Label class="flex items-start gap-2">
+            <input type="checkbox" bind:checked={editSuperuser} class="mt-0.5 h-4 w-4 rounded border-gray-300" />
+            <span>
+                <span class="block">{i18n.t('admin.accounts.superuser')}</span>
+                <span class="block text-xs font-normal text-gray-500">{i18n.t('admin.accounts.superuser_hint')}</span>
+            </span>
+        </Label>
+        {/if}
         {#if editPk === null}
         <p class="text-xs text-gray-500">{i18n.t('admin.accounts.mfa_note')}</p>
         {/if}
@@ -262,7 +278,9 @@
     <Card size="xl" class="p-4 sm:p-6 text-gray-500">
         <div class="flex justify-between">
             <h5 class="mb-5 text-2xl font-bold tracking-tight text-gray-900">{i18n.t('admin.menu.accounts')}</h5>
+            {#if superuser}
             <Button class="h-10 w-10" size="xs" color="blue" onclick={openCreate} aria-label={i18n.t('common.add')}><Icon name="plus" /></Button>
+            {/if}
         </div>
         <p class="mb-4 text-sm">{i18n.t('admin.accounts.description')}</p>
         {#if listError}
@@ -299,6 +317,9 @@
                     <TableBodyCell>{account.name}</TableBodyCell>
                     <TableBodyCell>
                         <div class="flex flex-wrap justify-center gap-1">
+                        {#if account.is_superuser}
+                        <span class="rounded-sm bg-purple-100 px-2 py-0.5 text-xs font-medium text-purple-800">{i18n.t('admin.accounts.superuser')}</span>
+                        {/if}
                         {#if account.disabled}
                         <span class="rounded-sm bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">{i18n.t('admin.accounts.disabled')}</span>
                         {:else}
@@ -321,7 +342,7 @@
                     <TableBodyCell>
                         <div class="flex gap-1 justify-center">
                             <Button size="sm" color="alternative" class="border-0" title={i18n.t('common.edit')} aria-label={i18n.t('common.edit')} onclick={() => openEdit(account)}><Icon name="edit" class="w-4 h-4" /></Button>
-                            {#if account.pk !== me}
+                            {#if superuser && account.pk !== me}
                             <Button size="sm" color="alternative" class="border-0" title={i18n.t('admin.accounts.reset')} aria-label={i18n.t('admin.accounts.reset')} onclick={() => { resetTarget = account; resetModal = true; }}><Icon name="key" class="w-4 h-4" /></Button>
                             <Button size="sm" color="alternative" class="border-0"
                                 title={i18n.t(account.disabled ? 'admin.accounts.enable' : 'admin.accounts.disable')}

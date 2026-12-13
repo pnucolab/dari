@@ -22,7 +22,7 @@ use crate::error::{ApiError, ApiResult, success};
 use crate::state::Shared;
 use crate::totp;
 use crate::validate::check_password_policy;
-use crate::web::admin::{self as adm, AdminCtx};
+use crate::web::admin::{self as adm, AdminCtx, Superuser};
 use crate::web::params::{Params, lenient};
 use crate::web::ratelimit::Limits;
 use crate::web::session::{self, Admin, ClientIp};
@@ -271,7 +271,8 @@ pub async fn mfa_enroll_get(State(st): State<Shared>, ClientIp(ip): ClientIp, Pa
     Limits::check(&st.limits.admin_login_ip, &ip)?;
     let e = enrollment(&st, p.enroll_token.as_deref().unwrap_or_default().trim()).await?;
     let secret = open_secret(&st, &e.secret_enc)?;
-    let uri = totp::otpauth_uri(&format!("admin-{}", e.username), &secret);
+    let names = totp::OtpNames::load(&st.pool).await?;
+    let uri = totp::otpauth_uri(&names, &format!("admin-{}", e.username), &secret);
     let qr = totp::qr_svg_data_url(&uri)?;
     Ok(Json(json!({
         "secret": secret,
@@ -355,7 +356,7 @@ pub async fn logout(
 }
 
 pub async fn me(Admin(me): Admin) -> Json<Value> {
-    Json(json!({ "pk": me.id, "username": me.username, "name": me.name, "email": "" }))
+    Json(json!({ "pk": me.id, "username": me.username, "name": me.name, "email": "", "is_superuser": me.is_superuser }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -370,18 +371,22 @@ pub struct AccountOut {
     created_by: Option<String>,
     last_login_at: Option<DateTime<Utc>>,
     disabled: bool,
+    is_superuser: bool,
     mfa_enrolled: bool,
     locked: bool,
     must_change_password: bool,
 }
 
-pub async fn accounts(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Vec<AccountOut>>> {
+/// Superusers see every admin account, other admins only their own (to change their password).
+pub async fn accounts(State(st): State<Shared>, Admin(me): Admin) -> ApiResult<Json<Vec<AccountOut>>> {
     let rows: Vec<AccountOut> = sqlx::query_as(
-        "SELECT id AS pk, username, name, created_at, created_by, last_login_at, disabled,
+        "SELECT id AS pk, username, name, created_at, created_by, last_login_at, disabled, is_superuser,
                 totp_secret_enc IS NOT NULL AS mfa_enrolled, COALESCE(locked_until > now(), false) AS locked,
                 must_change_password
-         FROM admin_accounts ORDER BY username",
+         FROM admin_accounts WHERE $1 OR id = $2 ORDER BY username",
     )
+    .bind(me.is_superuser)
+    .bind(me.id)
     .fetch_all(&st.pool)
     .await?;
     Ok(Json(rows))
@@ -397,6 +402,17 @@ pub struct AccountP {
     name: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_string")]
     password: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_bool")]
+    is_superuser: Option<bool>,
+}
+
+/// At least one enabled superuser other than `except` (call inside a transaction holding
+/// `pg_advisory_xact_lock(4243)`).
+async fn other_superuser(conn: &mut sqlx::PgConnection, except: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM admin_accounts WHERE is_superuser AND NOT disabled AND id <> $1)")
+        .bind(except)
+        .fetch_one(conn)
+        .await
 }
 
 fn clean_name(name: Option<String>) -> ApiResult<String> {
@@ -409,8 +425,17 @@ fn clean_name(name: Option<String>) -> ApiResult<String> {
 
 /// Create an admin account (pk absent) or update one. A new account's password is set by the
 /// creating admin and must be replaced at the first login (TOTP enrollment). On update, a password
-/// can only be set for your own account (others: reset).
+/// can only be set for your own account (others: reset). Superusers create and edit any account
+/// and set the role (`is_superuser`; never their own, and one enabled superuser always remains);
+/// other admins may only edit their own name / username / password.
 pub async fn save_account(State(st): State<Shared>, Admin(me): Admin, Params(p): Params<AccountP>) -> ApiResult<Json<Value>> {
+    let own = p.pk == Some(me.id);
+    if !me.is_superuser && (!own || p.is_superuser.is_some_and(|v| v != me.is_superuser)) {
+        return Err(ApiError::status(StatusCode::FORBIDDEN, "superuser_required"));
+    }
+    if own && p.is_superuser.is_some_and(|v| v != me.is_superuser) {
+        return Err(ApiError::bad("cannot_change_own_role"));
+    }
     let name = clean_name(p.name)?;
     let username = p.username.unwrap_or_default().trim().to_string();
     let password = p.password.filter(|pw| !pw.is_empty());
@@ -423,12 +448,13 @@ pub async fn save_account(State(st): State<Shared>, Admin(me): Admin, Params(p):
             check_password_policy(&password, &username).map_err(ApiError::bad)?;
             let hash = crypto::hash_password(&password)?;
             let pk: Option<i64> = sqlx::query_scalar(
-                "INSERT INTO admin_accounts (username, name, password_hash, must_change_password, created_by)
-                 VALUES ($1, $2, $3, true, $4) ON CONFLICT (username) DO NOTHING RETURNING id",
+                "INSERT INTO admin_accounts (username, name, password_hash, must_change_password, is_superuser, created_by)
+                 VALUES ($1, $2, $3, true, $4, $5) ON CONFLICT (username) DO NOTHING RETURNING id",
             )
             .bind(&username)
             .bind(&name)
             .bind(hash)
+            .bind(p.is_superuser.unwrap_or(false))
             .bind(&me.username)
             .fetch_optional(&st.pool)
             .await?;
@@ -454,13 +480,20 @@ pub async fn save_account(State(st): State<Shared>, Admin(me): Admin, Params(p):
                 }
             };
             let mut tx = st.pool.begin().await?;
+            sqlx::query("SELECT pg_advisory_xact_lock(4243)").execute(&mut *tx).await?;
+            if p.is_superuser == Some(false) && !own && !other_superuser(&mut tx, pk).await? {
+                return Err(ApiError::bad("last_superuser"));
+            }
             sqlx::query(
-                "UPDATE admin_accounts SET username = $2, name = $3, password_hash = COALESCE($4, password_hash) WHERE id = $1",
+                "UPDATE admin_accounts SET username = $2, name = $3, password_hash = COALESCE($4, password_hash),
+                     is_superuser = COALESCE($5, is_superuser)
+                 WHERE id = $1",
             )
             .bind(pk)
             .bind(&username)
             .bind(&name)
             .bind(hash.as_deref())
+            .bind(p.is_superuser)
             .execute(&mut *tx)
             .await
             .map_err(|e| match ApiError::from(e) {
@@ -489,7 +522,7 @@ pub struct DisableP {
     disabled: Option<bool>,
 }
 
-pub async fn disable_account(State(st): State<Shared>, Admin(me): Admin, Params(p): Params<DisableP>) -> ApiResult<Json<Value>> {
+pub async fn disable_account(State(st): State<Shared>, Superuser(me): Superuser, Params(p): Params<DisableP>) -> ApiResult<Json<Value>> {
     let pk = p.pk.ok_or_else(|| ApiError::bad("invalid_params"))?;
     let disabled = p.disabled.unwrap_or(true);
     if disabled && pk == me.id {
@@ -511,6 +544,9 @@ pub async fn disable_account(State(st): State<Shared>, Admin(me): Admin, Params(
             .await?;
         if others == 0 {
             return Err(ApiError::bad("last_admin"));
+        }
+        if !other_superuser(&mut tx, pk).await? {
+            return Err(ApiError::bad("last_superuser"));
         }
         sqlx::query("DELETE FROM admin_sessions WHERE admin_id = $1").bind(pk).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM admin_mfa_enroll WHERE admin_id = $1").bind(pk).execute(&mut *tx).await?;
@@ -536,7 +572,7 @@ pub fn temp_password() -> String {
     crypto::random_token().chars().take(24).collect()
 }
 
-pub async fn reset_account(State(st): State<Shared>, Admin(me): Admin, Params(p): Params<PkP>) -> ApiResult<Json<Value>> {
+pub async fn reset_account(State(st): State<Shared>, Superuser(me): Superuser, Params(p): Params<PkP>) -> ApiResult<Json<Value>> {
     let pk = p.pk.ok_or_else(|| ApiError::bad("invalid_params"))?;
     if pk == me.id {
         return Err(ApiError::bad("cannot_reset_self"));

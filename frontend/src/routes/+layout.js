@@ -1,5 +1,5 @@
 import { error, redirect } from '@sveltejs/kit';
-import { get, adminSession, isAdminPath, ADMIN_LOGIN, PUBLIC_PATHS } from '#lib/api.js';
+import { get, adminSession, isAdminPath, ADMIN_LOGIN, PUBLIC_PATHS, NOT_READY } from '#lib/api.js';
 import { load as i18nLoad } from '#lib/translations.js';
 
 // Static single page app: everything runs in the browser, the API is the only backend.
@@ -52,29 +52,16 @@ export async function load(event) {
     const brand = brandOf(response_brand);
     rtn.brand = brand;
 
+    // the portal works only once the first-run setup on the admin site is done (the API answers
+    // 503 `not_initialized` until then)
+    if (brand.initialized !== true) error(503, NOT_READY);
+
     const user = response_me.ok && response_me.status === 200 ? response_me.data : null;
     if (user) rtn.user = user;
 
     const isPublic = PUBLIC_PATHS.includes(path);
 
-    if (isPublic) {
-        // not initialized yet and nobody logged in: the setup page (/logout stays reachable)
-        if (path !== '/logout' && !user && !brand.sitename) {
-            redirect(303, '/init');
-        }
-        return rtn;
-    }
-
-    if (!user) {
-        // no user logged in - check if the system needs initialization
-        if (!brand.sitename) redirect(303, '/init');
-        redirect(303, '/login');
-    }
-
-    if (!brand.sitename) {
-        // initialization is the admin's job (on the local admin address)
-        error(500, 'System not initialized');
-    }
-
+    if (isPublic) return rtn;
+    if (!user) redirect(303, '/login');
     return rtn;
 }

@@ -61,6 +61,27 @@ fn common_layers(router: Router) -> Router {
         .layer(TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(60)))
 }
 
+/// Until the first-run setup on the admin site is done (admin account + system settings), the
+/// public site does not work: every request but `/health` and `/api/brand` (the SPA shows the
+/// "not set up yet" page from it) answers 503 `not_initialized`. Once set up, the flag stays.
+static INITIALIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+async fn require_init(State(state): State<Shared>, req: Request, next: Next) -> Response {
+    use std::sync::atomic::Ordering::Relaxed;
+    let path = req.uri().path();
+    if INITIALIZED.load(Relaxed) || path == "/health" || path == "/api/brand" {
+        return next.run(req).await;
+    }
+    match crate::api::settings::is_initialized(&state.pool).await {
+        Ok(true) => {
+            INITIALIZED.store(true, Relaxed);
+            next.run(req).await
+        }
+        Ok(false) => ApiError::status(StatusCode::SERVICE_UNAVAILABLE, "not_initialized").into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
 /// Public listener (`LISTEN`, behind the public Caddy): portal, OIDC provider, node APIs.
 pub fn app(state: Shared) -> Router {
     let oidc_state = Arc::new(oidc_state_for(&state));
@@ -71,6 +92,7 @@ pub fn app(state: Shared) -> Router {
             .route("/health", get(health))
             .route("/api/{*rest}", axum::routing::any(api_fallback))
             .method_not_allowed_fallback(api_fallback)
+            .layer(middleware::from_fn_with_state(state.clone(), require_init))
             .layer(middleware::from_fn_with_state(state, edge)),
     )
 }
@@ -195,6 +217,8 @@ mod tests {
     ];
 
     fn state(terminals: &str) -> Shared {
+        // no database here: the public listener's first-run gate counts as passed
+        super::INITIALIZED.store(true, std::sync::atomic::Ordering::Relaxed);
         let mut cfg = crate::config::Config::from_env().expect("config");
         cfg.admin_terminals = crate::admin_net::parse_terminals(terminals).unwrap();
         cfg.admin_origins = vec!["https://192.168.1.10:9443".into()];

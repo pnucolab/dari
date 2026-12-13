@@ -10,7 +10,10 @@
     import Icon from '#lib/components/ui/Icon.svelte';
 
     /** @type {{ data: import('./$types').LayoutData, children: import('svelte').Snippet }} */
-    let { children } = $props();
+    let { data, children } = $props();
+
+    // system settings and e-mail: superusers only (the server answers 403 to others)
+    let superuser = $derived(data.admin?.is_superuser === true);
 
     const i18n = get();
 
@@ -44,8 +47,10 @@
     <hr class="my-2 border-gray-200" />
     <ul class="space-y-2">
         <SidebarItem href="/admin/accounts" icon="avatar" label={i18n.t('admin.menu.accounts')} />
+        {#if superuser}
         <SidebarItem href="/admin/settings" icon="adjustments-horizontal" label={i18n.t('admin.menu.settings')} />
         <SidebarItem href="/admin/email" icon="envelope" label={i18n.t('admin.menu.email')} />
+        {/if}
     </ul>
     <hr class="my-2 border-gray-200" />
     <ul class="space-y-2">

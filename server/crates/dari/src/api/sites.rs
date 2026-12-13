@@ -25,7 +25,7 @@ use crate::ldapsync;
 use crate::state::Shared;
 use crate::validate::{is_valid_hostname, is_valid_site_name, is_valid_wg_key, parse_ip};
 use crate::web::params::{Params, lenient};
-use crate::web::session::Admin;
+use crate::web::session::{Admin, Superuser};
 
 const AAD_SITE_PSK: &[u8] = b"dari:site_psk";
 const AAD_SITE_LDAP: &[u8] = b"dari:site_ldap_password";
@@ -391,7 +391,7 @@ pub struct SiteP {
     endpoint: Option<Option<String>>,
 }
 
-pub async fn save_site(State(st): State<Shared>, _a: Admin, Params(p): Params<SiteP>) -> ApiResult<Json<Value>> {
+pub async fn save_site(State(st): State<Shared>, _a: Superuser, Params(p): Params<SiteP>) -> ApiResult<Json<Value>> {
     let name = p.name.unwrap_or_default().trim().to_string();
     if !is_valid_site_name(&name) {
         return Err(ApiError::bad("invalid_name"));
@@ -484,7 +484,7 @@ pub async fn save_site(State(st): State<Shared>, _a: Admin, Params(p): Params<Si
     }))
 }
 
-pub async fn delete_site(State(st): State<Shared>, _a: Admin, Params(p): Params<PkP>) -> ApiResult<Json<Value>> {
+pub async fn delete_site(State(st): State<Shared>, _a: Superuser, Params(p): Params<PkP>) -> ApiResult<Json<Value>> {
     let pk = p.pk.ok_or_else(|| ApiError::bad("missing_fields"))?;
     let mut tx = st.pool.begin().await?;
     // servers fall back to "no site" (and lose their NFS address: trigger servers_site_cleared)
@@ -505,7 +505,7 @@ pub async fn delete_site(State(st): State<Shared>, _a: Admin, Params(p): Params<
 }
 
 /// New site API key; the LDAP replication password is rotated on the next config fetch.
-pub async fn rotate_site_key(State(st): State<Shared>, _a: Admin, Params(p): Params<PkP>) -> ApiResult<Json<Value>> {
+pub async fn rotate_site_key(State(st): State<Shared>, _a: Superuser, Params(p): Params<PkP>) -> ApiResult<Json<Value>> {
     let pk = p.pk.ok_or_else(|| ApiError::bad("missing_fields"))?;
     let key = crypto::random_token();
     let n = sqlx::query("UPDATE sites SET api_key_hash = $2, ldap_password_enc = NULL WHERE id = $1")

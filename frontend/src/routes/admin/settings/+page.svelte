@@ -126,6 +126,17 @@
                 <Label>{i18n.t('admin.settings.sitename_en')}</Label>
                 <Input type="text" name="sitename_en" value={defaults.sitename_en ?? ''} />
             </div>
+            <div class="grid gap-2 mb-3 md:grid-cols-2">
+                <div class="grid gap-2">
+                    <Label>{i18n.t('admin.settings.otp_issuer')}</Label>
+                    <Input type="text" name="otp_issuer" maxlength="64" placeholder="DARI" value={defaults.otp_issuer ?? ''} />
+                </div>
+                <div class="grid gap-2">
+                    <Label>{i18n.t('admin.settings.otp_host')}</Label>
+                    <Input type="text" name="otp_host" maxlength="253" value={defaults.otp_host ?? ''} />
+                </div>
+                <p class="text-sm text-gray-500 md:col-span-2">{i18n.t('admin.settings.otp_hint')}</p>
+            </div>
             <div class="grid gap-2 mb-3">
                 <Label>{i18n.t('admin.settings.bar_color')}</Label>
                 <div class="flex flex-wrap items-center gap-6">

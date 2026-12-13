@@ -105,6 +105,10 @@ pub struct InitP {
     #[serde(default, deserialize_with = "lenient::opt_string")]
     allowed_email_domains: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_string")]
+    otp_issuer: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    otp_host: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
     username: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_string")]
     password: Option<String>,
@@ -169,6 +173,13 @@ pub async fn init(State(st): State<Shared>, ClientIp(ip): ClientIp, Params(p): P
         if !common::is_valid_logo(&logo) {
             return Err(ApiError::bad("invalid_logo"));
         }
+        let issuer = s(&p.otp_issuer);
+        if !issuer.is_empty() && !crate::totp::is_valid_issuer(&issuer) {
+            return Err(ApiError::bad("invalid_otp_issuer"));
+        }
+        if !crate::totp::is_valid_host(&s(&p.otp_host)) {
+            return Err(ApiError::bad("invalid_otp_host"));
+        }
         settings = Some((sitename, gid_name, shell, logo));
         st.ldap.ensure_base().await?;
     }
@@ -187,6 +198,8 @@ pub async fn init(State(st): State<Shared>, ClientIp(ip): ClientIp, Params(p): P
             ("shell", shell.as_str()),
             ("logo", logo.as_str()),
             ("allowed_email_domains", s(&p.allowed_email_domains).as_str()),
+            ("otp_issuer", s(&p.otp_issuer).as_str()),
+            ("otp_host", s(&p.otp_host).to_ascii_lowercase().as_str()),
         ] {
             db::set_setting(&mut *tx, k, v).await?;
         }
@@ -216,7 +229,7 @@ pub async fn init(State(st): State<Shared>, ClientIp(ip): ClientIp, Params(p): P
                 .await?;
         st.ldap.upsert_group(gid_name, gid, &members).await?;
     }
-    sqlx::query("INSERT INTO admin_accounts (username, name, password_hash, created_by) VALUES ($1, $2, $3, 'init')")
+    sqlx::query("INSERT INTO admin_accounts (username, name, password_hash, is_superuser, created_by) VALUES ($1, $2, $3, true, 'init')")
         .bind(&username)
         .bind(&name)
         .bind(hash)

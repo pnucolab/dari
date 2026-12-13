@@ -193,7 +193,6 @@
         <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
             {#if step === 'login'}
             <h5 class="mb-1 text-xl font-medium text-gray-900">{i18n.t('admin.login.title')}</h5>
-            <p class="mb-6 text-sm text-gray-500">{i18n.t('admin.login.description')}</p>
             <form onsubmit={handleLogin}>
                 <div class="mb-4">
                     <Label for="username" class="mb-2">{i18n.t('admin.login.username')}</Label>

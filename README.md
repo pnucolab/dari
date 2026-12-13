@@ -98,7 +98,10 @@ docker compose exec caddy-admin cat /data/caddy/pki/authorities/local/root.crt >
 
 On a designated admin terminal, trust `dari-admin-ca.crt` (the admin site's local CA), open
 `https://<ADMIN_BIND>/init`, enter the init token and create the first **admin account** (with the
-system settings), then log in at `https://<ADMIN_BIND>/admin/login` and enroll TOTP.
+system settings, including the service and host names that authenticator apps show for TOTP),
+then log in at `https://<ADMIN_BIND>/admin/login` and enroll TOTP. Until this setup is done the
+public site does not work (the API answers 503 `not_initialized`, the portal shows a "not set up
+yet" page).
 
 Host directories used by the agent: `/mnt/dari-home` (homes), `/mnt/archive` (archived homes of
 removed users), `/etc/skel` (template).
@@ -179,6 +182,13 @@ Administration happens only on the **admin site** (`caddy-admin`), never on the 
   Admin > Admin accounts (create, disable, reset password + TOTP; you cannot disable or reset
   yourself or disable the last one). Accounts created or reset by another admin get a one-time
   password and choose their own at the first login. Password policy as for users (≥ 12 characters).
+- **Superusers** (`admin_accounts.is_superuser`; the init account is one) manage admin accounts
+  (create, role, disable, reset), system settings and e-mail, appoint lab admins (group admins),
+  and manage sites and the dari-home server. Other admin accounts do the day-to-day work (users,
+  groups, servers, shares, packages, OAuth clients, logs) and can only edit their own account;
+  superuser-only endpoints answer them 403 `superuser_required`. One enabled superuser always
+  remains, and nobody changes their own role. Lab admins themselves are portal users and manage the
+  members of their labs on the portal (`/group`, `/lab`), not on the admin site.
 - **TOTP is mandatory**: the login page checks username + password first and asks for the 6-digit
   code on a second screen (the code is sent with the credentials again); an account without TOTP
   enrolls it at the first login (QR code / secret). 5 failed logins (password or code) lock the

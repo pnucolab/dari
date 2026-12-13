@@ -15,7 +15,7 @@ use crate::mail::{self, SMTP_KEYS};
 use crate::state::Shared;
 use crate::validate::{is_valid_color, is_valid_email, is_valid_groupname, is_valid_shell, single_line};
 use crate::web::params::Params;
-use crate::web::session::Admin;
+use crate::web::session::{Admin, Superuser};
 
 /// Top bar: two colors and the share (%) of the first one.
 const BAR_DEFAULTS: [(&str, &str); 3] = [("bar_color1", "#00b600"), ("bar_color2", "#0047b4"), ("bar_ratio", "66.3")];
@@ -34,6 +34,7 @@ pub async fn brand(State(st): State<Shared>) -> ApiResult<Json<Value>> {
         s.get("sitename_en").filter(|v| !v.is_empty()).map_or(Value::Null, |v| json!(v)),
     );
     out.insert("logo".into(), s.get("logo").map_or(Value::Null, |v| json!(v)));
+    out.insert("initialized".into(), json!(is_initialized(&st.pool).await?));
     for (k, d) in BAR_DEFAULTS {
         out.insert(k.into(), json!(s.get(k).filter(|v| !v.is_empty()).map_or(d, |v| v.as_str())));
     }
@@ -46,6 +47,31 @@ pub async fn allowed_email_domains(State(st): State<Shared>) -> ApiResult<Json<V
 }
 
 /// Keys never returned by `GET /api/defaults`.
+/// `otp_issuer` / `otp_host` of a settings form: missing = unchanged; an empty service name means
+/// the default, an empty host name means none.
+pub fn otp_names_of(m: &Map<String, Value>) -> ApiResult<[Option<(&'static str, String)>; 2]> {
+    let issuer = m.contains_key("otp_issuer").then(|| str_of(m, "otp_issuer"));
+    let host = m.contains_key("otp_host").then(|| str_of(m, "otp_host").to_ascii_lowercase());
+    if issuer.as_deref().is_some_and(|v| !v.is_empty() && !crate::totp::is_valid_issuer(v)) {
+        return Err(ApiError::bad("invalid_otp_issuer"));
+    }
+    if host.as_deref().is_some_and(|v| !crate::totp::is_valid_host(v)) {
+        return Err(ApiError::bad("invalid_otp_host"));
+    }
+    Ok([issuer.map(|v| ("otp_issuer", v)), host.map(|v| ("otp_host", v))])
+}
+
+/// Set up (`/init` done): an admin account exists and the system settings are saved. Until then
+/// the public site answers 503 `not_initialized`.
+pub async fn is_initialized(pool: &sqlx::PgPool) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM admin_accounts)
+            AND EXISTS (SELECT 1 FROM settings WHERE key = 'sitename' AND value <> '')",
+    )
+    .fetch_one(pool)
+    .await
+}
+
 fn hidden(key: &str) -> bool {
     key.starts_with("smtp_password")
 }
@@ -65,7 +91,7 @@ fn str_of(m: &Map<String, Value>, k: &str) -> String {
     }
 }
 
-pub async fn set_defaults(State(st): State<Shared>, _a: Admin, Params(m): Params<Map<String, Value>>) -> ApiResult<Json<Value>> {
+pub async fn set_defaults(State(st): State<Shared>, _a: Superuser, Params(m): Params<Map<String, Value>>) -> ApiResult<Json<Value>> {
     let sitename = str_of(&m, "sitename");
     let gid = str_of(&m, "gid");
     let shell = str_of(&m, "shell");
@@ -82,6 +108,7 @@ pub async fn set_defaults(State(st): State<Shared>, _a: Admin, Params(m): Params
     if !common::is_valid_logo(&logo) {
         return Err(ApiError::bad("invalid_logo"));
     }
+    let otp = otp_names_of(&m)?;
     let mut bar: Vec<(&str, String)> = Vec::new();
     for (k, d) in BAR_DEFAULTS {
         let v = str_of(&m, k);
@@ -170,6 +197,9 @@ pub async fn set_defaults(State(st): State<Shared>, _a: Admin, Params(m): Params
     }
     db::set_setting(&mut *tx, "sitename", &sitename).await?;
     db::set_setting(&mut *tx, "sitename_en", &str_of(&m, "sitename_en")).await?;
+    for (k, v) in otp.iter().flatten() {
+        db::set_setting(&mut *tx, k, v).await?;
+    }
     for (k, v) in &bar {
         db::set_setting(&mut *tx, k, v).await?;
     }
@@ -234,7 +264,7 @@ fn smtp_from_request(data: &Map<String, Value>, cfg: &mut mail::SmtpCfg) -> Resu
     cfg.validate()
 }
 
-pub async fn smtp_get(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Value>> {
+pub async fn smtp_get(State(st): State<Shared>, _a: Superuser) -> ApiResult<Json<Value>> {
     let cfg = mail::load_smtp(&st.pool, &st.cfg, &st.keys).await?;
     let mut v = serde_json::to_value(&cfg).map_err(ApiError::internal)?;
     if let Value::Object(m) = &mut v {
@@ -243,7 +273,7 @@ pub async fn smtp_get(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Val
     Ok(Json(v))
 }
 
-pub async fn smtp_set(State(st): State<Shared>, _a: Admin, Params(m): Params<Map<String, Value>>) -> ApiResult<Json<Value>> {
+pub async fn smtp_set(State(st): State<Shared>, _a: Superuser, Params(m): Params<Map<String, Value>>) -> ApiResult<Json<Value>> {
     let mut cfg = mail::load_smtp(&st.pool, &st.cfg, &st.keys).await?;
     smtp_from_request(&m, &mut cfg).map_err(ApiError::bad)?;
     let mut tx = st.pool.begin().await?;
@@ -259,7 +289,7 @@ pub async fn smtp_set(State(st): State<Shared>, _a: Admin, Params(m): Params<Map
     Ok(success())
 }
 
-pub async fn smtp_test(State(st): State<Shared>, _a: Admin, Params(m): Params<Map<String, Value>>) -> ApiResult<Json<Value>> {
+pub async fn smtp_test(State(st): State<Shared>, _a: Superuser, Params(m): Params<Map<String, Value>>) -> ApiResult<Json<Value>> {
     let mut cfg = mail::load_smtp(&st.pool, &st.cfg, &st.keys).await?;
     smtp_from_request(&m, &mut cfg).map_err(ApiError::bad)?;
     let to = match m.get("to") {
