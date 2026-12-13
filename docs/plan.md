@@ -617,3 +617,103 @@ container gets routes to all site subnets via its building's satellite).
   `ldap_uri`), `ldap_ca_pem` = central CA + site CA (PEM bundle), `routes: [{subnet, via}]`, `site_forward_ports` not
   needed on nodes. `ldap_uri` kept = central for one release. `nfs_shares[].address` / `home_server_address` = nfs_ip
   always; `same_site` kept (false → mount with nconnect=4). `wg_*` removed; `/api/node/wireguard` → 410 `gone`.
+
+# Phase 5 — separate admin panel on a local address/port (decided 2026-12-13, AUTHORITATIVE)
+
+User decision: the admin panel must not be reachable on the public 443 at all, only on a local IP + its own port.
+
+## dari: two listeners, two routers
+- `LISTEN` (default `0.0.0.0:8080`, public site via Caddy): everything that is not staff-only — auth/portal for
+  users, lab admin APIs (`/api/lab/*`, package request create/list/cancel), group-admin APIs that non-staff group
+  admins use, OIDC (`/oauth/*`, `/.well-known/*`, `/api/oauth/consent*`), node/storage/site APIs, `/health`.
+  **No staff-only route is mounted on this router** (requests get 404, not 403).
+- `ADMIN_LISTEN` (default `0.0.0.0:8081`, reached only through the Caddy admin site): every handler that uses the
+  `Admin` extractor today, `/api/oauth/clients*`, `/api/init` (first-run setup moves here), staff decision endpoints,
+  plus the minimum auth endpoints for the admin origin (`/api/admin/login`, `/api/admin/logout`, `/api/admin/me`,
+  `/api/admin/mfa-enroll`). Same paths as today for the admin handlers (so the SPA admin pages keep working).
+- Defense in depth on the admin listener: the client IP (from Caddy's X-Forwarded-For, trusted proxies only) must be
+  in `ADMIN_ALLOWED_NETS` (default `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7`), else 404.
+- Separate admin session: cookie `__Host-dari_admin` (Secure, HttpOnly, SameSite=Strict, Path=/), DB table
+  `admin_sessions` (hashed token, user_id, created_at, last_seen, ip), absolute lifetime 8 h, idle timeout 30 min.
+  Only active staff can create one. **TOTP is mandatory for admin login**: password (LDAP bind as for portal login) +
+  TOTP code in the same login request; a staff user without an enrolled TOTP gets `mfa_enrollment_required` with an
+  enrollment token → `/api/admin/mfa-enroll` shows the secret/QR and accepts the first code (stores the secret as the
+  portal does). Public `dari_session` cookies are never accepted on the admin listener and vice versa.
+- CSRF on the admin listener: `X-DARI-CSRF: 1` and, if present, `Origin` must equal `ADMIN_PUBLIC_URL`
+  (default `https://<ADMIN_BIND host>:<port>`).
+- Audit: admin logins/failures as log lines (service "Admin").
+- `/api/init` on the admin listener only; INIT_TOKEN still required.
+
+## Caddy: second site
+- Env `ADMIN_BIND` (e.g. `192.168.1.10:9443`; default `127.0.0.1:9443`) → compose publishes exactly that
+  (`"${ADMIN_BIND:-127.0.0.1:9443}:9443"`), never 0.0.0.0 by default. Caddy site `:9443` with `tls internal`
+  (Caddy's local CA; ECDSA leaf; TLS 1.3, Caddy's default X25519MLKEM768 KEX) unless `ADMIN_TLS` is set to
+  `cert <file> <key>`-style import for a real internal-hostname cert. `remote_ip` matcher with `ADMIN_ALLOWED_NETS`
+  (others → 404). Serves the SPA (same build) with `/` → redirect `/admin`, proxies `/api/*` to `dari:8081`, nothing
+  else (no /oauth, no /api/node).
+- Public site: `/admin*` (SPA routes) → 404; `/api/*` still to dari:8080 (which has no admin routes).
+- The admin CA root (`/data/caddy/pki/authorities/local/root.crt`) is documented: copy it out once and trust it on
+  admin PCs (`docker compose exec caddy cat …`).
+- compose-dev: admin site at `http://localhost:8443`? → keep TLS internal also in dev at `https://localhost:9443`.
+
+## VPN access for admins
+- Optional setting `admin_vpn_access` (default true): staff VPN clients get an allow pair to the DARI host's admin
+  address (central_nfs_ip or the IP part of ADMIN_BIND) in the vpn policy (ipset), so remote admins reach the admin
+  port over VPN; other VPN users don't. Requires ADMIN_BIND on a LAN/VIP address.
+
+## SPA
+- Admin pages use the admin auth endpoints: login page for the admin origin (username, password, TOTP; enrollment
+  flow with QR), session expiry handling (401 → admin login), logout. `/admin` routes only make sense on the admin
+  origin; on the public origin the admin menu link is removed (staff see a note "Admin panel: use the local admin
+  address" without the address).
+- Detect the admin origin by `GET /api/admin/me` (404 on the public listener).
+
+## Docs
+README/CLAUDE.md: admin access model, ADMIN_BIND/ADMIN_ALLOWED_NETS/ADMIN_PUBLIC_URL/ADMIN_LISTEN, trusting the
+local CA, VPN access, first-run (`/api/init`) now via the admin address.
+
+## Phase 5 amendment — security review (보안성 검토) requirements (2026-12-13, AUTHORITATIVE, overrides Phase 5 above)
+Mapping of the institution's review items:
+1. **No remote admin access**: `admin_vpn_access` is dropped entirely (no VPN path to the admin port, no setting).
+   The admin port is reachable only from designated admin terminals on the internal network.
+2. **Designated admin terminals (IP + MAC)**: `ADMIN_TERMINALS` = comma list of `ip` or `ip@mac`
+   (e.g. `192.168.1.20@aa:bb:cc:dd:ee:01`). Replaces `ADMIN_ALLOWED_NETS` (no ranges by default; empty = only
+   127.0.0.1/::1 from the host itself). Enforcement in two layers:
+   - dari admin listener: client IP must be one of the terminal IPs (404 otherwise).
+   - Host firewall (MAC can only be checked on the host, same L2 segment): the existing host helper (`dari site-routes`,
+     host network, NET_ADMIN; generalise it to `dari host-guard` or add a sibling mode) installs an nftables table
+     `inet dari_admin` hooked at **prerouting priority -300** (before Docker's DNAT) that, for packets to the admin
+     port (ADMIN_BIND), accepts only `ip saddr <ip> ether saddr <mac>` pairs (IP-only entries match IP only) and drops
+     the rest; also log drops (rate-limited). Documented: MAC checks only work when terminals are on the same
+     L2 segment as the DARI host.
+3. **Dedicated admin accounts, separate from user accounts**: admin-panel logins use **admin accounts** that are not
+   portal users: table `admin_accounts(id, username unique (^[a-z][a-z0-9_-]{2,31}$), name, password_hash argon2id,
+   totp_secret_enc, created_at, created_by, last_login_at, disabled bool)`; no LDAP entry, no Linux account, no
+   VPN, no SSO, cannot log in to the portal. First admin account is created by `/api/init` on the admin listener
+   (INIT_TOKEN); further ones by admins (list/create/disable/reset password+TOTP, cannot disable yourself / the last
+   one). Password policy as for users + min length 12. TOTP mandatory (enrolled at first login). The `users.is_staff`
+   flag no longer grants anything in the admin panel (keep the column for now; staff-only portal behaviour removed;
+   staff decisions are made in the admin panel). `/api/init` creates only the admin account (no user).
+   Lockout: 5 failed logins → 15 min lock per account; per-IP rate limit.
+4. **Default accounts removed/changed**: LDAP `olcRootPW` for the data DB and cn=config are deleted after the first
+   bootstrap (ldapi peercred `manage` is the only admin path; `LDAP_ADMIN_PASSWORD` only needed for the first start —
+   document "remove it from .env afterwards"); Caddy admin API disabled (`admin off`); no default/demo users anywhere.
+5. **Unneeded ports removed / port review**: published ports are exactly 80/443 (public), ADMIN_BIND (internal),
+   VPN_PORT udp/tcp, 636 (LDAPS for satellites/nodes — document restricting it with the host firewall to satellite
+   and node IPs: `LDAPS_ALLOWED` list enforced by the same host-guard nftables table, default empty = open as today).
+   Add `scripts/port-check.sh`-style doc section listing expected listening ports (`ss -tulpn` comparison) — keep it
+   bash, shellcheck-clean.
+6. **Access logs ≥ 6 months, periodic review**: DB `logs` never purged before 190 days (explicit: purge job keeps ≥
+   190 days, setting `log_retention_days` min 190, default 400); Caddy access logs rolled daily with
+   `roll_keep_for 4560h` (190 days) for both sites (admin site has its own file); VPN connect/disconnect/auth-failure
+   events recorded in DB logs (service "VPN") via the agent reading the OpenVPN status/log or client-connect hooks
+   writing to a spool file the agent ingests; admin-account logins/failures and every admin mutation logged
+   (service "Admin", with admin username + client IP). Admin panel: "접속기록" page with filters (date range,
+   service, user/admin, failures only) and CSV export, for the periodic review.
+7. **TLS for credentials**: already (public 443, admin TLS internal, LDAPS PQ, node API PQ). Admin site HTTP→HTTPS
+   only; no plain HTTP admin listener exposed.
+8. **Encryption keys for personal data**: TOTP secrets/PSKs already sealed with keys derived from SECRET_KEY; document
+   key handling; no change to name/email storage in this phase (note as open item).
+9. **Patching**: auto-update.sh already; document.
+- (user, 2026-12-13) Public 80/443 are the explicit exception: the user-facing portal/SSO/node API stay reachable
+  from anywhere on 80/443 (user service); everything administrative stays internal-only.
