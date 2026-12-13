@@ -81,7 +81,47 @@ fn bind_admin_socket(path: &std::path::Path) -> anyhow::Result<tokio::net::UnixL
     Ok(listener)
 }
 
-/// LDAP may start after us: retry creating the base OUs, then regenerate ACLs once.
+/// DB -> LDAP reconciliation (missing entries, attributes, stale entries; never passwords or locks
+/// of existing entries) with the gate held exclusively. Logs only when something changed.
+async fn ldap_reconcile(st: &Shared, why: &str) {
+    let _exclusive = st.ldap_gate.write().await;
+    match ldapsync::resync(&st.pool, &st.ldap).await {
+        Ok(r) => {
+            let changed = r.users_created + r.users_deleted + r.groups_deleted + r.guests.created + r.guests.deleted;
+            if changed > 0 {
+                tracing::info!("LDAP reconciled ({why}): {r:?}");
+            } else {
+                tracing::debug!("LDAP reconciled ({why}): no changes");
+            }
+        }
+        Err(e) => tracing::warn!("LDAP reconciliation ({why}) failed: {e:#}"),
+    }
+}
+
+/// Keeps LDAP in line with the DB without any manual step: a name check every minute (catches a
+/// recreated or restored directory) and a full reconciliation every hour (attributes, members).
+async fn ldap_watch(st: Shared) {
+    let mut minute: u64 = 0;
+    loop {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        minute += 1;
+        if minute % 60 == 0 {
+            ldap_reconcile(&st, "hourly").await;
+            continue;
+        }
+        let drift = {
+            let _shared = st.ldap_gate.read().await;
+            ldapsync::drifted(&st.pool, &st.ldap).await
+        };
+        match drift {
+            Ok(false) => {}
+            Ok(true) => ldap_reconcile(&st, "drift").await,
+            Err(e) => tracing::warn!("LDAP drift check failed: {e:#}"),
+        }
+    }
+}
+
+/// LDAP may start after us: retry creating the base OUs, reconcile, regenerate ACLs, then watch.
 async fn ldap_bootstrap(st: Shared) {
     let mut delay = Duration::from_secs(2);
     loop {
@@ -94,19 +134,14 @@ async fn ldap_bootstrap(st: Shared) {
             }
         }
     }
-    if let Err(e) = ldapsync::sync_guests(&st.pool, &st.ldap).await {
-        tracing::warn!("LDAP guest sync failed: {e:#}");
-    }
     if let Err(e) = crate::api::sites::sync_site_accounts(&st).await {
         tracing::warn!("LDAP site account sync failed: {e:#}");
     }
-    match crate::labadm::resync(&st.pool, &st.ldap).await {
-        Ok((n, d)) => tracing::info!("labadm groups synced: {n} labs, {d} stale groups deleted"),
-        Err(e) => tracing::warn!("labadm group sync failed: {e:#}"),
-    }
+    ldap_reconcile(&st, "startup").await;
     if let Err(e) = jobs::regen_acl(&st.pool).await {
         tracing::warn!("cannot enqueue ACL regeneration: {e}");
     }
+    ldap_watch(st).await;
 }
 
 pub async fn run(cfg: Config) -> anyhow::Result<()> {

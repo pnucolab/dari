@@ -147,6 +147,31 @@ pub async fn sync_guests(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<GuestRepo
     Ok(report)
 }
 
+/// Quick check (run every minute): do the user and group entries match the DB (names only)?
+/// An error (e.g. a recreated, empty directory without the base OUs) counts as drift.
+pub async fn drifted(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<bool> {
+    let users: HashSet<String> = sqlx::query_scalar("SELECT username FROM linux_accounts")
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .filter(|u: &String| is_valid_username(u))
+        .collect();
+    let groups: HashSet<String> = sqlx::query_scalar("SELECT name FROM linux_groups")
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .filter(|g: &String| is_valid_groupname(g))
+        .collect();
+    let (Ok(ldap_users), Ok(ldap_groups)) = (ldap.list_cns("users").await, ldap.list_cns("groups").await) else {
+        return Ok(true);
+    };
+    let ldap_users: HashSet<String> = ldap_users.into_iter().filter(|u| is_valid_username(u)).collect();
+    let ldap_groups: HashSet<String> =
+        ldap_groups.into_iter().filter(|g| is_valid_groupname(g) && !is_reserved_groupname(g)).collect();
+    Ok(ldap_users != users || !groups.iter().filter(|g| !is_reserved_groupname(g)).all(|g| ldap_groups.contains(g))
+        || !ldap_groups.iter().all(|g| groups.contains(g)))
+}
+
 /// Recreate missing entries and fix attributes; delete entries that are not in the DB.
 /// Never writes userPassword or pwdAccountLockedTime of existing entries. Entries recreated here
 /// have no password (the user must use "forgot password") and are locked if the user is inactive.

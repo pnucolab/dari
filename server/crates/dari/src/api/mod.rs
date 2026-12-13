@@ -113,7 +113,6 @@ pub fn admin_router(state: Shared) -> Router {
         .route("/nfsshares", get(servers::nfsshares))
         .route("/nfsshare", post(servers::save_share).delete(servers::delete_share))
         .route("/dari-home-server", get(servers::get_home_server).post(servers::set_home_server))
-        .route("/ldap/resync", post(vpn::ldap_resync))
         .route("/sites", get(sites::sites))
         .route("/site", post(sites::save_site).delete(sites::delete_site))
         .route("/site/rotate-key", post(sites::rotate_site_key))

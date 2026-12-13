@@ -1,4 +1,4 @@
-//! POST /api/qr, GET /api/vpn/profile, POST /api/ldap/resync
+//! POST /api/qr, GET /api/vpn/profile
 
 use axum::Json;
 use axum::extract::State;
@@ -11,10 +11,9 @@ use crate::crypto;
 use crate::db;
 use crate::error::{ApiError, ApiResult};
 use crate::jobs;
-use crate::ldapsync;
 use crate::state::Shared;
 use crate::totp;
-use crate::web::session::{Admin, Authed};
+use crate::web::session::Authed;
 
 pub const AAD_TOTP: &[u8] = b"dari:totp";
 
@@ -70,20 +69,3 @@ pub async fn vpn_profile(State(st): State<Shared>, _s: Authed) -> ApiResult<Resp
     }
 }
 
-pub async fn ldap_resync(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Value>> {
-    let report = ldapsync::resync(&st.pool, &st.ldap).await?;
-    jobs::regen_acl(&st.pool).await?;
-    Ok(Json(json!({
-        "success": true,
-        "users_created": report.users_created,
-        "users_updated": report.users_updated,
-        "users_deleted": report.users_deleted,
-        "groups_synced": report.groups_synced,
-        "groups_deleted": report.groups_deleted,
-        "labadm_synced": report.labadm_synced,
-        "guests_created": report.guests.created,
-        "guests_updated": report.guests.updated,
-        "guests_deleted": report.guests.deleted,
-        "guests_pending_legacy": report.guests.pending_legacy,
-    })))
-}

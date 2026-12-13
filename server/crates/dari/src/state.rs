@@ -23,6 +23,10 @@ pub struct AppState {
     pub http: reqwest::Client,
     /// Server ids with new node ops (fed by `nodeops::listen`); 0 = wake everyone.
     pub node_ops: tokio::sync::broadcast::Sender<i64>,
+    /// DB -> LDAP reconciliation gate: mutating requests hold it shared for their whole duration
+    /// (handlers write LDAP before their DB commit), the reconciliation holds it exclusively, so it
+    /// never sees an LDAP write whose transaction is still open.
+    pub ldap_gate: tokio::sync::RwLock<()>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -47,6 +51,7 @@ impl AppState {
             init_token: RwLock::new(None),
             http,
             node_ops: tokio::sync::broadcast::channel(256).0,
+            ldap_gate: tokio::sync::RwLock::new(()),
         })
     }
 

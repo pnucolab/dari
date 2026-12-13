@@ -82,6 +82,16 @@ async fn require_init(State(state): State<Shared>, req: Request, next: Next) -> 
     }
 }
 
+/// Mutating requests hold the LDAP reconciliation gate (shared) until their response is ready.
+async fn ldap_gate(State(state): State<Shared>, req: Request, next: Next) -> Response {
+    use axum::http::Method;
+    if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        return next.run(req).await;
+    }
+    let _shared = state.ldap_gate.read().await;
+    next.run(req).await
+}
+
 /// Public listener (`LISTEN`, behind the public Caddy): portal, OIDC provider, node APIs.
 pub fn app(state: Shared) -> Router {
     let oidc_state = Arc::new(oidc_state_for(&state));
@@ -92,6 +102,7 @@ pub fn app(state: Shared) -> Router {
             .route("/health", get(health))
             .route("/api/{*rest}", axum::routing::any(api_fallback))
             .method_not_allowed_fallback(api_fallback)
+            .layer(middleware::from_fn_with_state(state.clone(), ldap_gate))
             .layer(middleware::from_fn_with_state(state.clone(), require_init))
             .layer(middleware::from_fn_with_state(state, edge)),
     )
@@ -114,6 +125,7 @@ pub fn admin_app(state: Shared) -> Router {
             .merge(dari_oidc::admin_router(oidc_admin))
             .fallback(api_fallback)
             .method_not_allowed_fallback(api_fallback)
+            .layer(middleware::from_fn_with_state(state.clone(), ldap_gate))
             .layer(middleware::from_fn_with_state(state.clone(), admin::audit_layer))
             .layer(middleware::from_fn_with_state(state.clone(), admin::session_layer))
             .layer(middleware::from_fn_with_state(state, admin::edge)),
@@ -179,7 +191,6 @@ mod tests {
         ("DELETE", "/api/nfsshare"),
         ("GET", "/api/dari-home-server"),
         ("POST", "/api/dari-home-server"),
-        ("POST", "/api/ldap/resync"),
         ("GET", "/api/sites"),
         ("POST", "/api/site"),
         ("DELETE", "/api/site"),

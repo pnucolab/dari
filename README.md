@@ -228,10 +228,16 @@ Administration happens only on the **admin site** (`caddy-admin`), never on the 
   (argon2id) is stored in the database and mirrored as `{ARGON2}` into `cn=guest<N>,ou=guests,<base>`
   (an `inetOrgPerson` without `posixAccount`; node ACLs cover only `ou=users`/`ou=groups`, and
   guests cannot write their own LDAP password). Every password write (creation, admin reset,
-  `/api/password`) updates both; `dari serve` re-mirrors all guests at start and on
-  Admin > LDAP resync. Guests imported from DARI 1.x still have a Django pbkdf2 hash, which LDAP
+  `/api/password`) updates both; `dari serve` re-mirrors all guests with the automatic LDAP
+  reconciliation (below). Guests imported from DARI 1.x still have a Django pbkdf2 hash, which LDAP
   cannot verify: their entry is created at their next portal login (the start log counts them).
   An e-mail address entered by an admin counts as verified.
+- **LDAP reconciliation** is automatic, there is no manual step: `dari serve` rebuilds missing
+  entries, fixes attributes and members and removes stale entries from the DB at start, compares
+  user and group names every minute (a recreated or restored directory is repaired within a
+  minute) and reconciles fully every hour. Passwords and locks of existing entries are never
+  written. Mutating requests and the reconciliation are serialized (handlers write LDAP before
+  their DB commit), so it never acts on a half-finished change.
 - **Deactivation** (expiry or admin) locks the LDAP entry (`pwdAccountLockedTime`, also for
   guests in `ou=guests`), revokes VPN
   access (OTP file removed, sessions killed) and ends portal sessions. Six months after expiry the

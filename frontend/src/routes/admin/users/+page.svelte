@@ -58,7 +58,6 @@
     let editingGuest = $state(null);
     let userModal = $state(false);
     let guestModal = $state(false);
-    let ldapModal = $state(false);
 
     $effect.pre(() => {
         if (!userModal) editingUser = null;
@@ -176,26 +175,8 @@
         }
     }
 
-    async function resyncLdap(event) {
-        event.preventDefault();
-        const response = await post('ldap/resync');
-        ldapModal = false;
-        report(response, i18n.t('admin.users.ldap_rebuild_done'));
-    }
-
     let deleteModal = $state(false);
 </script>
-
-<Modal bind:open={ldapModal} class="w-full">
-    <form id="ldap-form" class="space-y-4" onsubmit={resyncLdap}>
-        <h3 class="mb-4 text-xl font-medium text-gray-900 dark:text-white">{i18n.t('admin.users.ldap_rebuild')}</h3>
-        <p class="text-gray-900">{i18n.t('admin.users.ldap_rebuild_confirm')}</p>
-    </form>
-    {#snippet footer()}
-        <Button color="red" type="submit" form="ldap-form">{i18n.t('admin.users.rebuild')}</Button>
-        <Button color="alternative" onclick={() => {ldapModal = false;}}>{i18n.t('common.cancel')}</Button>
-    {/snippet}
-</Modal>
 
 <Modal bind:open={guestModal} size="lg" class="w-full">
     <form id="guest-form" class="space-y-4" onsubmit={saveGuest}>
@@ -379,7 +360,6 @@
     <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400 lg:col-span-2">
         <div class="flex justify-between">
             <h5 class="mb-5 text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{i18n.t('admin.menu.users')}</h5>
-            <Button class="h-10 whitespace-nowrap" size="xs" color="red" onclick={() => ldapModal = true}>{i18n.t('admin.users.ldap_rebuild')}</Button>
         </div>
         <TableSearch placeholder={i18n.t('admin.users.search_name_id')} class="text-center" hoverable={true} bind:inputValue={searchTerm1}>
             <TableHead>
@@ -418,7 +398,6 @@
         <div class="flex justify-between">
             <h5 class="mb-5 text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{i18n.t('admin.users.guest_title')}</h5>
             <div class="flex gap-2">
-                <Button class="h-10 whitespace-nowrap" size="xs" color="red" onclick={() => ldapModal = true}>{i18n.t('admin.users.ldap_rebuild')}</Button>
                 <Button class="h-10 w-10" size="xs" color="blue" onclick={() => guestModal = true}><Icon name="plus" /></Button>
             </div>
         </div>
