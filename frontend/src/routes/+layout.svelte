@@ -76,7 +76,7 @@
                 {#if brand.logo}
                 <img src={brand.logo} alt="{sitename} IT Service Portal" class="w-10 h-10" />
                 {/if}
-                <div class="self-center whitespace-nowrap font-semibold pt-2"><span class="absolute text-xs top-5">{sitename}</span>IT Service Portal</div>
+                <div class="self-center whitespace-nowrap font-semibold pt-2"><span class="absolute text-xs top-4">{sitename}</span>IT Service Portal</div>
             </a>
             {#if adminArea}
             <span class="ms-3 mt-2 rounded-sm bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">{i18n.t('common.admin_badge')}</span>
