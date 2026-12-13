@@ -122,8 +122,7 @@
     <div class="lg:flex w-full">
         {@render children()}
         <footer class="fixed bottom-0 start-0 w-full bg-white border-t border-slate-300">
-            <div class="flex justify-between items-center h-14 px-10">
-                <span class="text-xs md:text-sm text-gray-500">© 2026 Level4. All rights reserved.</span>
+            <div class="flex justify-end items-center h-14 px-10">
                 <span class="text-xs md:text-sm text-gray-500"><a href="/privacy">{i18n.t('common.privacy')}</a></span>
             </div>
         </footer>
