@@ -9,7 +9,7 @@ use sqlx::PgPool;
 
 use crate::acl::{AclServer, build_acls};
 use crate::ldap::{GuestSync, Ldap, LdapGuest, LdapUser, guest_ldap_hash};
-use crate::validate::{is_guest_username, is_valid_groupname, is_valid_shell, is_valid_username};
+use crate::validate::{is_guest_username, is_reserved_groupname, is_valid_groupname, is_valid_shell, is_valid_username};
 
 /// Regenerate olcAccess from the servers table.
 pub async fn regenerate_acls(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<()> {
@@ -72,6 +72,7 @@ pub struct ResyncReport {
     pub users_deleted: usize,
     pub groups_synced: usize,
     pub groups_deleted: usize,
+    pub labadm_synced: usize,
     pub guests: GuestReport,
 }
 
@@ -181,11 +182,16 @@ pub async fn resync(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<ResyncReport> 
         report.groups_synced += 1;
     }
     for cn in ldap.list_cns("groups").await? {
-        if !wanted_groups.contains(&cn) && is_valid_groupname(&cn) {
+        // labadm-* groups are handled by labadm::resync below
+        if !wanted_groups.contains(&cn) && is_valid_groupname(&cn) && !is_reserved_groupname(&cn) {
             ldap.delete_group(&cn).await?;
             report.groups_deleted += 1;
         }
     }
+
+    let (labs, labadm_deleted) = crate::labadm::resync(pool, ldap).await?;
+    report.labadm_synced = labs;
+    report.groups_deleted += labadm_deleted;
 
     report.guests = sync_guests(pool, ldap).await?;
 

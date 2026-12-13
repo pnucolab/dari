@@ -30,6 +30,11 @@
     let servers = $state(null);
     let allGroups = $state([]);
     let dariHomeServer = $state(null);
+    let homeRoot = $state('/dari-home');
+    let homeRootSaving = $state(false);
+    /** @type {string | null} */
+    let homeRootError = $state(null);
+    let homeRootSaved = $state(false);
     let refreshInterval;
     /** @type {string | null} translated error message */
     let formError = $state(null);
@@ -66,7 +71,31 @@
 
     async function refreshDariHome() {
         const response = await apiGet('dari-home-server');
-        if (response.ok) dariHomeServer = response.data?.server_pk ?? null;
+        if (response.ok) {
+            dariHomeServer = response.data?.server_pk ?? null;
+            homeRoot = response.data?.home_root || '/dari-home';
+        }
+    }
+
+    async function saveHomeRoot(event) {
+        event.preventDefault();
+        homeRootError = null;
+        homeRootSaved = false;
+        const root = homeRoot.trim();
+        if (!validPath(root)) {
+            homeRootError = i18n.t('admin.nfs.error_path');
+            return;
+        }
+        homeRootSaving = true;
+        // the endpoint also sets the home server: send the current one so that it is kept
+        const response = await post('dari-home-server', { server_pk: dariHomeServer, home_root: root });
+        homeRootSaving = false;
+        if (!response.ok) {
+            homeRootError = errorText(i18n, response.data?.error, 'admin.nfs.error', response.status);
+        } else {
+            homeRootSaved = true;
+        }
+        refreshDariHome();
     }
 
     async function deleteShare(pk) {
@@ -208,6 +237,22 @@
                 </Select>
             </Label>
         </div>
+        <form class="mt-4 flex flex-wrap items-end gap-3" onsubmit={saveHomeRoot}>
+            <Label class="space-y-2 w-full max-w-md">
+                <span>{i18n.t('admin.nfs.home_root')}</span>
+                <Input type="text" name="home_root" bind:value={homeRoot} placeholder="/dari-home" />
+            </Label>
+            <Button type="submit" color="blue" disabled={homeRootSaving}>{i18n.t('common.save')}</Button>
+        </form>
+        <p class="mt-2 text-sm text-gray-500">{i18n.t('admin.nfs.home_root_hint')}</p>
+        {#if homeRootError}
+        {#key homeRootError}
+        <Alert color="red" class="mt-3" dismissable>{homeRootError}</Alert>
+        {/key}
+        {/if}
+        {#if homeRootSaved}
+        <Alert color="green" class="mt-3" dismissable onclose={() => homeRootSaved = false}>{i18n.t('admin.settings.saved')}</Alert>
+        {/if}
     </Card>
     <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
         <div class="flex justify-between">

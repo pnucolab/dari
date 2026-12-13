@@ -5,19 +5,27 @@ set -e
 
 CONF=/etc/dari/storage-node.conf
 KEY_FILE=/etc/dari/api-key
+NSSWITCH_BACKUP=/etc/nsswitch.conf.dari-backup
 OLD_EXPORTS_BACKUP=/etc/exports.dari-backup
-DEFAULT_EXPORT_OPTIONS="rw,sync,no_subtree_check,root_squash,sec=sys"
+DEFAULT_EXPORT_OPTIONS="rw,sync,no_subtree_check,root_squash,sec=sys,secure"
 
 confval() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONF" 2>/dev/null | tail -n 1; }
 
 case "$1" in
     configure)
+        # libldap (nslcd) must be built against OpenSSL >= 3.5 (GnuTLS has no ML-KEM)
+        lib=$(ldconfig -p | awk '/libldap\.so\.2 / { print $NF; exit }')
+        if [ -n "$lib" ] && ! grep -q 'libssl\.so\.3' <<< "$(ldd "$lib")"; then
+            echo "dari-storage-node: $lib is not linked against OpenSSL 3; post-quantum LDAPS is impossible on this system" >&2
+            exit 1
+        fi
+
         db_get dari-storage-node/api_url; API_URL="$RET"
         db_get dari-storage-node/api_key; API_KEY="$RET"
         db_set dari-storage-node/api_key ""
 
-        mkdir -p /etc/dari
-        chmod 755 /etc/dari
+        mkdir -p /etc/dari /var/lib/dari
+        chmod 755 /etc/dari /var/lib/dari
 
         # 1.x kept the API key in the (world-readable) config file
         if [ -z "$API_KEY" ] && [ ! -s "$KEY_FILE" ]; then
@@ -33,10 +41,13 @@ case "$1" in
         [ -f "$KEY_FILE" ] && chmod 600 "$KEY_FILE"
 
         EXPORT_OPTIONS=$(confval export_options)
-        # 1.x default had no explicit root_squash; the sync script enforces it anyway
-        [ -n "$EXPORT_OPTIONS" ] && [ "$EXPORT_OPTIONS" != "rw,sync,no_subtree_check,sec=sys" ] \
-            || EXPORT_OPTIONS=$DEFAULT_EXPORT_OPTIONS
+        # earlier defaults (the sync script enforces root_squash, sec=sys and secure anyway)
+        case "$EXPORT_OPTIONS" in
+            ""|"rw,sync,no_subtree_check,sec=sys"|"rw,sync,no_subtree_check,root_squash,sec=sys")
+                EXPORT_OPTIONS=$DEFAULT_EXPORT_OPTIONS ;;
+        esac
         TLS_GROUPS=$(confval tls_groups)
+        LDAP_URI=$(confval ldap_uri)
 
         cat > "$CONF.tmp" <<CONF
 # DARI storage node configuration (written by the package; dpkg-reconfigure dari-storage-node)
@@ -46,11 +57,19 @@ case "$1" in
 api_url = ${API_URL}
 ${TLS_GROUPS:+tls_groups = ${TLS_GROUPS}}
 
-# NFS export options (root_squash is always enforced; clients are WireGuard overlay addresses)
+# ldaps:// URI of the DARI LDAP server; empty = the URI announced by DARI
+ldap_uri = ${LDAP_URI}
+
+# NFS export options (root_squash, sec=sys and secure are always enforced; clients are the
+# compute nodes' NFS addresses in this site, WireGuard overlay addresses in other sites)
 export_options = ${EXPORT_OPTIONS}
 CONF
         chmod 644 "$CONF.tmp"
         mv "$CONF.tmp" "$CONF"
+
+        # nsswitch: DARI users and groups from LDAP (mountd --manage-gids, file ownership)
+        [ -f "$NSSWITCH_BACKUP" ] || cp /etc/nsswitch.conf "$NSSWITCH_BACKUP"
+        sed -i -E '/^(passwd|group):/{/[[:space:]]ldap([[:space:]]|$)/!s/[[:space:]]*$/ ldap/}' /etc/nsswitch.conf
 
         # 1.x rewrote /etc/exports; give it back and use /etc/exports.d/dari.exports instead
         if head -n 1 /etc/exports 2>/dev/null | grep -q '^# Managed by dari-storage-node'; then
@@ -65,8 +84,8 @@ CONF
 
         systemctl enable nfs-kernel-server >/dev/null 2>&1 || true
         systemctl daemon-reload 2>/dev/null || true
-        systemctl enable dari-storage-update.timer dari-storage-guard.service >/dev/null 2>&1 || true
-        systemctl start dari-storage-update.timer || true
+        systemctl enable dari-storage-update.timer dari-storage-guard.service dari-node-ops.service >/dev/null 2>&1 || true
+        systemctl start dari-storage-update.timer 2>/dev/null || true
 
         if [ -n "$API_URL" ] && [ -s "$KEY_FILE" ]; then
             if ! /usr/lib/dari/storage/node-sync; then
@@ -75,6 +94,8 @@ CONF
             fi
         fi
         exportfs -ra 2>/dev/null || true
+        systemctl restart nslcd 2>/dev/null || true
+        systemctl restart dari-node-ops.service 2>/dev/null || true
 
         echo ""
         echo "dari-storage-node configured. To reconfigure: sudo dpkg-reconfigure dari-storage-node"

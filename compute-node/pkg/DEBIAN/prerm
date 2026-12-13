@@ -8,6 +8,13 @@ case "$1" in
         systemctl stop dari-update.timer 2>/dev/null || true
         systemctl disable dari-update.timer 2>/dev/null || true
         systemctl stop dari-update.service 2>/dev/null || true
+        for unit in dari-node-ops.service dari-nfssudo.socket dari-nfssudo.service dari-sudo-forward.timer \
+                    dari-sudo-forward.service dari-scratch-purge.timer dari-scratch-purge.service; do
+            systemctl stop "$unit" 2>/dev/null || true
+            systemctl disable "$unit" 2>/dev/null || true
+        done
+        # the owner lab's admins lose sudo with the package
+        rm -f /etc/sudoers.d/dari-lab
 
         # unmount the DARI automounts before their maps disappear
         systemctl stop autofs 2>/dev/null || true

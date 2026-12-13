@@ -10,7 +10,7 @@ use crate::db;
 use crate::error::{ApiError, ApiResult, success};
 use crate::jobs;
 use crate::state::Shared;
-use crate::validate::{is_valid_groupname, is_valid_username};
+use crate::validate::{is_reserved_groupname, is_valid_groupname, is_valid_username};
 use crate::web::params::{Params, lenient};
 use crate::web::session::{Admin, Authed};
 
@@ -103,7 +103,7 @@ async fn set_members(conn: &mut PgConnection, group_id: i64, members: &[String])
 
 pub async fn create_group(State(st): State<Shared>, _a: Admin, Params(p): Params<GroupP>) -> ApiResult<Json<Value>> {
     let name = p.name.unwrap_or_default().trim().to_string();
-    if !is_valid_groupname(&name) {
+    if !is_valid_groupname(&name) || is_reserved_groupname(&name) {
         return Err(ApiError::bad("invalid_name"));
     }
     let gid = valid_gid(p.gid)?;
@@ -162,7 +162,7 @@ pub async fn update_group(State(st): State<Shared>, Authed(s): Authed, Params(p)
     let (mut name, mut gid) = (old_name.clone(), old_gid);
     if is_admin {
         if let Some(n) = p.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-            if !is_valid_groupname(n) {
+            if !is_valid_groupname(n) || (n != old_name && is_reserved_groupname(n)) {
                 return Err(ApiError::bad("invalid_name"));
             }
             name = n.to_string();
@@ -199,6 +199,7 @@ pub async fn update_group(State(st): State<Shared>, Authed(s): Authed, Params(p)
 
     if name != old_name {
         st.ldap.rename_group(&old_name, &name).await?;
+        crate::labadm::lab_renamed(&mut tx, &st.ldap, pk, &old_name).await?;
     }
     st.ldap.upsert_group(&name, gid, &members).await?;
     if gid != old_gid {
@@ -210,7 +211,7 @@ pub async fn update_group(State(st): State<Shared>, Authed(s): Authed, Params(p)
         for id in ids {
             if let Some(a) = super::common::account(&mut *tx, id).await? {
                 st.ldap.upsert_user(&a.ldap_user()?, None, false).await?;
-                jobs::enqueue(&mut *tx, jobs::AGENT, jobs::HOME_PROVISION, json!({ "user_id": id })).await?;
+                crate::nodeops::enqueue_home(&mut tx, crate::nodeops::HomeOp::Provision { user_id: id }).await?;
             }
         }
     }
@@ -237,6 +238,7 @@ pub async fn delete_group(State(st): State<Shared>, _a: Admin, Params(p): Params
     jobs::regen_acl(&mut *tx).await?;
     jobs::policy_sync(&mut *tx).await?;
     st.ldap.delete_group(&name).await?;
+    crate::labadm::lab_deleted(&st.ldap, &name).await?;
     tx.commit().await?;
     Ok(success())
 }

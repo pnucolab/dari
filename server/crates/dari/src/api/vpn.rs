@@ -79,6 +79,7 @@ pub async fn ldap_resync(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<
         "users_deleted": report.users_deleted,
         "groups_synced": report.groups_synced,
         "groups_deleted": report.groups_deleted,
+        "labadm_synced": report.labadm_synced,
         "guests_created": report.guests.created,
         "guests_updated": report.guests.updated,
         "guests_deleted": report.guests.deleted,

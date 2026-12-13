@@ -30,6 +30,9 @@
         'close': { solid: true, viewBox: '0 0 20 20', paths: [{d: "M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z", evenodd: true}] },
         'menu': { solid: false, paths: [{d: "M4 6h16M4 12h16M4 18h16", cap: "round", join: "round"}] },
         'search': { solid: true, viewBox: '0 0 20 20', paths: [{d: "M8 4a4 4 0 100 8 4 4 0 000-8zM2 8a6 6 0 1110.89 3.476l4.817 4.817a1 1 0 01-1.414 1.414l-4.816-4.816A6 6 0 012 8z", evenodd: true}] },
+        'building': { solid: false, paths: [{d: "M4 21V5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v16m0-11h5a1 1 0 0 1 1 1v10M3 21h18M8 8h2m-2 4h2m-2 4h2m7-3h.01M17 17h.01", cap: "round", join: "round"}] },
+        'archive': { solid: false, paths: [{d: "M4 8v11a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V8M3 4h18v4H3V4Zm7 8h4", cap: "round", join: "round"}] },
+        'flask': { solid: false, paths: [{d: "M9 3h6m-5 0v6.5l-5.4 8.9A1.75 1.75 0 0 0 6.1 21h11.8a1.75 1.75 0 0 0 1.5-2.6L14 9.5V3M7.2 15h9.6", cap: "round", join: "round"}] },
         'avatar': { solid: true, viewBox: '0 0 16 16', paths: [{d: "M8 9a3 3 0 100-6 3 3 0 000 6zm-7 9a7 7 0 1114 0H3z", evenodd: true}] },
     };
 

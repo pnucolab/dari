@@ -1,0 +1,9 @@
+[Unit]
+Description=DARI: purge old files from the local scratch directory
+ConditionPathExists=/etc/dari/scratch
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/dari/dari-node scratch-purge
+Nice=19
+IOSchedulingClass=idle

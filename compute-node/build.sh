@@ -1,18 +1,32 @@
 #!/bin/bash
-# Build the dari-compute-node deb package (needs dpkg-deb). The LDAP CA is no longer bundled:
-# the node pins the CA announced by the DARI API on first configuration.
+# Build the dari-compute-node deb package (needs dpkg-deb and docker for the static dari-node
+# binary; set DARI_NODE_BIN=/path/to/dari-node to use a prebuilt one). The LDAP CA is not
+# bundled: the node pins the CA announced by the DARI API on first configuration.
 set -euo pipefail
 
 cd "$(dirname "$0")"
-version=$(sed -n 's/^Version: //p' pkg/DEBIAN/control)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
 cp -a pkg "$stage/pkg"
+./build-dari-node.sh "$stage/bin"
+install -D -m 755 "$stage/bin/dari-node" "$stage/pkg/usr/lib/dari/dari-node"
+mkdir -p "$stage/pkg/usr/bin"
+ln -sf ../lib/dari/dari-node "$stage/pkg/usr/bin/nfssudo"
+install -D -m 644 README.md "$stage/pkg/usr/share/doc/dari-compute-node/README.md"
+
+case "$(file -b "$stage/pkg/usr/lib/dari/dari-node")" in
+    *x86-64*) arch=amd64 ;;
+    *aarch64*) arch=arm64 ;;
+    *) echo "unknown architecture of dari-node" >&2; exit 1 ;;
+esac
+sed -i "s/^Architecture: .*/Architecture: $arch/" "$stage/pkg/DEBIAN/control"
+version=$(sed -n 's/^Version: //p' "$stage/pkg/DEBIAN/control")
+
 find "$stage/pkg" -type d -exec chmod 755 {} +
 find "$stage/pkg" -type f -exec chmod 644 {} +
-chmod 755 "$stage"/pkg/DEBIAN/{config,preinst,postinst,prerm,postrm} \
+chmod 755 "$stage"/pkg/DEBIAN/{config,preinst,postinst,prerm,postrm} "$stage/pkg/usr/lib/dari/dari-node" \
     "$stage/pkg/usr/bin/dari-compute-setup" "$stage/pkg/usr/lib/dari/compute/node-sync"
 
-dpkg-deb --root-owner-group --build "$stage/pkg" "dari-compute-node_${version}_all.deb"
-echo "Built: dari-compute-node_${version}_all.deb"
+dpkg-deb --root-owner-group --build "$stage/pkg" "dari-compute-node_${version}_${arch}.deb"
+echo "Built: dari-compute-node_${version}_${arch}.deb"

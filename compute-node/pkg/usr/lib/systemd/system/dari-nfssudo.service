@@ -1,0 +1,20 @@
+[Unit]
+Description=DARI nfssudo daemon (lab admin file operations on NFS servers)
+Requires=dari-nfssudo.socket
+After=dari-nfssudo.socket network-online.target nslcd.service
+ConditionPathExists=/etc/dari/api-key
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/dari/dari-node labd
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes

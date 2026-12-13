@@ -21,6 +21,8 @@ pub struct AppState {
     /// Required by `/api/init` while no user exists.
     pub init_token: RwLock<Option<String>>,
     pub http: reqwest::Client,
+    /// Server ids with new node ops (fed by `nodeops::listen`); 0 = wake everyone.
+    pub node_ops: tokio::sync::broadcast::Sender<i64>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -43,6 +45,7 @@ impl AppState {
             proxies: TrustedProxies::default(),
             init_token: RwLock::new(None),
             http,
+            node_ops: tokio::sync::broadcast::channel(256).0,
         })
     }
 

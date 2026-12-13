@@ -3,9 +3,13 @@
 Debian package that connects a compute node to DARI:
 
 1. **LDAP logins** (nslcd + pam_ldap) over post-quantum LDAPS
-2. **NFS home directories and shares** (autofs) over a **WireGuard overlay** with per-peer
-   pre-shared keys
-3. **GPU monitoring** with [all-smi](https://github.com/lablup/all-smi) (API mode, polled by DARI)
+2. **NFS home directories and shares** (autofs): within a site over the site's private NFS
+   network, between sites over a **WireGuard overlay** with per-peer pre-shared keys
+3. **Lab admin tooling**: `nfssudo` (fixed file operations as root on the NFS server, only on the
+   lab admin's own labs' entries), `sudo` for the admins of the server's **owner lab**, approved
+   **package requests** on shared servers
+4. **Local scratch** directory (like `/tmp`) with optional age-based purge
+5. **GPU monitoring** with [all-smi](https://github.com/lablup/all-smi) (API mode, polled by DARI)
 
 Storage servers use the companion package [`dari-storage-node`](../storage-node/README.md).
 
@@ -18,13 +22,14 @@ Storage servers use the companion package [`dari-storage-node`](../storage-node/
   release and `openssl version`, `postinst` checks that `libldap.so.2` links `libssl.so.3`).
 - The node is registered in the DARI admin panel (**Admin > Servers**, type *compute*). Creating
   the server (or **Rotate key**) shows its API key **once**.
-- Network: HTTPS to the DARI portal (`/api/node/*`), TCP 636 to the DARI LDAP server, UDP
-  `WG_PORT` (default 51820) between this node and the storage nodes.
+- Network: HTTPS to the DARI portal (`/api/node/*`), TCP 636 to the DARI LDAP server, NFS (TCP
+  2049) to the storage servers of the same site on the site's NFS network, UDP `WG_PORT`
+  (default 51820) to storage servers in other sites.
 
 ## Installation
 
 ```bash
-sudo apt install ./dari-compute-node_2.0.0_all.deb
+sudo apt install ./dari-compute-node_2.1.0_amd64.deb
 ```
 
 debconf asks for:
@@ -67,7 +72,8 @@ must not be under `/bin /boot /dev /etc /home /lib* /proc /root /run /sbin /sys 
 Invalid entries are skipped and logged (`journalctl -t dari-compute`).
 
 API endpoints used: `GET /api/node/config`, `POST /api/node/ldap-credential`,
-`POST /api/node/wireguard`.
+`POST /api/node/wireguard`; by `dari-node`: `/api/node/nfssudo/*`, `/api/node/ops/*`,
+`POST /api/node/audit`.
 
 ### LDAP (nslcd)
 
@@ -90,13 +96,20 @@ API endpoints used: `GET /api/node/config`, `POST /api/node/ldap-credential`,
   `/etc/nsswitch.conf.dari-backup`). PAM uses `libpam-ldapd` (no `pam_mkhomedir`: homes come
   from NFS).
 
-### WireGuard overlay
+### Sites and WireGuard overlay
+
+Servers are grouped into **sites** (Admin > Sites, each with a private NFS subnet; a server has
+an NFS IP in its site's subnet). DARI computes the address to use for every storage server:
+same site → the storage server's NFS IP (no encryption, private network); other site (or no
+site) → its WireGuard overlay address.
 
 - Key pair in `/etc/wireguard/dari.key` (0600, `wg genkey`); the public key is registered with
   `POST /api/node/wireguard`, which returns the node's overlay address (`WG_SUBNET` + server id),
-  listen port and the peers (storage nodes) with their **per-pair 256-bit pre-shared keys**.
+  listen port, MTU (`wg_mtu`, default 1420) and the peers — **only storage servers in other
+  sites** — with their **per-pair 256-bit pre-shared keys**.
 - `/etc/wireguard/dari.conf` (0600) is regenerated; peer changes are applied with
-  `wg syncconf`, interface changes restart `wg-quick@dari`.
+  `wg syncconf`, interface changes restart `wg-quick@dari`. Without cross-site peers the
+  interface is removed.
 - `/etc/dari/guard.nft` (nftables table `inet dari_guard`, loaded at boot by
   `dari-compute-guard.service` and by `PostUp`) drops packets that carry an overlay source address
   but did not arrive through the tunnel.
@@ -107,22 +120,99 @@ post-quantum. WireGuard with a pre-shared key is quantum-resistant for confident
 ### NFS (autofs)
 
 - `/etc/auto.master.d/dari.autofs` + `/etc/dari/auto.home` + `/etc/dari/auto.dari.<hash>` maps.
-- `/home/<user>` is automounted from the DARI home server (`<overlay ip>:/dari-home/<user>`).
+- `/home/<user>` is automounted from the DARI home server
+  (`<home_server_address>:<home_root>/<user>`, `home_root` default `/dari-home`; the storage
+  server exports each home separately, only to the nodes its user may log in to).
   At first install existing local homes move from `/home/<user>` to `/home.local/<user>`
   (`/etc/passwd` updated); removal moves them back.
 - Shares (**Admin > NFS shares**) are mounted at their mount point when this node's allowed groups
-  include the share's groups. Server addresses must be WireGuard peers: an address that is not an
-  overlay address is mapped to the overlay address of the peer with that endpoint; otherwise the
-  share is skipped, so NFS traffic never leaves the tunnel.
+  include the share's groups. The address comes from DARI (`address` + `same_site`): a same-site
+  address must be a valid IPv4 address; a cross-site address must be the overlay address of a
+  current WireGuard peer, otherwise the share is skipped, so cross-site NFS never leaves the
+  tunnel.
 - Mount options: `mount_options` in the config file (default `rw,hard,timeo=600,retrans=2`,
-  always `nfs4`).
+  always `nfs4`); cross-site mounts additionally get `nconnect=4` (several TCP flows through the
+  tunnel).
 
-Security note: exports use `sec=sys`, so root on any compute node can act as any user on the
-shares. Do not give users root/sudo on compute nodes.
+Security note: exports use `sec=sys` with `root_squash`, so root on a compute node can act as
+any uid whose files that node mounts. Exports are therefore scoped per node (shares to the nodes
+whose groups may use them, homes to the nodes the user may log in to), and only the admins of a
+server's owner lab get root on it (see below).
+
+### nfssudo (lab admins)
+
+`/usr/bin/nfssudo` (→ `/usr/lib/dari/dari-node`) lets the **admins of a lab** (group admins in
+DARI; no staff bypass) run a fixed set of file operations **as root on the storage server**,
+only on entries whose group is a lab they administer (on a server with an owner lab: only that
+lab):
+
+```
+nfssudo chown [-R] USER[:GROUP] PATH...   # USER must be a member of the entry's lab
+nfssudo chgrp [-R] GROUP PATH...          # GROUP must be a lab you administer
+nfssudo chmod [-R] MODE PATH...           # octal <= 2777 or g+w,o-rwx; never setuid/sticky
+nfssudo rm [-r] PATH...
+nfssudo takeover [-R] PATH...             # make yourself the owner
+nfssudo fixperm PATH...                   # setgid dirs + ACLs for the lab and its admins
+nfssudo log | logout
+```
+
+The CLI talks to `dari-node labd` (root, socket-activated `dari-nfssudo.socket` at
+`/run/dari/nfssudo.sock`, 0666), which identifies the caller by `SO_PEERCRED` and its session,
+asks for the user's DARI password on `/dev/tty` (no echo, 3 attempts; DARI checks it with an
+LDAP bind, ppolicy and rate limits apply) and caches the grant for 5 minutes per (user, session).
+Paths are made absolute against the caller's working directory and normalised without resolving
+symlinks (`..` is refused); DARI maps them to the storage server and export, and the storage
+node executes the operation fd-based (`openat2` beneath the export root, no symlinks followed, no
+mount crossing). Output: `changed N, skipped M (not your lab's group), errors K` plus the first
+errors; exit status 0 only without errors. Every request is logged in DARI ("LabAdmin").
+
+### Owner lab: sudo
+
+If DARI assigns this server an **owner lab** (Admin > Servers; only labs among the server's
+allowed groups), node-sync writes `/etc/sudoers.d/dari-lab` (0440, checked with `visudo -cf`
+before it is moved into place; removed when the owner lab is cleared):
+
+```
+Defaults:%labadm-<lab> timestamp_timeout=5, use_pty, log_output
+%labadm-<lab> ALL=(ALL:ALL) ALL
+```
+
+`labadm-<lab>` is an LDAP group maintained by DARI with the lab's admins; sudo authenticates via
+PAM/nslcd with the DARI password. **The lab's admins are root on this server.**
+`dari-sudo-forward.timer` (every minute) forwards sudo journal entries (`_COMM=sudo`) to
+`POST /api/node/audit` (best effort; DARI keeps lines of the owner lab's users).
+
+### Package requests (shared servers)
+
+On servers without an owner lab, lab admins request packages in the portal and staff approve
+them. `dari-node-ops.service` long-polls DARI (`/api/node/ops/next`) and runs approved
+`apt.install` / `apt.remove` ops without a shell and with a cleared environment: first
+`apt-get -s`; refused if an install would remove anything, a removal would remove a package not
+installed through DARI (`/var/lib/dari/requested-packages`), a protected package would change
+(`dari-*`, `nslcd`, `libnss-ldapd`, `libpam-ldapd`, `nfs-common`, `nfs-kernel-server`, `autofs`,
+`wireguard*`, `openssh-*`, `sudo`, `systemd*`, `linux-image-*`, `linux-headers-*`, `apt`, `dpkg`,
+`libc6`, Essential / Priority required), or a package would come from a source that is not
+verified (`trusted=yes`, `allow-insecure=yes`, global `AllowUnauthenticated`/`AllowInsecure…`).
+Then the real run (`--no-remove` for installs, `DPkg::Lock::Timeout=300`); output (≤ 16 KiB) goes
+back to DARI.
+
+### Scratch
+
+The node config carries `scratch: {dir, purge_days}` (default `/scratch`, 0). node-sync creates
+the directory and always enforces `root:root 1777` (like `/tmp`; a symlink or non-directory is
+left alone and logged) and writes `/etc/dari/scratch`. `dari-scratch-purge.timer` (daily) runs
+`find <dir> -xdev -mindepth 1 \( -atime +N -a -mtime +N \) -delete` when N > 0.
 
 ### all-smi
 
 `Recommends: all-smi`. DARI polls the all-smi API port (`allsmi_port`) for GPU status.
+
+### dari-node and its HTTPS client
+
+`/usr/lib/dari/dari-node` is a static (musl) Rust binary built from `server/crates/dari-node`.
+Its DARI client uses rustls with TLS 1.3 only and key exchange restricted to X25519MLKEM768,
+SecP256r1MLKEM768 and SecP384r1MLKEM1024 (system CA roots; `tls_groups` may reorder or restrict
+these, classical names are ignored — there is no classical fallback).
 
 ## Files
 
@@ -134,10 +224,18 @@ shares. Do not give users root/sudo on compute nodes.
 /etc/dari/guard.nft              nftables anti-spoofing table for the overlay
 /etc/dari/auto.home, auto.dari.* generated autofs maps
 /etc/auto.master.d/dari.autofs   generated autofs master map
+/etc/dari/scratch                scratch dir + purge days (for dari-scratch-purge)
+/etc/sudoers.d/dari-lab          owner-lab sudo rule (0440), only with an owner lab
 /etc/nslcd.conf                  generated (0600)
-/etc/wireguard/dari.{key,conf}   WireGuard key and configuration (0600)
+/etc/wireguard/dari.{key,conf}   WireGuard key and configuration (0600; conf only with peers)
+/var/lib/dari/requested-packages packages installed through DARI package requests
+/var/lib/dari/sudo-forward.cursor journal cursor of the sudo audit forwarder
 /usr/lib/dari/compute/node-sync  synchronisation script (+ common.sh)
-/usr/lib/systemd/system/dari-update.{service,timer}, dari-compute-guard.service
+/usr/lib/dari/dari-node          nfssudo / labd / ops / sudo-forward / scratch-purge
+/usr/bin/nfssudo                 -> /usr/lib/dari/dari-node
+/usr/lib/systemd/system/dari-update.{service,timer}, dari-compute-guard.service,
+    dari-node-ops.service, dari-nfssudo.{socket,service}, dari-sudo-forward.{service,timer},
+    dari-scratch-purge.{service,timer}
 /usr/bin/dari-compute-setup      = dpkg-reconfigure dari-compute-node
 ```
 
@@ -148,7 +246,7 @@ NFS over the physical network. After the DARI server has been upgraded:
 
 1. In **Admin > Servers**, rotate the node's API key if you want a new one (the old key keeps
    working).
-2. `sudo apt install ./dari-compute-node_2.0.0_all.deb` — the API key moves from the config file
+2. `sudo apt install ./dari-compute-node_2.1.0_amd64.deb` — the API key moves from the config file
    to `/etc/dari/api-key`, the old bundled CA is removed and the new ML-DSA CA is pinned from the
    API, the node gets its LDAP service account and WireGuard key, and the maps switch to overlay
    addresses. Upgrade the storage nodes too, otherwise the WireGuard peers are missing.
@@ -156,11 +254,16 @@ NFS over the physical network. After the DARI server has been upgraded:
 ## Building
 
 ```bash
-./build.sh        # needs dpkg-deb; writes dari-compute-node_<version>_all.deb
+./build.sh        # needs dpkg-deb and docker; writes dari-compute-node_<version>_<arch>.deb
+DARI_NODE_BIN=/path/to/dari-node ./build.sh   # use a prebuilt static dari-node instead
 ```
+
+`build-dari-node.sh` builds `dari-node` in a `rust:alpine` container (musl, `+crt-static`, the
+same toolchain as `server/Dockerfile`) from `../server`; the package architecture follows the
+binary.
 
 ## Removal
 
-`sudo apt remove dari-compute-node` stops the timer and WireGuard, unmounts the automounts,
-restores `nsswitch.conf` and `/home`. `purge` also deletes the API key, LDAP credential, pinned CA
+`sudo apt remove dari-compute-node` stops the timers and services and WireGuard, removes the
+owner-lab sudo rule, unmounts the automounts, restores `nsswitch.conf` and `/home`. `purge` also deletes the API key, LDAP credential, pinned CA
 and WireGuard key.

@@ -1,0 +1,14 @@
+[Unit]
+Description=DARI: forward sudo use of the owner lab's admins to the DARI audit log
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/dari/api-key
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/dari/dari-node sudo-forward
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/dari
+StateDirectory=dari

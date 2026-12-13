@@ -118,6 +118,11 @@ pub mod lenient {
         Ok(Some(to_string(Value::deserialize(d)?)?.filter(|s| !s.trim().is_empty())))
     }
 
+    /// Missing -> `None` (via `#[serde(default)]`), `null`/"" -> `Some(None)`, number -> `Some(Some(n))`.
+    pub fn nullable_i64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<i64>>, D::Error> {
+        Ok(Some(to_i64(Value::deserialize(d)?)?))
+    }
+
     /// CSV string or array of strings -> trimmed, non-empty items. Missing/null -> None.
     pub fn opt_csv<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
         let v = Value::deserialize(d)?;
@@ -179,6 +184,21 @@ mod tests {
         assert_eq!(p.date_expire, Some(None));
         let p = parse(None, r#"{"date_expire": "2027-01-01"}"#);
         assert_eq!(p.date_expire, Some(Some("2027-01-01".into())));
+    }
+
+    #[test]
+    fn nullable_ints() {
+        #[derive(Deserialize)]
+        struct N {
+            #[serde(default, deserialize_with = "lenient::nullable_i64")]
+            site_pk: Option<Option<i64>>,
+        }
+        let n = |b: &str| serde_json::from_value::<N>(Value::Object(merge(None, b.as_bytes()).unwrap())).unwrap().site_pk;
+        assert_eq!(n("{}"), None);
+        assert_eq!(n(r#"{"site_pk": null}"#), Some(None));
+        assert_eq!(n(r#"{"site_pk": ""}"#), Some(None));
+        assert_eq!(n(r#"{"site_pk": 3}"#), Some(Some(3)));
+        assert_eq!(n(r#"{"site_pk": "4"}"#), Some(Some(4)));
     }
 
     #[test]

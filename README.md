@@ -15,8 +15,10 @@ runtime, and uses **post-quantum cryptography only** for the VPN and LDAPS.
   (lockout after failed logins, deactivation = account lock), per-node read ACLs
 - **VPN**: OpenVPN with LDAP password + TOTP, session tokens for reconnects, fixed per-device IPs,
   per-user forwarding policy (users reach only the servers their groups allow)
-- **Compute/storage nodes**: Debian packages that configure LDAP logins, NFS homes/shares over a
-  WireGuard overlay and GPU monitoring
+- **Compute/storage nodes**: Debian packages that configure LDAP logins, NFS homes/shares (private
+  NFS network within a site, WireGuard overlay between sites), local scratch and GPU monitoring
+- **Lab admins**: `nfssudo` (fixed root file operations on their lab's NFS data), `sudo` on
+  lab-owned servers, package requests for shared servers
 - **SSO**: DARI is an OAuth2 / OpenID Connect provider (authorization code + PKCE, refresh token
   rotation, optional MFA with the VPN TOTP, consent, group restrictions)
 - **Admin UI**: users, groups, servers, NFS shares, OIDC clients, settings, bulk e-mail, logs
@@ -49,7 +51,8 @@ runtime, and uses **post-quantum cryptography only** for the VPN and LDAPS.
 | VPN (OpenVPN) | TLS 1.3, groups `X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024` only, ML-DSA-65 CA and server certificate, tls-crypt, AES-256-GCM / ChaCha20-Poly1305 |
 | LDAPS (:636) | TLS 1.3, same ML-KEM groups only, ML-DSA-65 CA and server certificate |
 | node ↔ DARI API | HTTPS; the node packages require ML-KEM key exchange (`curl --curves X25519MLKEM768:…`) |
-| NFS | inside WireGuard with a 256-bit pre-shared key per node pair (keys delivered over the ML-KEM API) |
+| NFS between sites | inside WireGuard with a 256-bit pre-shared key per node pair (keys delivered over the ML-KEM API) |
+| NFS within a site | plain NFS on the site's private NFS network (no encryption; keep that network physically private) |
 | web portal | Caddy negotiates X25519MLKEM768 with current browsers; the public certificate stays ECDSA (browsers do not support ML-DSA yet) |
 | OIDC ID tokens | RS256 (no relying party supports ML-DSA JOSE yet); transport is PQ |
 
@@ -192,8 +195,57 @@ Register the server in **Admin > Servers** (the API key is shown once), then ins
 - [storage-node/README.md](storage-node/README.md) — NFS exports to WireGuard overlay addresses
   only, `root_squash`
 
-Build the packages with `compute-node/build.sh` / `storage-node/build.sh`. Exports use
-`sec=sys`: root on a compute node can read every home, so do not give users root/sudo there.
+Build the packages with `compute-node/build.sh` / `storage-node/build.sh`. Both ship the
+`dari-node` helper (node ops executor, `nfssudo`, sudo audit forwarder).
+
+## Sites, NFS and lab admins
+
+**Sites** (Admin > Sites) are buildings with a private NFS network (e.g. `192.168.10.0/24`). A server
+gets a site and an NFS IP inside that subnet (Admin > Servers). Two servers are in the *same site*
+when both have the same site and an NFS IP; a server without a site (or without an NFS IP) is a site
+of its own.
+
+- Same site: NFS goes over the private network to the storage server's NFS IP, unencrypted.
+- Different sites: NFS goes over the WireGuard overlay (`WG_SUBNET`) with a PSK per pair. Tunnels
+  exist only for cross-site compute↔storage and storage↔storage pairs; a node with no cross-site
+  peer has no WireGuard interface.
+- `GET /api/node/config` gives each compute node the `address` (+ `same_site`) of every share it may
+  mount and of the dari-home server; `GET /api/storage/config` gives each storage server exactly the
+  matching clients: a share is exported only to compute nodes that mount it (share groups ∩ the
+  node's allowed groups, share server list), and **each home is exported separately**
+  (`<home_root>/<user>`) to just the compute nodes the user may log in to.
+- Export options: `rw,sync,no_subtree_check,root_squash,sec=sys,secure`, mountd `--manage-gids`.
+
+**Risk statement.** `sec=sys` trusts the client: root on a compute node can act as any uid whose files
+that node mounts. That is why exports are scoped per node, and why a lab-owned node (whose root is
+the lab's admins) only ever mounts its own lab's data plus the homes of users allowed on it. Do not
+give anyone root on a shared node.
+
+**Labs and lab admins.** A lab is a Linux group; its group admins (Admin > Group admins) are the lab
+admins. For each lab with at least one admin DARI keeps an LDAP group `labadm-<lab>` (gid
+90000–99999, members = the admins' Linux names); regular group names may not start with `labadm-`.
+A node that sees a lab also sees its `labadm-` group.
+
+- **nfssudo** (on compute nodes, lab admins only, no staff bypass): `nfssudo chown|chgrp|chmod|rm|takeover|fixperm [-R] …`
+  runs a fixed set of file operations as root **on the storage server**, only on entries whose group
+  is a lab the caller administers. On a lab-owned node only that lab counts. The password is checked
+  with an LDAP bind (ppolicy and rate limits apply); a grant lasts 5 minutes. `chown` targets must be
+  members of the entry's lab; `chmod` never sets setuid/sticky; `rm` never removes an export or home
+  root; `takeover` makes the caller the owner; `fixperm` sets group-setgid and the
+  `labadm-<lab>`/`<lab>` ACLs. Every request is logged (service "LabAdmin", Lab page).
+- **Owner lab** (Admin > Servers, compute only, must be one of the server's allowed groups): the
+  lab's admins get full `sudo` on that server (`%labadm-<lab> ALL=(ALL:ALL) ALL`, password via LDAP,
+  `log_output`); sudo use is forwarded to DARI as LabAdmin lines (best effort).
+- **Package requests** (shared compute servers, i.e. no owner lab): lab admins request
+  `apt install/remove` on servers their labs may use; staff approve or reject (Admin > Package
+  requests); the node applies approved requests with a simulated run first and refuses removals of
+  anything it did not install for a request, protected/essential packages and unsigned sources.
+- **Scratch**: every compute node has one local scratch directory (default `/scratch`, root:root
+  1777 like `/tmp`) with an optional age-based purge (days, 0 = never).
+- **Node ops**: work for nodes (`nfs.*`, `apt.*`, and `home.*` when a dari-home storage server is
+  configured) is queued in DARI; `dari-node ops` long-polls `GET /api/node/ops/next` and reports
+  results. Without a dari-home server the DARI agent keeps managing homes in `HOME_ROOT`; with one,
+  homes are created/renamed/archived (`<home_root>/.archive/`) by that storage node.
 
 ## Upgrading from DARI 1.x (Django)
 

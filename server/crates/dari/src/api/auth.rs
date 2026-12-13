@@ -204,7 +204,7 @@ pub async fn init(State(st): State<Shared>, Params(p): Params<InitP>) -> ApiResu
         .bind(&shell)
         .execute(&mut *tx)
         .await?;
-    jobs::enqueue(&mut *tx, jobs::AGENT, jobs::HOME_PROVISION, json!({ "user_id": user_id })).await?;
+    crate::nodeops::enqueue_home(&mut tx, crate::nodeops::HomeOp::Provision { user_id }).await?;
     jobs::regen_acl(&mut *tx).await?;
     let members: Vec<String> =
         sqlx::query_scalar("SELECT username FROM linux_group_members WHERE group_id = $1 ORDER BY username")
@@ -347,14 +347,7 @@ pub async fn login(
             .await?;
     }
     if u.linux_username.is_some() && u.provisioned_at.is_none() {
-        jobs::enqueue_unique(
-            &mut *tx,
-            jobs::AGENT,
-            jobs::HOME_PROVISION,
-            &format!("home.provision:{}", u.id),
-            json!({ "user_id": u.id }),
-        )
-        .await?;
+        crate::nodeops::enqueue_home(&mut tx, crate::nodeops::HomeOp::Provision { user_id: u.id }).await?;
     }
     if u.kind == "guest" {
         // Mirror the (possibly just re-hashed) password into ou=guests for VPN binds; creates the entry
@@ -726,7 +719,11 @@ pub async fn set_guest_password(conn: &mut PgConnection, st: &Shared, user_id: i
 pub async fn me(State(st): State<Shared>, Authed(s): Authed) -> ApiResult<Response> {
     let mut users = common::fetch_users(&st.pool, UserFilter::Id(s.user.id)).await?;
     let u = users.pop().ok_or_else(ApiError::unauthorized)?;
-    Ok(Json(u).into_response())
+    let mut conn = st.pool.acquire().await?;
+    let lab_admin = super::lab::is_lab_admin(&mut conn, &s.user).await?;
+    let mut v = serde_json::to_value(u).map_err(ApiError::internal)?;
+    v["lab_admin"] = Value::Bool(lab_admin);
+    Ok(Json(v).into_response())
 }
 
 #[derive(Deserialize)]

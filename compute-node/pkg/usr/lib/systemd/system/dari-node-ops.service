@@ -1,0 +1,16 @@
+[Unit]
+Description=DARI node ops executor (approved package requests)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/dari/api-key
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/dari/dari-node ops --role compute
+Restart=always
+RestartSec=10
+# apt runs here: no filesystem restrictions
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

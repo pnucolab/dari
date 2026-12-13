@@ -1,8 +1,12 @@
 #!/bin/bash
 # dari-storage-node: synchronise this storage node with DARI (run by dari-storage-update.timer
 # every minute and by the package's postinst).
-#  - WireGuard overlay to the compute (and other storage) nodes
-#  - NFS exports for the shares hosted here, only to WireGuard overlay addresses, root_squash
+#  - LDAP (nslcd + libnss-ldapd): users and groups for mountd --manage-gids and nfssudo/ownership
+#  - WireGuard overlay to nodes in other sites (none needed within a site)
+#  - NFS exports: each share to exactly the compute nodes that may mount it, each DARI home to
+#    exactly the compute nodes its user may log in to; sec=sys, root_squash, secure
+# Options: --repin-ca (replace the pinned LDAP CA with the one from DARI),
+#          --rotate-ldap-credential (request a new per-node LDAP password)
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 ROLE=storage  # used by common.sh
@@ -12,33 +16,75 @@ CONF=/etc/dari/storage-node.conf
 . /usr/lib/dari/storage/common.sh
 
 EXPORTS=/etc/exports.d/dari.exports
-DEFAULT_EXPORT_OPTIONS="rw,sync,no_subtree_check,root_squash,sec=sys"
+NFS_CONF_D=/etc/nfs.conf.d/dari.conf
+HOME_ROOT_FILE=/var/lib/dari/home-root   # read by dari-node ops (home.* and rm protection)
+FORCED_EXPORT_OPTIONS="root_squash,sec=sys,secure"
+DEFAULT_EXPORT_OPTIONS="rw,sync,no_subtree_check,$FORCED_EXPORT_OPTIONS"
+
+repin_ca=0 rotate=0
+for arg in "$@"; do
+    case "$arg" in
+        --repin-ca) repin_ca=1 ;;
+        --rotate-ldap-credential) rotate=1 ;;
+        *) die "unknown option $arg" ;;
+    esac
+done
 
 exec 9>/run/dari-storage-sync.lock
 flock -n 9 || exit 0
 
 load_api || exit 0          # not configured yet
+
+# --- LDAP (all DARI users and groups >= 70000 are visible to storage nodes) --------------------
+if NODE_CFG=$(api_json GET /node/config); then
+    ldap_sync "$NODE_CFG" "$repin_ca" "$rotate"
+    cfg_mtu=$(jq -r '.wg_mtu // empty | tostring' <<< "$NODE_CFG")
+else
+    log "node config unavailable; LDAP configuration unchanged"
+    cfg_mtu=""
+fi
+
 CFG=$(api_json GET /storage/config) || exit 1
 
-wg_sync || { log "WireGuard sync failed; keeping the current exports"; exit 1; }
+# --- mountd: resolve the client users' groups on the server (sec=sys carries at most 16) --------
+mkdir -p /etc/nfs.conf.d
+if write_if_changed "$NFS_CONF_D" 644 "# managed by dari-storage-node
+[mountd]
+manage-gids=y"; then
+    systemctl restart nfs-mountd.service 2>/dev/null || systemctl restart nfs-server.service 2>/dev/null || true
+    log "mountd: manage-gids enabled"
+fi
+
+wg_sync "$cfg_mtu" || { log "WireGuard sync failed; keeping the current exports"; exit 1; }
 
 options=$(conf_get export_options "$DEFAULT_EXPORT_OPTIONS")
 [[ "$options" =~ ^[A-Za-z0-9=,_-]+$ ]] || die "invalid export_options in $CONF"
-# never export without root squashing or from unprivileged ports
-options=$(tr ',' '\n' <<< "$options" | grep -vxE 'no_root_squash|insecure|root_squash' | paste -sd, -)
-options="${options:+$options,}root_squash"
+# never without root squashing, from unprivileged ports or with another security flavour
+options=$(tr ',' '\n' <<< "$options" | grep -vxE 'no_root_squash|insecure|secure|root_squash|sec=.*' | paste -sd, -)
+options="${options:+$options,}$FORCED_EXPORT_OPTIONS"
 
-# export_line <path> <ip>... -> "<path> <overlay ip>(<options>) ..." (empty if no valid client)
+# export_line <path> <address:same_site>... -> "<path> <ip>(<options>) ..." (empty if no valid
+# client). same_site is true/false, or empty for a DARI that does not send it yet.
 export_line() {
-    local path=$1 line="" ip overlay
+    local path=$1 line="" c ip same addr
     shift
-    for ip in "$@"; do
-        overlay=$(to_overlay "$ip") || { log "export $path: $ip is not a WireGuard peer, skipped"; continue; }
-        [[ " $line " == *" $overlay("* ]] && continue
-        line+=" $overlay($options)"
+    for c in "$@"; do
+        ip=${c%%:*}
+        same=${c#*:}
+        [ -z "$same" ] || valid_bool "$same" || { log "export $path: invalid client entry, skipped"; continue; }
+        addr=$(nfs_address "$ip" "$same") || { log "export $path: $ip is not reachable for NFS (no WireGuard peer), skipped"; continue; }
+        [[ " $line " == *" $addr("* ]] && continue
+        line+=" $addr($options)"
     done
     [ -n "$line" ] && printf '%s%s\n' "$path" "$line"
     return 0
+}
+
+# clients of export i: "address:same_site" per client (legacy: allowed_ips without a flag)
+clients_of() { # <jq path of the export object>
+    jq -r "$1 | if (.clients | type) == \"array\" then
+                 .clients[] | \"\(.address // \"\" | tostring):\(if has(\"same_site\") then (.same_site | tostring) else \"\" end)\"
+               else (.allowed_ips // [])[]? | \"\(tostring):\" end" <<< "$CFG"
 }
 
 content="# Managed by dari-storage-node - do not edit (regenerated every minute)"
@@ -47,14 +93,35 @@ n=$(jq -r '(.exports // []) | if type == "array" then length else 0 end' <<< "$C
 for ((i = 0; i < n; i++)); do
     path=$(jq -r ".exports[$i].path // empty" <<< "$CFG")
     valid_path "$path" || { log "skipping export $i: invalid path"; continue; }
-    mapfile -t ips < <(jq -r ".exports[$i].allowed_ips // [] | if type == \"array\" then .[] else empty end | tostring" <<< "$CFG")
-    line=$(export_line "${path%/}" "${ips[@]}")
+    mapfile -t clients < <(clients_of ".exports[$i]")
+    line=$(export_line "${path%/}" "${clients[@]}")
     [ -n "$line" ] && { content+=$'\n'"$line"; count=$((count + 1)); }
 done
+
+# DARI homes: one export per user home, to the compute nodes the user may log in to
 if [ "$(jq -r '.dari_home // false' <<< "$CFG")" = true ]; then
-    mapfile -t ips < <(jq -r '.dari_home_ips // [] | if type == "array" then .[] else empty end | tostring' <<< "$CFG")
-    line=$(export_line /dari-home "${ips[@]}")
-    [ -n "$line" ] && { content+=$'\n'"$line"; count=$((count + 1)); }
+    home_root=$(jq -r '.home_root // "/dari-home"' <<< "$CFG")
+    home_root=${home_root%/}
+    valid_path "$home_root" || die "invalid home_root from API"
+    mkdir -p "$(dirname "$HOME_ROOT_FILE")"
+    write_if_changed "$HOME_ROOT_FILE" 644 "$home_root" || true
+    if [ ! -d "$home_root" ]; then
+        mkdir -p "$home_root"
+        chmod 755 "$home_root"
+        log "created home root $home_root"
+    fi
+    h=$(jq -r '(.homes // []) | if type == "array" then length else 0 end' <<< "$CFG")
+    for ((i = 0; i < h; i++)); do
+        user=$(jq -r ".homes[$i].username // empty" <<< "$CFG")
+        valid_username "$user" || { log "skipping home $i: invalid user name"; continue; }
+        # provisioned by the home.provision op; exported from the next run on
+        [ -d "$home_root/$user" ] && [ ! -L "$home_root/$user" ] || continue
+        mapfile -t clients < <(clients_of ".homes[$i]")
+        line=$(export_line "$home_root/$user" "${clients[@]}")
+        [ -n "$line" ] && { content+=$'\n'"$line"; count=$((count + 1)); }
+    done
+else
+    rm -f "$HOME_ROOT_FILE"
 fi
 
 mkdir -p /etc/exports.d

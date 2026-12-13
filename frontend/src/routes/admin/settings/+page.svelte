@@ -53,6 +53,14 @@
         const formdata = new FormData(event.currentTarget);
         const body = toObject(formdata);
 
+        // WireGuard MTU: empty = node default (1420)
+        const mtu = String(body.wg_mtu ?? '').trim();
+        if (mtu !== '' && !(/^\d+$/.test(mtu) && Number(mtu) >= 1280 && Number(mtu) <= 8920)) {
+            error = i18n.t('common.error.invalid_wg_mtu');
+            return;
+        }
+        body.wg_mtu = mtu;
+
         // the logo is sent as a data URL only when a new file was chosen
         const logo = formdata.get('logo');
         delete body.logo;
@@ -123,6 +131,11 @@
             <div class="grid gap-2 mb-5">
                 <Label>{i18n.t('admin.settings.allowed_domains')}</Label>
                 <Input type="text" name="allowed_email_domains" value={defaults.allowed_email_domains} />
+            </div>
+            <div class="grid gap-2 mb-5">
+                <Label>{i18n.t('admin.settings.wg_mtu')}</Label>
+                <Input type="number" name="wg_mtu" min="1280" max="8920" step="1" placeholder="1420" value={defaults.wg_mtu ?? ''} class="max-w-48" />
+                <p class="text-sm text-gray-500">{i18n.t('admin.settings.wg_mtu_hint')}</p>
             </div>
             {#if success}
             <Alert class="mb-4" color="green" dismissable onclose={() => success = false}>{i18n.t('admin.settings.saved')}</Alert>

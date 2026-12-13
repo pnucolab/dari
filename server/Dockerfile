@@ -12,13 +12,16 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/dari/Cargo.toml crates/dari/Cargo.toml
 COPY crates/dari-oidc/Cargo.toml crates/dari-oidc/Cargo.toml
-RUN mkdir -p crates/dari/src crates/dari-oidc/src \
+# other workspace members (only their manifests and stub targets: this image builds `-p dari`)
+COPY crates/dari-node/Cargo.toml crates/dari-node/Cargo.toml
+RUN mkdir -p crates/dari/src crates/dari-oidc/src crates/dari-node/src \
     && echo 'fn main() {}' > crates/dari/src/main.rs \
-    && touch crates/dari-oidc/src/lib.rs \
+    && touch crates/dari-oidc/src/lib.rs crates/dari-node/src/lib.rs \
+    && echo 'fn main() {}' > crates/dari-node/src/main.rs \
     && TARGET=$(rustc -vV | sed -n 's/^host: //p') \
     && RUSTFLAGS="-C target-feature=+crt-static" \
        cargo build --release --locked --target "$TARGET" -p dari \
-    && rm -rf crates/dari/src crates/dari-oidc/src
+    && rm -rf crates/dari/src crates/dari-oidc/src crates/dari-node/src
 
 # Real sources (touch so cargo rebuilds the workspace crates over the stubs)
 COPY crates crates

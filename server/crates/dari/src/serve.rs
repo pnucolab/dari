@@ -70,6 +70,10 @@ async fn ldap_bootstrap(st: Shared) {
     if let Err(e) = ldapsync::sync_guests(&st.pool, &st.ldap).await {
         tracing::warn!("LDAP guest sync failed: {e:#}");
     }
+    match crate::labadm::resync(&st.pool, &st.ldap).await {
+        Ok((n, d)) => tracing::info!("labadm groups synced: {n} labs, {d} stale groups deleted"),
+        Err(e) => tracing::warn!("labadm group sync failed: {e:#}"),
+    }
     if let Err(e) = jobs::regen_acl(&st.pool).await {
         tracing::warn!("cannot enqueue ACL regeneration: {e}");
     }
@@ -108,6 +112,8 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     tokio::spawn(jobs::run_worker(pool.clone(), jobs::SERVE, move |job| handle_serve_job(worker_state.clone(), job)));
     tokio::spawn(scheduler(state.clone()));
     tokio::spawn(housekeeping(state.clone()));
+    tokio::spawn(crate::nodeops::listen(pool.clone(), state.node_ops.clone()));
+    tokio::spawn(crate::nodeops::maintenance(pool.clone()));
 
     let app = web::app(state);
     let listener = tokio::net::TcpListener::bind(listen).await.with_context(|| format!("binding {listen}"))?;

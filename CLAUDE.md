@@ -60,6 +60,14 @@ Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend 
 3. **Jobs**: table `jobs` (queues `serve`/`agent`, `FOR UPDATE SKIP LOCKED`, `NOTIFY dari_jobs`).
    Agent job kinds: `home.provision`, `home.rename`, `home.archive_remove`, `home.transfer`,
    `vpn.write_secret`, `vpn.revoke`, `vpn.policy_sync`, `lifecycle.daily`, `totp.import`.
+   Home ops go through `nodeops::enqueue_home`: agent job when no dari-home server is set, otherwise
+   a node op for that storage server (self-contained payload incl. `home_root`).
+   **Node ops** (table `node_ops`, trigger `NOTIFY dari_node_ops '<server id>'`, executed by
+   `dari-node ops` on the node): `nfs.chown|chgrp|chmod|rm|takeover|fixperm` (storage),
+   `home.provision|rename|archive_remove|transfer` (dari-home storage), `apt.install|remove`
+   (compute). `GET /api/node/ops/next?wait=25` (long poll; serve forwards NOTIFYs to waiters via a
+   broadcast channel), `POST /api/node/ops/result`; stale `running` ops (>15 min) re-queued once,
+   then failed (`nodeops::maintenance`).
 4. **VPN**: auth-pam plugin → PAM (`vpn/pam.d/openvpn`): `pam_exec` `vpn/scripts/ldap-auth.sh`
    (ldapwhoami bind as `cn=<user>,ou=users`, on rc 49/32 retried as `cn=<user>,ou=guests`, over
    ldapi) + `pam_google_authenticator` (`/etc/qr/<user>`, root
@@ -73,12 +81,28 @@ Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend 
    guest ID (`api::common::vpn_name` / `VPN_NAME_SQL`); guests reach only servers without group
    restriction.
 6. **Nodes**: `compute-node/` and `storage-node/` Debian packages call `GET /api/node/config`,
-   `POST /api/node/ldap-credential`, `POST /api/node/wireguard`, `GET /api/storage/config` with
-   `Authorization: Bearer <key>`; NFS only over the WireGuard overlay (`WG_SUBNET`, PSK per pair).
+   `POST /api/node/ldap-credential`, `POST /api/node/wireguard`, `GET /api/storage/config`, the
+   node ops and nfssudo endpoints with `Authorization: Bearer <key>`.
+   **Sites** (`sites`, `servers.site_id/nfs_ip`): `topology::same_site` = same site and both have an
+   NFS IP → NFS over the private NFS network; otherwise over WireGuard (`WG_SUBNET`, PSK per pair).
+   WireGuard peers only for cross-site compute↔storage / storage↔storage pairs (same-site PSKs are
+   deleted). All addressing/visibility lives in `topology.rs` (one rule for node config, storage
+   exports, per-user home exports and nfssudo path mapping). NFS is `sec=sys,root_squash`.
 7. **Client IP**: Caddy sets `X-Forwarded-For` to `{client_ip}`; dari trusts it only from
    `TRUSTED_PROXIES` (default `caddy`).
 8. **CSRF**: every non-GET `/api/*` request needs header `X-DARI-CSRF: 1` and, if present, an
    `Origin` equal to `PUBLIC_URL`.
+9. **Labs**: lab = linux group, lab admins = `group_admins`. `labadm.rs` keeps LDAP posixGroups
+   `labadm-<lab>` (gid 90000–99999 in `linux_groups.labadm_gid`, memberUid = admins' Linux names) in
+   sync on groupadmin changes, group rename/delete, user rename/removal/transfer, resync and serve
+   start. Regular group names must not start with `labadm-`. Node ACLs show `labadm-<lab>` with
+   `<lab>`. `servers.lab_group_id` = owner lab (compute; must be an allowed group) → node writes
+   sudoers for `%labadm-<lab>`. nfssudo (`api/node.rs`): `POST /api/node/nfssudo/auth` (LDAP bind,
+   5-min grant in `nfssudo_sessions`), `POST/GET /api/node/nfssudo/op`, `GET /api/node/nfssudo/log`;
+   allowed gids = admin labs ∩ owner lab (ceiling); no staff bypass; guests never.
+   Audit lines: `logs.service = 'LabAdmin'` with `logs.lab_ids` (`db::add_lab_log`);
+   `POST /api/node/audit` (owner-lab sudo). Package requests: `api/lab.rs` (`/api/package-requests*`,
+   `/api/lab/mine`, `/api/lab/activity`), approval enqueues `apt.<action>`.
 
 ### Data flow
 - **Registration**: `/api/register` → users row + LDAP entry (`{ARGON2}`) → agent job
@@ -100,9 +124,14 @@ Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend 
 - `api/` — REST handlers (same paths/JSON shapes as the old Django API, see the plan), `web/` —
   sessions, CSRF, rate limits, client IP, param merging (query + JSON body)
 - `ldap.rs`, `ldapsync.rs`, `acl.rs` — LDAP over ldapi, resync, ACL builder
+- `topology.rs` (sites, addressing, export visibility, nfssudo path mapping), `labadm.rs`,
+  `nodeops.rs` (node ops queue), `api/node.rs` (node ops, nfssudo, audit), `api/lab.rs` (lab page,
+  package requests); sites CRUD in `api/servers.rs`
 - `agent/` — privileged job runner (`home.rs`, `vpn.rs`); `jobs.rs` — queue
 - `legacy.rs` — one-time import of the Django tables (moved to schema `legacy` afterwards)
 - `crypto.rs`, `totp.rs`, `validate.rs`, `mail.rs`, `config.rs` (env vars)
+- `crates/dari-node/` — node helper binary (`nfssudo`, `dari-node ops|labd|sudo-forward`), built
+  by the node packages; `server/Dockerfile` builds only `-p dari`
 - `crates/dari-oidc/` — OAuth2/OIDC provider (authorize, token, keys, discovery); keep the public
   API of `lib.rs`/`identity.rs` stable
 - Migrations: `crates/*/migrations/*.sql` (sqlx, embedded)
@@ -168,10 +197,14 @@ vpn: `VPN_SUBNET`, `VPN_PUSH_ROUTES`, `VPN_NAT_HOSTS`, `VPN_SESSION_LIFETIME` (4
 `VPN_SESSION_RENEWAL` (3600), `VPN_MAX_DEVICES` (5), `VPN_CERT_RENEW_DAYS`.
 caddy: `SITE_DOMAIN`, `SITE_ALIASES`, `CADDY_GLOBAL_OPTIONS`, `CADDY_TRUSTED_PROXIES`.
 
+### Settings keys (table `settings`)
+`dari_home_server` (storage server id), `dari_home_root` (export root of homes, default
+`/dari-home`), `wg_mtu` (optional, 1280–8920, sent to nodes), plus branding/SMTP/defaults.
+
 ### LDAP layout
 - `ou=users` (`cn=<user>`, posixAccount + inetOrgPerson, uid/gid ≥ 70000), `ou=guests`
   (`cn=guest<N>`, inetOrgPerson only: VPN binds of guests, invisible to nodes), `ou=groups`
-  (posixGroup, `memberUid`), `ou=nodes` (`cn=node-<server id>` service accounts),
+  (posixGroup, `memberUid`; also `labadm-<lab>` with gid 90000–99999), `ou=nodes` (`cn=node-<server id>` service accounts),
   `ou=policies` (`cn=default` ppolicy)
 - Limits: unlimited size for the peercred identities and `ou=nodes` (frontend default 500)
 - `olcPasswordHash {ARGON2}`; modules `back_mdb`, `ppolicy`, `argon2`

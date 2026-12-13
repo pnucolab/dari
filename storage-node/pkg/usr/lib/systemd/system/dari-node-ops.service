@@ -1,0 +1,22 @@
+[Unit]
+Description=DARI node ops executor (nfssudo operations, home directories)
+After=network-online.target nfs-server.service
+Wants=network-online.target
+ConditionPathExists=/etc/dari/api-key
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/dari/dari-node ops --role storage
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

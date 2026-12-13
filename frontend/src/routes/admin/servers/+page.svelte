@@ -12,13 +12,14 @@
         Input,
         Button,
         Alert,
+        Select,
         Icon,
     } from '#lib/components/ui/index.js';
     import GroupSelector from '#lib/components/GroupSelector.svelte';
     import { get } from '#lib/translations.js';
     import { get as apiGet, post, del, qs } from '#lib/api.js';
     import { errorText } from '#lib/errors.js';
-    import { validIp } from '#lib/utils.js';
+    import { validIp, ipInCidr, validScratchDir } from '#lib/utils.js';
 
     import { onMount, onDestroy } from 'svelte';
 
@@ -27,6 +28,7 @@
     let servers = $state(null);
     let stats = $state({});
     let allGroups = $state([]);
+    let sites = $state([]);
     let refreshInterval;
 
     let addServerType = $state('compute');
@@ -38,6 +40,16 @@
     let editIp = $state('');
     let editPort = $state('');
     let editAllowedGroups = $state([]);
+    /** @type {number | ''} */
+    let editSitePk = $state('');
+    let editNfsIp = $state('');
+    /** @type {number | ''} owner lab (compute only) */
+    let editLabPk = $state('');
+    /** the edited server's owner lab as loaded (kept selectable while the groups load) */
+    let originalLab = $state(null);
+    let editScratchDir = $state('/scratch');
+    /** @type {number | string | null} */
+    let editPurgeDays = $state(0);
     /** @type {string | null} translated error message */
     let formError = $state(null);
 
@@ -88,6 +100,7 @@
     onMount(() => {
         refreshServers();
         refreshGroups();
+        refreshSites();
         refreshStats();
         refreshInterval = setInterval(refreshStats, 5000);
     });
@@ -111,6 +124,11 @@
         if (response.ok) allGroups = response.data;
     }
 
+    async function refreshSites() {
+        const response = await apiGet('sites');
+        if (response.ok) sites = response.data;
+    }
+
     async function deleteServer(pk) {
         await del(`server${qs({ pk })}`);
         refreshServers();
@@ -124,6 +142,12 @@
         editIp = '';
         editPort = '';
         editAllowedGroups = [];
+        editSitePk = '';
+        editNfsIp = '';
+        editLabPk = '';
+        originalLab = null;
+        editScratchDir = '/scratch';
+        editPurgeDays = 0;
         formError = null;
         serverModal = true;
     }
@@ -136,6 +160,12 @@
         editIp = server.ip;
         editPort = server.port || '';
         editAllowedGroups = server.allowed_groups ? [...server.allowed_groups] : [];
+        editSitePk = server.site_pk ?? '';
+        editNfsIp = server.nfs_ip ?? '';
+        editLabPk = server.lab_group_pk ?? '';
+        originalLab = server.lab_group_pk != null ? { pk: server.lab_group_pk, name: server.lab_group ?? '' } : null;
+        editScratchDir = server.scratch_dir || '/scratch';
+        editPurgeDays = server.scratch_purge_days ?? 0;
         formError = null;
         serverModal = true;
     }
@@ -159,6 +189,29 @@
             formError = i18n.t('admin.servers.error_port');
             return;
         }
+        const nfsIp = editNfsIp.trim();
+        if (nfsIp !== '') {
+            if (!validIp(nfsIp)) {
+                formError = i18n.t('common.error.invalid_ip');
+                return;
+            }
+            if (!selectedSite || ipInCidr(nfsIp, selectedSite.nfs_subnet) === false) {
+                formError = i18n.t('common.error.nfs_ip_not_in_site');
+                return;
+            }
+        }
+        const scratchDir = editScratchDir.trim();
+        const purgeDays = Number(editPurgeDays === '' || editPurgeDays === null ? 0 : editPurgeDays);
+        if (addServerType === 'compute') {
+            if (!validScratchDir(scratchDir)) {
+                formError = i18n.t('common.error.invalid_scratch_dir');
+                return;
+            }
+            if (!(Number.isInteger(purgeDays) && purgeDays >= 0 && purgeDays <= 3650)) {
+                formError = i18n.t('common.error.invalid_purge_days');
+                return;
+            }
+        }
 
         const body = {
             domainname,
@@ -167,6 +220,14 @@
             allowed_groups: addServerType === 'compute' ? editAllowedGroups.join(', ') : '',
         };
         if (addServerType === 'compute' && port !== undefined) body.port = port;
+        body.site_pk = editSitePk === '' ? null : Number(editSitePk);
+        body.nfs_ip = nfsIp;
+        if (addServerType === 'compute') {
+            // an owner lab that is no longer among the allowed groups is cleared
+            body.lab_group_pk = selectedLab ? Number(selectedLab.pk) : null;
+            body.scratch_dir = scratchDir;
+            body.scratch_purge_days = purgeDays;
+        }
         if (serverModifying) body.pk = Number(editPk);
 
         const response = await post('server', body);
@@ -181,6 +242,16 @@
             showApiKey(response.data.api_key);
         }
     }
+
+    let selectedSite = $derived(editSitePk === '' ? null : sites.find(site => Number(site.pk) === Number(editSitePk)) ?? null);
+    // owner lab candidates: the groups the server is restricted to
+    let labOptions = $derived(editAllowedGroups.map(name => {
+        const group = allGroups.find(g => g.name === name);
+        if (group) return { pk: group.pk, name: group.name };
+        return originalLab && originalLab.name === name ? originalLab : null;
+    }).filter(g => g !== null));
+    let selectedLab = $derived(editLabPk === '' ? null : labOptions.find(g => Number(g.pk) === Number(editLabPk)) ?? null);
+    let nfsIpOutside = $derived(selectedSite !== null && editNfsIp.trim() !== '' && ipInCidr(editNfsIp.trim(), selectedSite.nfs_subnet) === false);
 
     let computeServers = $derived(servers ? servers.filter(s => s.server_type === 'compute') : null);
     let storageServers = $derived(servers ? servers.filter(s => s.server_type === 'storage') : null);
@@ -213,6 +284,55 @@
             </Label>
         </div>
         {/if}
+        <div class="flex gap-3 mb-3">
+            <Label class="w-full space-y-2">
+                <span>{i18n.t('admin.servers.site')}</span>
+                <Select name="site_pk" bind:value={editSitePk}>
+                    <option value="">{i18n.t('admin.servers.no_site')}</option>
+                    {#each sites as site (site.pk)}
+                    <option value={site.pk}>{site.name} ({site.nfs_subnet})</option>
+                    {/each}
+                </Select>
+            </Label>
+            <Label class="w-full space-y-2">
+                <span>{i18n.t('admin.servers.nfs_ip')}</span>
+                <Input type="text" name="nfs_ip" bind:value={editNfsIp} placeholder={selectedSite ? selectedSite.nfs_subnet.replace(/\/\d+$/, '') : ''} disabled={editSitePk === '' && editNfsIp === ''} />
+            </Label>
+        </div>
+        <p class="text-sm {nfsIpOutside ? 'text-red-600' : 'text-gray-500'}">{selectedSite ? i18n.t('admin.servers.nfs_ip_hint', { subnet: selectedSite.nfs_subnet }) : i18n.t('admin.servers.no_site_hint')}</p>
+        {#if addServerType === 'compute'}
+        <div class="mb-3">
+            <Label class="w-full space-y-2">
+                <span>{i18n.t('admin.servers.owner_lab')}</span>
+                <Select name="lab_group_pk" bind:value={editLabPk} disabled={labOptions.length === 0 && editLabPk === ''}>
+                    <option value="">{i18n.t('admin.servers.no_owner_lab')}</option>
+                    {#each labOptions as lab (lab.pk)}
+                    <option value={lab.pk}>{lab.name}</option>
+                    {/each}
+                </Select>
+            </Label>
+            <p class="mt-2 text-sm text-gray-500">{labOptions.length === 0 ? i18n.t('admin.servers.owner_lab_needs_groups') : i18n.t('admin.servers.owner_lab_hint')}</p>
+            {#if selectedLab}
+            <Alert color="red" class="mt-3">
+                <p class="font-semibold">{i18n.t('admin.servers.owner_lab_warning_title')}</p>
+                <p class="mt-1">{i18n.t('admin.servers.owner_lab_warning', { lab: selectedLab.name })}</p>
+            </Alert>
+            {:else if editLabPk !== ''}
+            <Alert color="yellow" class="mt-3">{i18n.t('admin.servers.owner_lab_dropped')}</Alert>
+            {/if}
+        </div>
+        <div class="flex gap-3 mb-3">
+            <Label class="w-full space-y-2">
+                <span>{i18n.t('admin.servers.scratch_dir')}</span>
+                <Input type="text" name="scratch_dir" bind:value={editScratchDir} placeholder="/scratch" />
+            </Label>
+            <Label class="space-y-2" style="min-width:160px">
+                <span>{i18n.t('admin.servers.scratch_purge_days')}</span>
+                <Input type="number" name="scratch_purge_days" min="0" max="3650" step="1" bind:value={editPurgeDays} />
+            </Label>
+        </div>
+        <p class="text-sm text-gray-500">{i18n.t('admin.servers.scratch_hint')}</p>
+        {/if}
         <p class="text-sm text-gray-500">{i18n.t('admin.servers.hint')}</p>
         <div class="mb-5">
             {#if formError}
@@ -240,6 +360,8 @@
                 <TableHeadCell>IP</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.ssh_port')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.allowed_groups')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.servers.site')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.servers.owner_lab')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.api_key')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.temperature')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.cpu')}</TableHeadCell>
@@ -249,11 +371,11 @@
             <TableBody class="divide-y">
                 {#if !computeServers}
                 <TableBodyRow>
-                    <TableBodyCell colspan="9" class="text-center">{i18n.t('admin.servers.loading')}</TableBodyCell>
+                    <TableBodyCell colspan="11" class="text-center">{i18n.t('admin.servers.loading')}</TableBodyCell>
                 </TableBodyRow>
                 {:else if computeServers.length === 0}
                 <TableBodyRow>
-                    <TableBodyCell colspan="9" class="text-center">{i18n.t('admin.servers.no_compute')}</TableBodyCell>
+                    <TableBodyCell colspan="11" class="text-center">{i18n.t('admin.servers.no_compute')}</TableBodyCell>
                 </TableBodyRow>
                 {:else}
                 {#each computeServers as server}
@@ -262,6 +384,14 @@
                     <TableBodyCell>{server.ip}</TableBodyCell>
                     <TableBodyCell>{server.port || '-'}</TableBodyCell>
                     <TableBodyCell>{server.allowed_groups && server.allowed_groups.length > 0 ? server.allowed_groups.join(', ') : i18n.t('common.all')}</TableBodyCell>
+                    <TableBodyCell>{@render siteCell(server)}</TableBodyCell>
+                    <TableBodyCell>
+                        {#if server.lab_group}
+                        <span class="rounded bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700" title={i18n.t('admin.servers.owner_lab_sudo_title')}>{server.lab_group}</span>
+                        {:else}
+                        <span class="text-gray-400">{i18n.t('admin.servers.shared')}</span>
+                        {/if}
+                    </TableBodyCell>
                     <TableBodyCell><span class="text-xs">{server.has_api_key ? '••••••••' : '-'}</span></TableBodyCell>
                     {#if stats[server.pk]}
                     <TableBodyCell>{stats[server.pk].t}</TableBodyCell>
@@ -292,6 +422,7 @@
             <TableHead>
                 <TableHeadCell>{i18n.t('admin.servers.domainname')}</TableHeadCell>
                 <TableHeadCell>IP</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.servers.site')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.api_key')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.temperature')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.cpu')}</TableHeadCell>
@@ -301,17 +432,18 @@
             <TableBody class="divide-y">
                 {#if !storageServers}
                 <TableBodyRow>
-                    <TableBodyCell colspan="7" class="text-center">{i18n.t('admin.servers.loading')}</TableBodyCell>
+                    <TableBodyCell colspan="8" class="text-center">{i18n.t('admin.servers.loading')}</TableBodyCell>
                 </TableBodyRow>
                 {:else if storageServers.length === 0}
                 <TableBodyRow>
-                    <TableBodyCell colspan="7" class="text-center">{i18n.t('admin.servers.no_storage')}</TableBodyCell>
+                    <TableBodyCell colspan="8" class="text-center">{i18n.t('admin.servers.no_storage')}</TableBodyCell>
                 </TableBodyRow>
                 {:else}
                 {#each storageServers as server}
                 <TableBodyRow>
                     <TableBodyCell>{server.domainname}</TableBodyCell>
                     <TableBodyCell>{server.ip}</TableBodyCell>
+                    <TableBodyCell>{@render siteCell(server)}</TableBodyCell>
                     <TableBodyCell><span class="text-xs">{server.has_api_key ? '••••••••' : '-'}</span></TableBodyCell>
                     {#if stats[server.pk]}
                     <TableBodyCell>{stats[server.pk].t}</TableBodyCell>
@@ -334,6 +466,15 @@
         </Table>
     </Card>
 </div>
+
+{#snippet siteCell(server)}
+    {#if server.site_name}
+    <div>{server.site_name}</div>
+    {#if server.nfs_ip}<div class="text-xs text-gray-400">{server.nfs_ip}</div>{/if}
+    {:else}
+    <span class="text-gray-400">-</span>
+    {/if}
+{/snippet}
 
 <Modal bind:open={apiKeyModal} size="sm" autoclose={false} dismissable={false}>
     <h3 class="mb-4 text-xl font-medium text-gray-900 dark:text-white">{i18n.t('admin.servers.api_key')}</h3>

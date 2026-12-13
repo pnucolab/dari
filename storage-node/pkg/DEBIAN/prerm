@@ -1,19 +1,30 @@
 #!/bin/bash
 set -e
 
+NSSWITCH_BACKUP=/etc/nsswitch.conf.dari-backup
+
 case "$1" in
     remove|purge)
         systemctl stop dari-storage-update.timer 2>/dev/null || true
         systemctl disable dari-storage-update.timer 2>/dev/null || true
         systemctl stop dari-storage-update.service 2>/dev/null || true
+        systemctl stop dari-node-ops.service 2>/dev/null || true
+        systemctl disable dari-node-ops.service 2>/dev/null || true
 
-        rm -f /etc/exports.d/dari.exports
+        rm -f /etc/exports.d/dari.exports /etc/nfs.conf.d/dari.conf
         exportfs -ra 2>/dev/null || true
+        systemctl restart nfs-mountd.service 2>/dev/null || true
 
         systemctl stop wg-quick@dari 2>/dev/null || true
         systemctl disable wg-quick@dari 2>/dev/null || true
         systemctl disable dari-storage-guard.service 2>/dev/null || true
         nft delete table inet dari_guard 2>/dev/null || true
+
+        if [ -f "$NSSWITCH_BACKUP" ]; then
+            cp "$NSSWITCH_BACKUP" /etc/nsswitch.conf
+            rm -f "$NSSWITCH_BACKUP"
+        fi
+        systemctl restart nslcd 2>/dev/null || true
 
         systemctl daemon-reload 2>/dev/null || true
         echo "dari-storage-node removed."

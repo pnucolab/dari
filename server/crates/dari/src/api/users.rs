@@ -205,7 +205,9 @@ pub async fn patch_user(State(st): State<Shared>, Admin(me): Admin, Params(p): P
                 let members = super::groups::members_of(&mut tx, gid_id).await?;
                 st.ldap.upsert_group(&gname, gid, &members).await?;
             }
-            jobs::enqueue(&mut *tx, jobs::AGENT, jobs::HOME_RENAME, json!({ "old": old.username, "new": new_name }))
+            let labs = crate::labadm::labs_of_user(&mut tx, u.id).await?;
+            crate::labadm::sync_labs(&mut tx, &st.ldap, labs).await?;
+            crate::nodeops::enqueue_home(&mut tx, crate::nodeops::HomeOp::Rename { old: old.username.clone(), new: new_name.clone() })
                 .await?;
             // VPN secret file follows the Linux name
             let has_vpn: bool = sqlx::query_scalar(
@@ -222,7 +224,7 @@ pub async fn patch_user(State(st): State<Shared>, Admin(me): Admin, Params(p): P
             st.ldap.upsert_user(&ldap_user, None, false).await?;
         }
         if new.uid != old.uid || new.gid != old.gid {
-            jobs::enqueue(&mut *tx, jobs::AGENT, jobs::HOME_PROVISION, json!({ "user_id": u.id })).await?;
+            crate::nodeops::enqueue_home(&mut tx, crate::nodeops::HomeOp::Provision { user_id: u.id }).await?;
         }
         acct = Some(new);
         acl_changed = true;
@@ -283,7 +285,7 @@ pub async fn patch_user(State(st): State<Shared>, Admin(me): Admin, Params(p): P
             if let Some(a) = &acct {
                 st.ldap.unlock(&a.username).await?;
                 if a.provisioned_at.is_none() {
-                    jobs::enqueue(&mut *tx, jobs::AGENT, jobs::HOME_PROVISION, json!({ "user_id": u.id })).await?;
+                    crate::nodeops::enqueue_home(&mut tx, crate::nodeops::HomeOp::Provision { user_id: u.id }).await?;
                 }
             }
             if !u.is_active {
@@ -524,11 +526,9 @@ pub async fn transfer(State(st): State<Shared>, Admin(me): Admin, Params(p): Par
     if let Some(fa) = &from_acct {
         if let Some(ta) = &to_acct {
             let gid = fa.gid.ok_or_else(|| ApiError::conflict("no_primary_group"))?;
-            jobs::enqueue(
-                &mut *tx,
-                jobs::AGENT,
-                jobs::HOME_TRANSFER,
-                json!({ "from": fa.username, "to": ta.username, "uid": fa.uid, "gid": gid }),
+            crate::nodeops::enqueue_home(
+                &mut tx,
+                crate::nodeops::HomeOp::Transfer { from: fa.username.clone(), to: ta.username.clone(), uid: fa.uid, gid },
             )
             .await?;
             sqlx::query("DELETE FROM linux_group_members WHERE username = $1").bind(&ta.username).execute(&mut *tx).await?;
@@ -551,6 +551,10 @@ pub async fn transfer(State(st): State<Shared>, Admin(me): Admin, Params(p): Par
         }
         jobs::enqueue(&mut *tx, jobs::AGENT, jobs::VPN_WRITE_SECRET, json!({ "user_id": to.id })).await?;
     }
+    // labadm memberUid follows the Linux account
+    let mut labs = crate::labadm::labs_of_user(&mut tx, from.id).await?;
+    labs.extend(crate::labadm::labs_of_user(&mut tx, to.id).await?);
+    crate::labadm::sync_labs(&mut tx, &st.ldap, labs).await?;
     jobs::regen_acl(&mut *tx).await?;
     jobs::policy_sync(&mut *tx).await?;
     let note = format!("Account transferred from {from_name} by {}.", me.user.username);
@@ -654,6 +658,7 @@ pub async fn set_groupadmin(State(st): State<Shared>, _a: Admin, Params(p): Para
     let names = p.group_names.unwrap_or_default();
     let mut tx = st.pool.begin().await?;
     let user_id = user_by_linux(&mut tx, &linux).await?;
+    let mut labs = crate::labadm::labs_of_user(&mut tx, user_id).await?;
     sqlx::query("DELETE FROM group_admins WHERE user_id = $1").bind(user_id).execute(&mut *tx).await?;
     for name in &names {
         let gid: i64 = sqlx::query_scalar("SELECT id FROM linux_groups WHERE name = $1")
@@ -666,12 +671,14 @@ pub async fn set_groupadmin(State(st): State<Shared>, _a: Admin, Params(p): Para
             .bind(gid)
             .execute(&mut *tx)
             .await?;
+        labs.push(gid);
     }
     sqlx::query("UPDATE users SET is_groupadmin = $2 WHERE id = $1")
         .bind(user_id)
         .bind(!names.is_empty())
         .execute(&mut *tx)
         .await?;
+    crate::labadm::sync_labs(&mut tx, &st.ldap, labs).await?;
     tx.commit().await?;
     Ok(success())
 }
@@ -680,8 +687,10 @@ pub async fn delete_groupadmin(State(st): State<Shared>, _a: Admin, Params(p): P
     let linux = nonempty(&p.linux_username).ok_or_else(|| ApiError::bad("missing_fields"))?.to_string();
     let mut tx = st.pool.begin().await?;
     let user_id = user_by_linux(&mut tx, &linux).await?;
+    let labs = crate::labadm::labs_of_user(&mut tx, user_id).await?;
     sqlx::query("DELETE FROM group_admins WHERE user_id = $1").bind(user_id).execute(&mut *tx).await?;
     sqlx::query("UPDATE users SET is_groupadmin = false WHERE id = $1").bind(user_id).execute(&mut *tx).await?;
+    crate::labadm::sync_labs(&mut tx, &st.ldap, labs).await?;
     tx.commit().await?;
     Ok(success())
 }

@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use ldap3::{LdapConnAsync, LdapConnSettings, Mod, Scope, SearchEntry};
 
-use crate::validate::{is_guest_username, is_valid_base_dn, is_valid_email, is_valid_groupname, is_valid_shell, is_valid_username};
+use crate::validate::{
+    is_guest_username, is_valid_base_dn, is_valid_email, is_valid_groupname, is_valid_labadm_name, is_valid_shell, is_valid_username,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -138,8 +140,9 @@ impl Ldap {
         Ok(format!("cn={},ou=guests,{}", ldap3::dn_escape(username), self.base))
     }
 
+    /// Regular groups and `labadm-<lab>` groups.
     pub fn group_dn(&self, name: &str) -> LResult<String> {
-        if !is_valid_groupname(name) {
+        if !is_valid_groupname(name) && !is_valid_labadm_name(name) {
             return Err(LdapErr::Invalid("group name"));
         }
         Ok(format!("cn={},ou=groups,{}", ldap3::dn_escape(name), self.base))

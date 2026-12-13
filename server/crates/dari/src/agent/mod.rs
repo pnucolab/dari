@@ -224,14 +224,26 @@ impl Agent {
         }
         if let Some(acct) = common::account(&self.pool, user_id).await? {
             let name = acct.username.clone();
+            // homes on a dari-home storage server are archived there (node op), else here
+            let remote_home = {
+                let mut conn = self.pool.acquire().await?;
+                crate::topology::home_setting(&mut conn).await?.0.is_some()
+            };
             self.blocking(move |a| {
-                a.homes.archive_remove(&name)?;
+                if !remote_home {
+                    a.homes.archive_remove(&name)?;
+                }
                 vpn::delete_secret(&a.cfg.qr_dir, &name)?;
                 vpn::kill_sessions(&a.cfg.vpn_mgmt_dir, &name)
             })
             .await?;
             self.ldap.delete_user(&acct.username).await?;
             let mut tx = self.pool.begin().await?;
+            if remote_home {
+                crate::nodeops::enqueue_home(&mut tx, crate::nodeops::HomeOp::ArchiveRemove { username: acct.username.clone() })
+                    .await?;
+            }
+            let labs = crate::labadm::labs_of_user(&mut tx, user_id).await?;
             let groups: Vec<(i64, String, i32)> = sqlx::query_as(
                 "DELETE FROM linux_group_members m USING linux_groups g
                  WHERE m.group_id = g.id AND m.username = $1 RETURNING g.id, g.name, g.gid",
@@ -248,6 +260,8 @@ impl Agent {
                 self.ldap.upsert_group(&gname, gid, &members).await?;
             }
             sqlx::query("DELETE FROM users WHERE id = $1").bind(user_id).execute(&mut *tx).await?;
+            // group_admins rows are gone with the user: drop them from labadm-* (or the group)
+            crate::labadm::sync_labs(&mut tx, &self.ldap, labs).await?;
             jobs::regen_acl(&mut *tx).await?;
             jobs::policy_sync(&mut *tx).await?;
             tx.commit().await?;

@@ -59,3 +59,52 @@ export function localPath(next, fallback = '/login') {
     if (typeof next === 'string' && /^\/(?![/\\])/.test(next) && !/[\r\n]/.test(next)) return next;
     return fallback;
 }
+
+/** @param {string} ip @returns {number | null} an IPv4 address as an unsigned 32-bit number */
+function ipv4ToInt(ip) {
+    const parts = ip.split('.');
+    if (parts.length !== 4) return null;
+    let n = 0;
+    for (const p of parts) {
+        if (!/^\d{1,3}$/.test(p) || Number(p) > 255) return null;
+        n = n * 256 + Number(p);
+    }
+    return n;
+}
+
+/** @param {string} cidr @returns {boolean} `<IPv4 or IPv6 address>/<prefix>` */
+export function validCidr(cidr) {
+    const m = /^([^/\s]+)\/(\d{1,3})$/.exec(cidr);
+    if (!m || !validIp(m[1])) return false;
+    return Number(m[2]) <= (m[1].includes(':') ? 128 : 32);
+}
+
+/**
+ * Whether an IPv4 address lies in an IPv4 subnet; `null` when that cannot be decided here
+ * (IPv6, malformed input): the server checks it anyway.
+ * @param {string} ip @param {string} cidr @returns {boolean | null}
+ */
+export function ipInCidr(ip, cidr) {
+    const m = /^([^/]+)\/(\d{1,2})$/.exec(cidr ?? '');
+    const addr = ipv4ToInt(ip);
+    const net = m ? ipv4ToInt(m[1]) : null;
+    if (addr === null || net === null || !m || Number(m[2]) > 32) return null;
+    const bits = Number(m[2]);
+    if (bits === 0) return true;
+    const size = 2 ** (32 - bits);
+    return Math.floor(addr / size) === Math.floor(net / size);
+}
+
+/** Scratch directories: an absolute path, not `/` and not inside a system directory. */
+const SCRATCH_FORBIDDEN = ['/home', '/etc', '/usr', '/var/lib/dari', '/proc', '/sys', '/dev', '/run', '/boot'];
+
+/** @param {string} path @returns {boolean} */
+export function validScratchDir(path) {
+    if (!validPath(path) || path.includes('//')) return false;
+    const p = path.replace(/\/+$/, '');
+    return p !== '' && !SCRATCH_FORBIDDEN.some(f => p === f || p.startsWith(f + '/'));
+}
+
+/** Debian package names accepted in package requests (1–20 per request). */
+export const PACKAGE_RE = /^[a-z0-9][a-z0-9+.-]{0,62}$/;
+export const MAX_PACKAGES = 20;

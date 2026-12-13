@@ -68,6 +68,29 @@ pub async fn add_log<'e>(ex: impl PgExecutor<'e>, user_id: i64, service: &str, c
         .map(|_| ())
 }
 
+/// Audit service of lab admin actions (nfssudo, owner-lab sudo, package requests).
+pub const LABADMIN: &str = "LabAdmin";
+
+/// A "LabAdmin" audit line about the given labs (`linux_groups` ids), at most 1024 characters.
+pub async fn add_lab_log<'e>(
+    ex: impl PgExecutor<'e>,
+    user_id: i64,
+    lab_ids: &[i64],
+    content: &str,
+    at: Option<chrono::DateTime<chrono::Utc>>,
+) -> sqlx::Result<()> {
+    let content: String = crate::validate::single_line(content).chars().take(1024).collect();
+    sqlx::query("INSERT INTO logs (user_id, service, content, lab_ids, created_at) VALUES ($1, $2, $3, $4, COALESCE($5, now()))")
+        .bind(user_id)
+        .bind(LABADMIN)
+        .bind(content)
+        .bind(lab_ids)
+        .bind(at)
+        .execute(ex)
+        .await
+        .map(|_| ())
+}
+
 /// Next free uid (>= 70000).
 pub async fn next_uid<'e>(ex: impl PgExecutor<'e>) -> sqlx::Result<i32> {
     let max: Option<i32> = sqlx::query_scalar("SELECT max(uid) FROM linux_accounts").fetch_one(ex).await?;

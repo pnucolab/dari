@@ -64,7 +64,7 @@ ${TLS_GROUPS:+tls_groups = ${TLS_GROUPS}}
 # ldaps:// URI of the DARI LDAP server; empty = the URI announced by DARI
 ldap_uri = ${LDAP_URI}
 
-# autofs options for NFS mounts (always NFSv4 over the WireGuard overlay)
+# autofs options for NFS mounts (always NFSv4; mounts from another site also get nconnect=4)
 mount_options = ${MOUNT_OPTIONS}
 
 # all-smi API mode port
@@ -93,9 +93,13 @@ CONF
             done
         fi
 
+        mkdir -p /var/lib/dari
+        chmod 755 /var/lib/dari
+
         systemctl daemon-reload 2>/dev/null || true
-        systemctl enable dari-update.timer dari-compute-guard.service >/dev/null 2>&1 || true
-        systemctl start dari-update.timer || true
+        systemctl enable dari-update.timer dari-compute-guard.service dari-node-ops.service \
+            dari-nfssudo.socket dari-sudo-forward.timer dari-scratch-purge.timer >/dev/null 2>&1 || true
+        systemctl start dari-update.timer dari-nfssudo.socket dari-sudo-forward.timer dari-scratch-purge.timer 2>/dev/null || true
 
         if [ -n "$API_URL" ] && [ -s "$KEY_FILE" ]; then
             args=()
@@ -109,6 +113,9 @@ CONF
 
         systemctl restart nslcd 2>/dev/null || true
         systemctl restart autofs 2>/dev/null || true
+        # new binary: restart the executor, let the socket start a fresh nfssudo daemon
+        systemctl restart dari-node-ops.service 2>/dev/null || true
+        systemctl try-restart dari-nfssudo.service 2>/dev/null || true
 
         echo ""
         echo "dari-compute-node configured. To reconfigure: sudo dpkg-reconfigure dari-compute-node"

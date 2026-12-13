@@ -3,6 +3,8 @@
 pub mod auth;
 pub mod common;
 pub mod groups;
+pub mod lab;
+pub mod node;
 pub mod servers;
 pub mod settings;
 pub mod users;
@@ -69,6 +71,19 @@ pub fn router(state: Shared) -> Router {
         .route("/node/ldap-credential", post(servers::node_ldap_credential))
         .route("/node/wireguard", post(servers::node_wireguard))
         .route("/storage/config", get(servers::storage_config))
+        .route("/sites", get(servers::sites))
+        .route("/site", post(servers::save_site).delete(servers::delete_site))
+        .route("/lab/mine", get(lab::mine))
+        .route("/lab/activity", get(lab::activity))
+        .route("/package-requests", get(lab::list).post(lab::create).delete(lab::delete))
+        .route("/package-requests/servers", get(lab::servers))
+        .route("/package-requests/decide", post(lab::decide))
+        .route("/node/ops/next", get(node::ops_next))
+        .route("/node/ops/result", post(node::ops_result))
+        .route("/node/nfssudo/auth", post(node::nfssudo_auth))
+        .route("/node/nfssudo/op", get(node::nfssudo_status).post(node::nfssudo_op))
+        .route("/node/nfssudo/log", get(node::nfssudo_log))
+        .route("/node/audit", post(node::node_audit))
         .layer(DefaultBodyLimit::max(SMALL_BODY))
         .layer(middleware::from_fn_with_state(state.clone(), session_layer))
         .with_state(state);

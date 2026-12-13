@@ -103,6 +103,19 @@ pub async fn set_defaults(State(st): State<Shared>, _a: Admin, Params(m): Params
             *v = s;
         }
     }
+    // optional WireGuard MTU for nodes: missing = unchanged, ""/null = default (unset)
+    let wg_mtu: Option<Option<u16>> = match m.get("wg_mtu") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(_) => {
+            let v = str_of(&m, "wg_mtu");
+            if v.is_empty() {
+                Some(None)
+            } else {
+                Some(Some(crate::validate::parse_wg_mtu(&v).ok_or_else(|| ApiError::bad("invalid_wg_mtu"))?))
+            }
+        }
+    };
     let group_exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM linux_groups WHERE name = $1)")
         .bind(&gid)
         .fetch_one(&st.pool)
@@ -125,6 +138,13 @@ pub async fn set_defaults(State(st): State<Shared>, _a: Admin, Params(m): Params
     db::set_setting(&mut *tx, "gid", &gid).await?;
     db::set_setting(&mut *tx, "shell", &shell).await?;
     db::set_setting(&mut *tx, "allowed_email_domains", &str_of(&m, "allowed_email_domains")).await?;
+    match wg_mtu {
+        None => {}
+        Some(None) => {
+            sqlx::query("DELETE FROM settings WHERE key = 'wg_mtu'").execute(&mut *tx).await?;
+        }
+        Some(Some(mtu)) => db::set_setting(&mut *tx, "wg_mtu", &mtu.to_string()).await?,
+    }
     tx.commit().await?;
     Ok(success())
 }

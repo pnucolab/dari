@@ -106,6 +106,68 @@ pub fn is_valid_share_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
 }
 
+/// Prefix of the LDAP-only lab admin groups (`labadm-<lab>`); regular groups may not use it.
+pub const LABADM_PREFIX: &str = "labadm-";
+
+/// Regular group names starting with `labadm-` are reserved.
+pub fn is_reserved_groupname(s: &str) -> bool {
+    s.starts_with(LABADM_PREFIX)
+}
+
+/// `labadm-<lab>` for a valid, non-reserved lab name.
+pub fn labadm_name(lab: &str) -> Option<String> {
+    (is_valid_groupname(lab) && !is_reserved_groupname(lab)).then(|| format!("{LABADM_PREFIX}{lab}"))
+}
+
+/// `labadm-<valid lab name>` (up to 38 characters).
+pub fn is_valid_labadm_name(s: &str) -> bool {
+    s.strip_prefix(LABADM_PREFIX).is_some_and(|lab| labadm_name(lab).is_some())
+}
+
+/// Site display name: 1–64 of `[A-Za-z0-9 ._-]`, no leading/trailing space.
+pub fn is_valid_site_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.trim() == s
+        && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'.' | b'_' | b'-'))
+}
+
+/// Debian package name: `^[a-z0-9][a-z0-9+.-]{0,62}$`
+pub fn is_valid_package_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 63
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'+' | b'.' | b'-'))
+}
+
+const SCRATCH_FORBIDDEN: &[&str] = &["/home", "/etc", "/usr", "/var/lib/dari", "/proc", "/sys", "/dev", "/run", "/boot"];
+
+/// Compute-node scratch directory: valid absolute path, no trailing `/`, not `/`, not inside
+/// (or equal to) a system location.
+pub fn is_valid_scratch_dir(s: &str) -> bool {
+    if !is_valid_abs_path(s) || s.ends_with('/') || s.contains("//") {
+        return false;
+    }
+    !SCRATCH_FORBIDDEN.iter().any(|p| s == *p || s.strip_prefix(p).is_some_and(|r| r.starts_with('/')))
+}
+
+/// Path given to `nfssudo` (absolute, as seen on the compute node): `^/[A-Za-z0-9._/@+ -]+$`,
+/// no `..` component, no `//`, at most 4096 bytes.
+pub fn is_valid_nfssudo_path(s: &str) -> bool {
+    s.len() >= 2
+        && s.len() <= 4096
+        && s.starts_with('/')
+        && !s.contains("//")
+        && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'/' | b'@' | b'+' | b' ' | b'-'))
+        && !s.split('/').any(|c| c == "..")
+}
+
+/// WireGuard interface MTU for nodes: 1280–8920.
+pub fn parse_wg_mtu(s: &str) -> Option<u16> {
+    s.trim().parse::<u16>().ok().filter(|m| (1280..=8920).contains(m))
+}
+
 /// Strip CR/LF and other control characters (mail subjects, log lines).
 pub fn single_line(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).collect()
@@ -199,6 +261,56 @@ mod tests {
         assert_eq!(parse_ip("10.0.0.1").map(|i| i.to_string()), Some("10.0.0.1".into()));
         assert!(parse_ip("10.0.0.1/24").is_none());
         assert_eq!(single_line("a\r\nb"), "ab");
+    }
+
+    #[test]
+    fn phase3_validators() {
+        assert!(is_reserved_groupname("labadm-x"));
+        assert!(!is_reserved_groupname("lab-a"));
+        assert_eq!(labadm_name("lab-a").as_deref(), Some("labadm-lab-a"));
+        assert_eq!(labadm_name("labadm-a"), None);
+        assert_eq!(labadm_name("Bad"), None);
+        let long = "a".repeat(31);
+        assert!(is_valid_labadm_name(&format!("labadm-{long}")));
+        assert!(!is_valid_labadm_name("labadm-"));
+        assert!(!is_valid_labadm_name("labadm-a)(cn=*"));
+        assert!(!is_valid_labadm_name("lab-a"));
+
+        assert!(is_valid_site_name("Building A"));
+        assert!(is_valid_site_name("b-1.east"));
+        assert!(!is_valid_site_name(" lead"));
+        assert!(!is_valid_site_name(""));
+        assert!(!is_valid_site_name("a;b"));
+        assert!(!is_valid_site_name(&"a".repeat(65)));
+
+        for ok in ["vim", "g++", "libc6-dev", "python3.12", "0ad"] {
+            assert!(is_valid_package_name(ok), "{ok}");
+        }
+        for bad in ["", "-x", "Vim", "a b", "a;b", "a_b", "+x", &"a".repeat(64)] {
+            assert!(!is_valid_package_name(bad), "{bad}");
+        }
+
+        for ok in ["/scratch", "/data/scratch", "/var/tmp/scratch", "/homes", "/var/lib/dari2"] {
+            assert!(is_valid_scratch_dir(ok), "{ok}");
+        }
+        for bad in ["/", "/home", "/home/x", "/etc/x", "/usr", "/var/lib/dari", "/var/lib/dari/x", "/proc/1", "/sys", "/dev/shm",
+            "/run/x", "/boot", "/scratch/", "/a/../b", "scratch", "/a b"]
+        {
+            assert!(!is_valid_scratch_dir(bad), "{bad}");
+        }
+
+        for ok in ["/home/alice/a b/c@d+e.txt", "/data/x", "/a/.hidden", "/a/./b"] {
+            assert!(is_valid_nfssudo_path(ok), "{ok}");
+        }
+        for bad in ["", "/", "rel/x", "/a//b", "/a/../b", "/a/..", "/a\nb", "/a;b", "/a$b", "/a*"] {
+            assert!(!is_valid_nfssudo_path(bad), "{bad:?}");
+        }
+        assert!(!is_valid_nfssudo_path(&format!("/{}", "a".repeat(4096))));
+        assert_eq!(parse_wg_mtu("1420"), Some(1420));
+        assert_eq!(parse_wg_mtu(" 8920 "), Some(8920));
+        assert_eq!(parse_wg_mtu("1279"), None);
+        assert_eq!(parse_wg_mtu("9000"), None);
+        assert_eq!(parse_wg_mtu("x"), None);
     }
 
     #[test]

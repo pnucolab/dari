@@ -21,7 +21,7 @@
             <!-- guests (no Linux account) use the VPN and SSO only -->
             <SidebarItem href="/linux" icon="terminal" label={i18n.t('user.linux')} />
         {/if}
-        {#if user.is_staff || user.profile?.is_groupadmin}
+        {#if user.is_staff || user.profile?.is_groupadmin || user.lab_admin}
             <hr class="my-4" />
         {/if}
         {#if user.is_staff}
@@ -29,6 +29,9 @@
         {/if}
         {#if user.profile?.is_groupadmin}
             <SidebarItem href="/group" icon="users-group" label={i18n.t('common.group_manage')} />
+        {/if}
+        {#if user.lab_admin}
+            <SidebarItem href="/lab" icon="flask" label={i18n.t('user.lab.menu')} />
         {/if}
     </ul>
 </Sidebar>
