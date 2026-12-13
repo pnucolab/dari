@@ -46,6 +46,9 @@ tar = { version = "0.4.46", default-features = false }
 flate2 = "1.1.11"
 rustix = { version = "1.1.6", features = ["fs", "process", "std"] }
 qrcodegen = "1.8.0"
+# site icons: logo / favicon (SVG, PNG, JPEG, GIF, WebP, ICO, BMP) -> ICO + PNG
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico", "bmp"] }
+resvg = { version = "0.51.0", default-features = false, features = ["raster-images"] }
 # dari-node (node helper): HTTPS with post-quantum key exchange only
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 rustls-native-certs = "0.8.5"

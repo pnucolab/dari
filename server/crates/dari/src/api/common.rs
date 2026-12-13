@@ -310,16 +310,26 @@ pub fn opt_date(v: &Option<String>) -> ApiResult<Option<NaiveDate>> {
     }
 }
 
+/// Image types accepted for the logo and the favicon.
+const IMAGE_TYPES: [&str; 8] = ["png", "jpeg", "gif", "webp", "svg+xml", "x-icon", "vnd.microsoft.icon", "bmp"];
+
 /// Logo: empty, or a base64 data URL of a common image type.
 pub fn is_valid_logo(s: &str) -> bool {
+    is_image_data_url(s, 8 * 1024 * 1024)
+}
+
+/// Favicon: empty, or a base64 data URL of a common image type (smaller than a logo).
+pub fn is_valid_favicon(s: &str) -> bool {
+    is_image_data_url(s, 2 * 1024 * 1024)
+}
+
+fn is_image_data_url(s: &str, max: usize) -> bool {
     if s.is_empty() {
         return true;
     }
-    let ok_prefix = ["png", "jpeg", "gif", "webp", "svg+xml"]
-        .iter()
-        .any(|t| s.starts_with(&format!("data:image/{t};base64,")));
+    let ok_prefix = IMAGE_TYPES.iter().any(|t| s.starts_with(&format!("data:image/{t};base64,")));
     ok_prefix
-        && s.len() <= 8 * 1024 * 1024
+        && s.len() <= max
         && s.split_once(',').is_some_and(|(_, d)| {
             d.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
         })
@@ -338,6 +348,9 @@ mod tests {
         assert!(!is_valid_logo("data:text/html;base64,PGh0bWw+"));
         assert!(!is_valid_logo("data:image/png;base64,abc\"onerror"));
         assert!(!is_valid_logo("https://example.org/logo.png"));
+        assert!(is_valid_favicon("data:image/x-icon;base64,AAABAA=="));
+        assert!(is_valid_favicon("data:image/vnd.microsoft.icon;base64,AAABAA=="));
+        assert!(!is_valid_favicon(&format!("data:image/png;base64,{}", "A".repeat(2 * 1024 * 1024))));
     }
 
     #[test]

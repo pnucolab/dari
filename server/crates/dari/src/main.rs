@@ -11,6 +11,7 @@ mod crypto;
 mod db;
 mod error;
 mod hostguard;
+mod icons;
 mod jobs;
 mod labadm;
 mod ldap;

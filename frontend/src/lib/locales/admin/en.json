@@ -72,6 +72,7 @@
     "nfs.loading": "Loading NFS shares...",
     "nfs.no_shares": "No NFS shares registered.",
     "settings.logo": "Logo (optional)",
+    "settings.favicon": "Favicon (optional)",
     "settings.sitename": "Institution name",
     "settings.sitename_en": "Institution name in English (optional, shown in the English interface)",
     "settings.theme_primary": "Primary color",

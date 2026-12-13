@@ -99,6 +99,8 @@ pub struct InitP {
     #[serde(default, deserialize_with = "lenient::opt_string")]
     logo: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_string")]
+    favicon: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
     gid: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_string")]
     shell: Option<String>,
@@ -176,8 +178,14 @@ pub async fn init(State(st): State<Shared>, ClientIp(ip): ClientIp, Params(p): P
             return Err(ApiError::bad("invalid_shell"));
         }
         let logo = s(&p.logo);
-        if !common::is_valid_logo(&logo) {
+        if !common::is_valid_logo(&logo) || (!logo.is_empty() && !crate::icons::convertible(logo.clone()).await) {
             return Err(ApiError::bad("invalid_logo"));
+        }
+        let favicon = s(&p.favicon);
+        if !common::is_valid_favicon(&favicon)
+            || (!favicon.is_empty() && !crate::icons::convertible(favicon.clone()).await)
+        {
+            return Err(ApiError::bad("invalid_favicon"));
         }
         let issuer = s(&p.otp_issuer);
         if !issuer.is_empty() && !crate::totp::is_valid_issuer(&issuer) {
@@ -213,6 +221,7 @@ pub async fn init(State(st): State<Shared>, ClientIp(ip): ClientIp, Params(p): P
             ("gid", gid_name.as_str()),
             ("shell", shell.as_str()),
             ("logo", logo.as_str()),
+            ("favicon", s(&p.favicon).as_str()),
             ("allowed_email_domains", s(&p.allowed_email_domains).as_str()),
             ("otp_issuer", s(&p.otp_issuer).as_str()),
             ("otp_host", s(&p.otp_host).to_ascii_lowercase().as_str()),
@@ -257,6 +266,7 @@ pub async fn init(State(st): State<Shared>, ClientIp(ip): ClientIp, Params(p): P
     db::admin_log(&mut *tx, &username, Some(ip), "Initial setup: first admin account created.", false).await?;
     tx.commit().await?;
     st.clear_init_token();
+    crate::icons::invalidate(&st);
     tracing::warn!(service = "Admin", %ip, "system initialized, admin account {username} created");
     Ok(success())
 }

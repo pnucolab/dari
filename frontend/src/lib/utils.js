@@ -178,6 +178,27 @@ export function applyTheme(primary, secondary) {
     root.setProperty('--brand-secondary', COLOR_RE.test(secondary ?? '') ? String(secondary) : THEME_DEFAULTS.secondary);
 }
 
+/** Logo / favicon file input: image types the server converts into the site icons. */
+export const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/x-icon,image/vnd.microsoft.icon,image/bmp,.ico,.svg';
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml', 'image/x-icon', 'image/vnd.microsoft.icon', 'image/bmp'];
+
+/**
+ * An image file as a base64 data URL; null for an unsupported type.
+ * @param {File} file @returns {Promise<string | null>}
+ */
+export async function imageDataURL(file) {
+    // some systems give .ico / .svg files no MIME type
+    const type = file.type || ({ ico: 'image/x-icon', svg: 'image/svg+xml' })[file.name.split('.').pop()?.toLowerCase() ?? ''] || '';
+    if (!IMAGE_TYPES.includes(type)) return null;
+    const url = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+    });
+    return `data:${type};base64,${url.slice(url.indexOf(',') + 1)}`;
+}
+
 export const BAR_MAX = 8;
 export const BAR_DEFAULT = '#00b600:66.3,#0047b4:33.7';
 

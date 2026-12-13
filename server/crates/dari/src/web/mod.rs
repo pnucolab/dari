@@ -62,14 +62,15 @@ fn common_layers(router: Router) -> Router {
 }
 
 /// Until the first-run setup on the admin site is done (admin account + system settings), the
-/// public site does not work: every request but `/health` and `/api/brand` (the SPA shows the
-/// "not set up yet" page from it) answers 503 `not_initialized`. Once set up, the flag stays.
+/// public site does not work: every request but `/health`, `/api/brand` (the SPA shows the
+/// "not set up yet" page from it) and the site icons answers 503 `not_initialized`. Once set up, the flag stays.
 static INITIALIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 async fn require_init(State(state): State<Shared>, req: Request, next: Next) -> Response {
     use std::sync::atomic::Ordering::Relaxed;
     let path = req.uri().path();
-    if INITIALIZED.load(Relaxed) || path == "/health" || path == "/api/brand" {
+    let open = matches!(path, "/health" | "/api/brand" | "/api/favicon.ico" | "/api/favicon.png" | "/api/apple-touch-icon.png");
+    if INITIALIZED.load(Relaxed) || open {
         return next.run(req).await;
     }
     match crate::api::settings::is_initialized(&state.pool).await {

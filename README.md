@@ -98,7 +98,8 @@ docker compose exec caddy-admin cat /data/caddy/pki/authorities/local/root.crt >
 
 On a designated admin terminal, trust `dari-admin-ca.crt` (the admin site's local CA), open
 `https://<ADMIN_BIND>/init`, enter the init token and create the first **admin account** (with the
-system settings, including the service and host names that authenticator apps show for TOTP),
+system settings, including the service and host names that authenticator apps show for TOTP;
+the favicon is converted from the logo unless a separate favicon image is given),
 then log in at `https://<ADMIN_BIND>/admin/login` and enroll TOTP. Until this setup is done the
 public site does not work (the API answers 503 `not_initialized`, the portal shows a "not set up
 yet" page).

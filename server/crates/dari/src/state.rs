@@ -27,6 +27,8 @@ pub struct AppState {
     /// (handlers write LDAP before their DB commit), the reconciliation holds it exclusively, so it
     /// never sees an LDAP write whose transaction is still open.
     pub ldap_gate: tokio::sync::RwLock<()>,
+    /// Site icons converted from the favicon / logo setting (rebuilt after a change).
+    pub icons: crate::icons::Cache,
 }
 
 pub type Shared = Arc<AppState>;
@@ -52,6 +54,7 @@ impl AppState {
             http,
             node_ops: tokio::sync::broadcast::channel(256).0,
             ldap_gate: tokio::sync::RwLock::new(()),
+            icons: std::sync::RwLock::new(None),
         })
     }
 

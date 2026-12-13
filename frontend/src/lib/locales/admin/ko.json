@@ -72,6 +72,7 @@
     "nfs.loading": "NFS 공유 정보를 불러오는 중입니다...",
     "nfs.no_shares": "등록된 NFS 공유가 없습니다.",
     "settings.logo": "로고 (Optional)",
+    "settings.favicon": "파비콘 (선택사항)",
     "settings.sitename": "기관명",
     "settings.sitename_en": "기관명 (영문, 선택사항 · 영어 화면에 표시)",
     "settings.theme_primary": "주 색상 (primary)",

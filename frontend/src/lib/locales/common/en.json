@@ -75,6 +75,8 @@
     "error.invalid_name": "Invalid name.",
     "error.invalid_redirect_uri": "Invalid redirect URI (https, or http on localhost; no fragment).",
     "error.invalid_post_logout_redirect_uri": "Invalid post-logout redirect URI.",
+    "error.invalid_logo": "The logo image cannot be converted.",
+    "error.invalid_favicon": "The favicon image cannot be converted.",
     "error.unknown_group": "Unknown group.",
     "error.not_found": "Not found.",
     "error.invalid_subnet": "Invalid subnet (CIDR, e.g. 192.168.10.0/24; not /31 or /32, and it must not overlap the WireGuard network).",

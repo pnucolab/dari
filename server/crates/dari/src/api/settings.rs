@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 
 use super::{common, sites};
 use crate::db;
+use crate::icons;
 use crate::error::{ApiError, ApiResult, success};
 use crate::mail::{self, SMTP_KEYS};
 use crate::state::Shared;
@@ -101,6 +102,8 @@ pub async fn brand(State(st): State<Shared>) -> ApiResult<Json<Value>> {
     );
     out.insert("logo".into(), s.get("logo").map_or(Value::Null, |v| json!(v)));
     out.insert("initialized".into(), json!(is_initialized(&st.pool).await?));
+    // version of the converted icons (`/api/favicon.ico?v=...`), null = none
+    out.insert("favicon".into(), icons::current(&st).await?.map_or(Value::Null, |i| json!(i.version)));
     for (k, d) in THEME_DEFAULTS {
         out.insert(k.into(), json!(s.get(k).filter(|v| is_valid_color(v)).map_or(d, |v| v.as_str())));
     }
@@ -184,8 +187,15 @@ pub async fn set_defaults(State(st): State<Shared>, _a: Superuser, Params(m): Pa
         return Err(ApiError::bad("invalid_shell"));
     }
     let logo = str_of(&m, "logo");
-    if !common::is_valid_logo(&logo) {
+    if !common::is_valid_logo(&logo) || (!logo.is_empty() && !icons::convertible(logo.clone()).await) {
         return Err(ApiError::bad("invalid_logo"));
+    }
+    // favicon: missing = unchanged, "" = none (converted from the logo)
+    let favicon: Option<String> = m.contains_key("favicon").then(|| str_of(&m, "favicon"));
+    if let Some(f) = favicon.as_ref().filter(|f| !f.is_empty())
+        && !(common::is_valid_favicon(f) && icons::convertible(f.clone()).await)
+    {
+        return Err(ApiError::bad("invalid_favicon"));
     }
     let otp = otp_names_of(&m)?;
     let theme = theme_of(&m)?;
@@ -258,6 +268,13 @@ pub async fn set_defaults(State(st): State<Shared>, _a: Superuser, Params(m): Pa
     } else {
         sqlx::query("INSERT INTO settings (key, value) VALUES ('logo', '') ON CONFLICT DO NOTHING").execute(&mut *tx).await?;
     }
+    match favicon.as_deref() {
+        None => {}
+        Some("") => {
+            sqlx::query("DELETE FROM settings WHERE key = 'favicon'").execute(&mut *tx).await?;
+        }
+        Some(f) => db::set_setting(&mut *tx, "favicon", f).await?,
+    }
     db::set_setting(&mut *tx, "sitename", &sitename).await?;
     db::set_setting(&mut *tx, "sitename_en", &str_of(&m, "sitename_en")).await?;
     let named: Vec<(&str, String)> = otp.into_iter().chain(theme).flatten().collect();
@@ -298,6 +315,7 @@ pub async fn set_defaults(State(st): State<Shared>, _a: Superuser, Params(m): Pa
     // the central host's routes to the other sites (VPN) depend on central_nfs_ip
     crate::jobs::policy_sync(&mut *tx).await?;
     tx.commit().await?;
+    icons::invalidate(&st);
     Ok(success())
 }
 

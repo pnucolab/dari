@@ -4,7 +4,7 @@
     import { post, ADMIN_LOGIN } from '#lib/api.js';
     import AdminLocalOnly from '#lib/components/AdminLocalOnly.svelte';
     import { errorText } from '#lib/errors.js';
-    import { ADMIN_USERNAME_RE, MIN_PASSWORD, MAX_PASSWORD, applyTheme, THEME_DEFAULTS, parseBar, validBar } from '#lib/utils.js';
+    import { ADMIN_USERNAME_RE, MIN_PASSWORD, MAX_PASSWORD, applyTheme, THEME_DEFAULTS, parseBar, validBar, IMAGE_ACCEPT, imageDataURL } from '#lib/utils.js';
     import BarEditor from '#lib/components/BarEditor.svelte';
     import ColorInput from '#lib/components/ColorInput.svelte';
     import {
@@ -103,17 +103,6 @@
         await goto(ADMIN_LOGIN, { invalidateAll: true });
     }
 
-    const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/svg+xml'];
-
-    /** @param {File} file @returns {Promise<string>} data URL */
-    function readAsDataURL(file) {
-        return new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result));
-            reader.onerror = () => reject(reader.error);
-            reader.readAsDataURL(file);
-        });
-    }
 
     async function handleDefaultsSubmit(event) {
         event.preventDefault();
@@ -121,16 +110,20 @@
         error = null;
         submitting = true;
 
-        // logo (optional): sent as a data URL
-        let logo = '';
-        const logoFile = formdata.get('logo');
-        if (logoFile instanceof File && logoFile.size > 0) {
-            if (!LOGO_TYPES.includes(logoFile.type)) {
-                error = i18n.t('init.error_logo');
-                submitting = false;
-                return;
+        // logo / favicon (optional): sent as data URLs; without a favicon it is made from the logo
+        /** @type {Record<string, string>} */
+        const images = { logo: '', favicon: '' };
+        for (const key of Object.keys(images)) {
+            const file = formdata.get(key);
+            if (file instanceof File && file.size > 0) {
+                const url = await imageDataURL(file);
+                if (!url) {
+                    error = i18n.t(`common.error.invalid_${key}`);
+                    submitting = false;
+                    return;
+                }
+                images[key] = url;
             }
-            logo = await readAsDataURL(logoFile);
         }
 
         const systemSettings = {
@@ -138,7 +131,8 @@
             sitename_en: formdata.get('sitename_en') || '',
             gid: formdata.get('gid') || '',
             shell: formdata.get('shell') || '',
-            logo,
+            logo: images.logo,
+            favicon: images.favicon,
             allowed_email_domains: formdata.get('allowed_email_domains') || '',
             otp_issuer: formdata.get('otp_issuer') || '',
             otp_host: formdata.get('otp_host') || '',
@@ -279,7 +273,11 @@
                     <form onsubmit={handleDefaultsSubmit} class="space-y-5">
                         <div class="space-y-2">
                             <Label class="text-gray-700 font-medium">{i18n.t('init.logo')}</Label>
-                            <Fileupload name="logo" accept="image/png,image/jpeg,image/gif,image/svg+xml" />
+                            <Fileupload name="logo" accept={IMAGE_ACCEPT} />
+                        </div>
+                        <div class="space-y-2">
+                            <Label class="text-gray-700 font-medium">{i18n.t('init.favicon')}</Label>
+                            <Fileupload name="favicon" accept={IMAGE_ACCEPT} />
                         </div>
                         <div class="space-y-2">
                             <Label class="text-gray-700 font-medium">{i18n.t('init.sitename')}</Label>

@@ -44,6 +44,13 @@
 </script>
 
 <svelte:head>
+    {#if brand?.favicon}
+        <link rel="icon" href="/api/favicon.ico?v={brand.favicon}" sizes="48x48" />
+        <link rel="icon" type="image/png" href="/api/favicon.png?v={brand.favicon}" sizes="192x192" />
+        <link rel="apple-touch-icon" href="/api/apple-touch-icon.png?v={brand.favicon}" />
+    {:else}
+        <link rel="icon" href="/favicon.ico" />
+    {/if}
     {#if brand && brand.sitename}
         <title>{sitename} IT Service Portal</title> 
     {/if}

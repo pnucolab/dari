@@ -20,7 +20,8 @@ use axum::routing::{get, post};
 use crate::state::Shared;
 use crate::web::session::session_layer;
 
-const BIG_BODY: usize = 8 * 1024 * 1024 + 64 * 1024;
+/// logo (8 MiB) + favicon (2 MiB) data URLs and the other settings
+const BIG_BODY: usize = 10 * 1024 * 1024 + 64 * 1024;
 const SMALL_BODY: usize = 64 * 1024;
 
 /// Routes of the public listener (portal users, group / lab admins, nodes, satellites).
@@ -28,6 +29,9 @@ const SMALL_BODY: usize = 64 * 1024;
 pub fn public_router(state: Shared) -> Router {
     let api = Router::new()
         .route("/brand", get(settings::brand))
+        .route("/favicon.ico", get(crate::icons::favicon_ico))
+        .route("/favicon.png", get(crate::icons::favicon_png))
+        .route("/apple-touch-icon.png", get(crate::icons::touch_icon))
         .route("/allowed-email-domains", get(settings::allowed_email_domains))
         .route("/login", post(auth::login))
         .route("/logout", post(auth::logout))
@@ -75,6 +79,9 @@ pub fn public_router(state: Shared) -> Router {
 pub fn admin_router(state: Shared) -> Router {
     let api = Router::new()
         .route("/brand", get(settings::brand))
+        .route("/favicon.ico", get(crate::icons::favicon_ico))
+        .route("/favicon.png", get(crate::icons::favicon_png))
+        .route("/apple-touch-icon.png", get(crate::icons::touch_icon))
         .route("/allowed-email-domains", get(settings::allowed_email_domains))
         .route("/init", get(auth::init_status).post(auth::init).layer(DefaultBodyLimit::max(BIG_BODY)))
         .route("/admin/login", post(admin::login))

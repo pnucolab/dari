@@ -3,7 +3,7 @@
     import { get } from '#lib/translations.js';
     import { post, toObject } from '#lib/api.js';
     import { errorText } from '#lib/errors.js';
-    import { validIp, normalizeForwardPorts, applyTheme, THEME_DEFAULTS, parseBar, validBar } from '#lib/utils.js';
+    import { validIp, normalizeForwardPorts, applyTheme, THEME_DEFAULTS, parseBar, validBar, IMAGE_ACCEPT, imageDataURL } from '#lib/utils.js';
     import BarEditor from '#lib/components/BarEditor.svelte';
     import ColorInput from '#lib/components/ColorInput.svelte';
     import { onDestroy } from 'svelte';
@@ -43,17 +43,8 @@
     let error = $state(null);
     let saving = $state(false);
 
-    const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/svg+xml'];
-
-    /** @param {File} file @returns {Promise<string>} data URL */
-    function readAsDataURL(file) {
-        return new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result));
-            reader.onerror = () => reject(reader.error);
-            reader.readAsDataURL(file);
-        });
-    }
+    // a separate favicon replaces the one converted from the logo
+    let removeFavicon = $state(false);
 
     async function handleSubmit(event) {
         event.preventDefault();
@@ -99,22 +90,27 @@
         }
         body.site_forward_ports = ports;
 
-        // the logo is sent as a data URL only when a new file was chosen
-        const logo = formdata.get('logo');
-        delete body.logo;
-        if (logo instanceof File && logo.size > 0) {
-            if (!LOGO_TYPES.includes(logo.type)) {
-                error = i18n.t('admin.settings.error');
-                return;
+        // logo / favicon: sent as data URLs only when a new file was chosen
+        for (const key of ['logo', 'favicon']) {
+            const file = formdata.get(key);
+            delete body[key];
+            if (file instanceof File && file.size > 0) {
+                const url = await imageDataURL(file);
+                if (!url) {
+                    error = i18n.t(`common.error.invalid_${key}`);
+                    return;
+                }
+                body[key] = url;
             }
-            body.logo = await readAsDataURL(logo);
         }
+        if (removeFavicon && body.favicon === undefined) body.favicon = '';
 
         saving = true;
         const response = await post('defaults', body);
         saving = false;
         if (response.ok) {
             success = true;
+            removeFavicon = false;
             // the navbar shows the logo, the site name and the bar colors
             await invalidateAll();
         } else {
@@ -129,7 +125,19 @@
         <form onsubmit={handleSubmit}>
             <div class="grid gap-2 mb-3">
                 <Label>{i18n.t('admin.settings.logo')}</Label>
-                <Fileupload name="logo" accept="image/png,image/jpeg,image/gif,image/svg+xml" />
+                <Fileupload name="logo" accept={IMAGE_ACCEPT} />
+            </div>
+            <div class="grid gap-2 mb-3">
+                <Label>{i18n.t('admin.settings.favicon')}</Label>
+                <div class="flex items-center gap-3">
+                    {#if data.brand?.favicon}
+                    <img src="/api/favicon.png?v={data.brand.favicon}" alt="" class="w-8 h-8 shrink-0 {removeFavicon ? 'opacity-30' : ''}" />
+                    {/if}
+                    <Fileupload name="favicon" accept={IMAGE_ACCEPT} />
+                    {#if defaults.favicon}
+                    <Button color={removeFavicon ? 'alternative' : 'red'} size="sm" class="shrink-0" onclick={() => (removeFavicon = !removeFavicon)}>{removeFavicon ? i18n.t('common.cancel') : i18n.t('common.delete')}</Button>
+                    {/if}
+                </div>
             </div>
             <div class="grid gap-2 mb-3">
                 <Label>{i18n.t('admin.settings.sitename')}</Label>

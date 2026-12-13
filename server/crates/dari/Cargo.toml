@@ -48,3 +48,5 @@ tar.workspace = true
 flate2.workspace = true
 rustix.workspace = true
 qrcodegen.workspace = true
+image.workspace = true
+resvg.workspace = true
