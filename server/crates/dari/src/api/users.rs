@@ -108,7 +108,7 @@ fn nonempty(v: &Option<String>) -> Option<&str> {
     v.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
-pub async fn patch_user(State(st): State<Shared>, Admin(me): Admin, Params(p): Params<PatchUserP>) -> ApiResult<Json<Value>> {
+pub async fn patch_user(State(st): State<Shared>, _a: Admin, Params(p): Params<PatchUserP>) -> ApiResult<Json<Value>> {
     let username = nonempty(&p.username).ok_or_else(|| ApiError::bad("missing_fields"))?.to_string();
     let mut tx = st.pool.begin().await?;
     let u = target(&mut tx, &username).await?;
@@ -271,7 +271,7 @@ pub async fn patch_user(State(st): State<Shared>, Admin(me): Admin, Params(p): P
     let mut guest_lock = None;
     if let Some(active) = p.is_active {
         if !active && u.is_active {
-            if u.is_superuser || u.id == me.user.id {
+            if u.is_superuser {
                 return Err(ApiError::bad("cannot_deactivate"));
             }
             common::deactivate(&mut tx, &st.ldap, u.id, common::removal_date()).await?;
@@ -358,14 +358,14 @@ pub async fn delete_user(State(st): State<Shared>, Admin(me): Admin, Params(p): 
     let username = nonempty(&p.username).ok_or_else(|| ApiError::bad("missing_fields"))?.to_string();
     let mut tx = st.pool.begin().await?;
     let u = target(&mut tx, &username).await?;
-    if u.is_superuser || u.id == me.user.id {
+    if u.is_superuser {
         return Err(ApiError::bad("cannot_delete"));
     }
     common::deactivate(&mut tx, &st.ldap, u.id, common::today()).await?;
     jobs::enqueue(&mut *tx, jobs::AGENT, jobs::USER_REMOVE, json!({ "user_id": u.id })).await?;
     jobs::regen_acl(&mut *tx).await?;
     tx.commit().await?;
-    tracing::warn!("user {username} queued for removal by {}", me.user.username);
+    tracing::warn!("user {username} queued for removal by admin {}", me.username);
     Ok(success())
 }
 
@@ -557,7 +557,7 @@ pub async fn transfer(State(st): State<Shared>, Admin(me): Admin, Params(p): Par
     crate::labadm::sync_labs(&mut tx, &st.ldap, labs).await?;
     jobs::regen_acl(&mut *tx).await?;
     jobs::policy_sync(&mut *tx).await?;
-    let note = format!("Account transferred from {from_name} by {}.", me.user.username);
+    let note = format!("Account transferred from {from_name} by admin {}.", me.username);
     db::add_log(&mut *tx, to.id, "Portal", &note).await?;
     tx.commit().await?;
     Ok(success())
@@ -589,8 +589,9 @@ pub async fn logs(State(st): State<Shared>, Authed(s): Authed, Params(p): Params
     let page = p.page.unwrap_or(1).max(1);
     let per_page = p.per_page.unwrap_or(20).clamp(1, 100);
     let offset = (page - 1).saturating_mul(per_page);
-    let all = p.all.unwrap_or(false) && s.user.is_staff;
-    let filter: Option<i64> = if all { None } else { Some(s.user.id) };
+    // own lines only (the admin panel reviews everything via /api/admin/access-logs)
+    let _ = p.all;
+    let filter: Option<i64> = Some(s.user.id);
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM logs WHERE ($1::bigint IS NULL OR user_id = $1)")
         .bind(filter)
         .fetch_one(&st.pool)

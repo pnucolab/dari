@@ -1,5 +1,6 @@
 //! Portal API (`/api/*`), same paths as the old Django Ninja API (see plan for changes).
 
+pub mod admin;
 pub mod auth;
 pub mod common;
 pub mod groups;
@@ -22,11 +23,12 @@ use crate::web::session::session_layer;
 const BIG_BODY: usize = 8 * 1024 * 1024 + 64 * 1024;
 const SMALL_BODY: usize = 64 * 1024;
 
-pub fn router(state: Shared) -> Router {
+/// Routes of the public listener (portal users, group / lab admins, nodes, satellites).
+/// **No admin-panel route is mounted here** (they answer 404 on the public site).
+pub fn public_router(state: Shared) -> Router {
     let api = Router::new()
         .route("/brand", get(settings::brand))
         .route("/allowed-email-domains", get(settings::allowed_email_domains))
-        .route("/init", post(auth::init).layer(DefaultBodyLimit::max(BIG_BODY)))
         .route("/login", post(auth::login))
         .route("/logout", post(auth::logout))
         .route("/register", post(auth::register))
@@ -36,13 +38,60 @@ pub fn router(state: Shared) -> Router {
         .route("/password", post(auth::change_password))
         .route("/me", get(auth::me))
         .route("/mfa", post(auth::mfa))
+        .route("/logs", get(users::logs))
+        // group admins (non-staff): their groups only
+        .route("/groups", get(groups::groups))
+        .route("/group", axum::routing::put(groups::update_group))
+        .route("/myservers", get(servers::myservers))
+        .route("/qr", post(vpn::qr))
+        .route("/vpn/profile", get(vpn::vpn_profile))
+        // compute / storage nodes and site satellites (bearer API keys)
+        .route("/node/config", get(servers::node_config))
+        .route("/node/ldap-credential", post(servers::node_ldap_credential))
+        .route("/node/wireguard", post(servers::node_wireguard))
+        .route("/storage/config", get(servers::storage_config))
+        .route("/site/config", get(sites::site_config))
+        .route("/site/register", post(sites::site_register))
+        .route("/site/heartbeat", post(sites::site_heartbeat))
+        .route("/node/ops/next", get(node::ops_next))
+        .route("/node/ops/result", post(node::ops_result))
+        .route("/node/nfssudo/auth", post(node::nfssudo_auth))
+        .route("/node/nfssudo/op", get(node::nfssudo_status).post(node::nfssudo_op))
+        .route("/node/nfssudo/log", get(node::nfssudo_log))
+        .route("/node/audit", post(node::node_audit))
+        // lab admins
+        .route("/lab/mine", get(lab::mine))
+        .route("/lab/activity", get(lab::activity))
+        .route("/package-requests", get(lab::list).post(lab::create).delete(lab::delete))
+        .route("/package-requests/servers", get(lab::servers))
+        .layer(DefaultBodyLimit::max(SMALL_BODY))
+        .layer(middleware::from_fn_with_state(state.clone(), session_layer))
+        .with_state(state);
+    Router::new().nest("/api", api)
+}
+
+/// Routes of the admin listener (unix socket behind caddy-admin). Admin-account authentication;
+/// the session / terminal / CSRF / audit layers are added by `web::admin_app`.
+pub fn admin_router(state: Shared) -> Router {
+    let api = Router::new()
+        .route("/brand", get(settings::brand))
+        .route("/allowed-email-domains", get(settings::allowed_email_domains))
+        .route("/init", post(auth::init).layer(DefaultBodyLimit::max(BIG_BODY)))
+        .route("/admin/login", post(admin::login))
+        .route("/admin/logout", post(admin::logout))
+        .route("/admin/me", get(admin::me))
+        .route("/admin/mfa-enroll", get(admin::mfa_enroll_get).post(admin::mfa_enroll_post))
+        .route("/admin/accounts", get(admin::accounts))
+        .route("/admin/account", post(admin::save_account))
+        .route("/admin/account/disable", post(admin::disable_account))
+        .route("/admin/account/reset", post(admin::reset_account))
+        .route("/admin/access-logs", get(admin::access_logs))
         .route("/users", get(users::users))
         .route("/guests", get(users::guests))
         .route("/deactivated", get(users::deactivated))
         .route("/user", axum::routing::patch(users::patch_user).delete(users::delete_user))
         .route("/guest", post(users::guest))
         .route("/transfer", post(users::transfer))
-        .route("/logs", get(users::logs))
         .route("/groupadmins", get(users::groupadmins))
         .route("/groupadmin", post(users::set_groupadmin).delete(users::delete_groupadmin))
         .route("/groups", get(groups::groups))
@@ -59,38 +108,19 @@ pub fn router(state: Shared) -> Router {
         .route("/emailsend", post(settings::emailsend))
         .route("/servers", get(servers::servers))
         .route("/servers/stats", get(servers::servers_stats))
-        .route("/myservers", get(servers::myservers))
         .route("/server", post(servers::save_server).delete(servers::delete_server))
         .route("/server/rotate-key", post(servers::rotate_key))
         .route("/nfsshares", get(servers::nfsshares))
         .route("/nfsshare", post(servers::save_share).delete(servers::delete_share))
         .route("/dari-home-server", get(servers::get_home_server).post(servers::set_home_server))
-        .route("/qr", post(vpn::qr))
-        .route("/vpn/profile", get(vpn::vpn_profile))
         .route("/ldap/resync", post(vpn::ldap_resync))
-        .route("/node/config", get(servers::node_config))
-        .route("/node/ldap-credential", post(servers::node_ldap_credential))
-        .route("/node/wireguard", post(servers::node_wireguard))
-        .route("/storage/config", get(servers::storage_config))
         .route("/sites", get(sites::sites))
         .route("/site", post(sites::save_site).delete(sites::delete_site))
         .route("/site/rotate-key", post(sites::rotate_site_key))
-        .route("/site/config", get(sites::site_config))
-        .route("/site/register", post(sites::site_register))
-        .route("/site/heartbeat", post(sites::site_heartbeat))
-        .route("/lab/mine", get(lab::mine))
         .route("/lab/activity", get(lab::activity))
-        .route("/package-requests", get(lab::list).post(lab::create).delete(lab::delete))
-        .route("/package-requests/servers", get(lab::servers))
+        .route("/package-requests", get(lab::list))
         .route("/package-requests/decide", post(lab::decide))
-        .route("/node/ops/next", get(node::ops_next))
-        .route("/node/ops/result", post(node::ops_result))
-        .route("/node/nfssudo/auth", post(node::nfssudo_auth))
-        .route("/node/nfssudo/op", get(node::nfssudo_status).post(node::nfssudo_op))
-        .route("/node/nfssudo/log", get(node::nfssudo_log))
-        .route("/node/audit", post(node::node_audit))
         .layer(DefaultBodyLimit::max(SMALL_BODY))
-        .layer(middleware::from_fn_with_state(state.clone(), session_layer))
         .with_state(state);
     Router::new().nest("/api", api)
 }

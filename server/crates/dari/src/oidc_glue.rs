@@ -85,3 +85,68 @@ impl IdentityProvider for Identity {
         }
     }
 }
+
+/// Identity for the OAuth client administration on the admin listener: the "session" is an admin
+/// session (cookie `__Host-dari_admin`), the "user" an admin account (always staff, never a portal
+/// user: no groups, no e-mail).
+pub struct AdminIdentity(pub Shared);
+
+#[derive(sqlx::FromRow)]
+struct AdminRow {
+    username: String,
+    name: String,
+    disabled: bool,
+}
+
+impl IdentityProvider for AdminIdentity {
+    async fn session(&self, headers: &HeaderMap) -> Option<SessionInfo> {
+        let token = crate::web::admin::token(headers)?;
+        match crate::web::admin::lookup(&self.0.pool, &token).await {
+            Ok(Some(ctx)) => Some(SessionInfo { user_id: ctx.id, auth_time: ctx.created_at, mfa_at: Some(ctx.created_at) }),
+            Ok(None) => None,
+            Err(e) => {
+                tracing::error!("admin session lookup failed: {e}");
+                None
+            }
+        }
+    }
+
+    async fn user_claims(&self, admin_id: i64) -> Option<UserClaims> {
+        let row: AdminRow = sqlx::query_as("SELECT username, name, disabled FROM admin_accounts WHERE id = $1")
+            .bind(admin_id)
+            .fetch_optional(&self.0.pool)
+            .await
+            .map_err(|e| tracing::error!("admin claims: {e}"))
+            .ok()??;
+        Some(UserClaims {
+            user_id: admin_id,
+            username: row.username,
+            name: row.name,
+            email: String::new(),
+            email_verified: false,
+            is_active: !row.disabled,
+            is_staff: true,
+            group_ids: vec![],
+            group_names: vec![],
+            mfa_enrolled: true,
+            is_guest: false,
+        })
+    }
+
+    fn client_ip(&self, headers: &HeaderMap, _peer: SocketAddr) -> IpAddr {
+        crate::web::admin::forwarded_ip(headers).unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+    }
+
+    async fn audit(&self, admin_id: i64, content: String) {
+        let name: Option<String> = sqlx::query_scalar("SELECT username FROM admin_accounts WHERE id = $1")
+            .bind(admin_id)
+            .fetch_optional(&self.0.pool)
+            .await
+            .ok()
+            .flatten();
+        let actor = name.unwrap_or_else(|| "-".into());
+        if let Err(e) = db::admin_log(&self.0.pool, &actor, None, &format!("OAuth: {content}"), false).await {
+            tracing::warn!("admin audit log failed: {e}");
+        }
+    }
+}

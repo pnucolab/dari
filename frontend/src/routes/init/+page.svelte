@@ -1,9 +1,10 @@
 <script>
     import { goto } from '$app/navigation';
     import { get } from '#lib/translations.js';
-    import { post } from '#lib/api.js';
+    import { post, ADMIN_LOGIN } from '#lib/api.js';
+    import AdminLocalOnly from '#lib/components/AdminLocalOnly.svelte';
     import { errorText } from '#lib/errors.js';
-    import { USERNAME_RE, MIN_PASSWORD, MAX_PASSWORD } from '#lib/utils.js';
+    import { ADMIN_USERNAME_RE, MIN_PASSWORD, MAX_PASSWORD } from '#lib/utils.js';
     import {
         Card,
         Label,
@@ -18,13 +19,15 @@
     const i18n = get();
 
     // svelte-ignore state_referenced_locally
-    let currentStep = $state(data.user ? 2 : 1);
+    let currentStep = $state(data.admin ? 2 : 1);
+    // svelte-ignore state_referenced_locally
+    // the setup API exists only on the local admin origin (`/api/init` answers 404 elsewhere)
+    let localOnly = $state(!data.adminAvailable);
     let submitting = $state(false);
 
     // Store admin info client-side
     let adminUsername = $state('');
     let adminName = $state('');
-    let adminEmail = $state('');
     let adminPassword = $state('');
     let adminPasswordConfirm = $state('');
     let initToken = $state('');
@@ -34,12 +37,12 @@
     function goToStep2() {
         step1Error = '';
 
-        if (!USERNAME_RE.test(adminUsername)) {
+        if (!ADMIN_USERNAME_RE.test(adminUsername)) {
             step1Error = 'init.error_username_format';
             return;
         }
-        if (adminUsername.startsWith('guest')) {
-            step1Error = 'init.error_username_guest';
+        if (!adminName.trim()) {
+            step1Error = 'init.error_name';
             return;
         }
         if (adminPassword.length < MIN_PASSWORD || adminPassword.length > MAX_PASSWORD) {
@@ -101,34 +104,37 @@
             allowed_email_domains: formdata.get('allowed_email_domains') || '',
         };
         // an admin is already logged in (only the system settings are missing): just save them
-        const response = data.user
+        const response = data.admin
             ? await post('defaults', systemSettings)
             : await post('init', {
                 init_token: initToken.trim(),
                 username: adminUsername,
                 name: adminName,
-                email: adminEmail,
                 password: adminPassword,
                 ...systemSettings,
             });
 
         if (!response.ok) {
             submitting = false;
+            if (response.status === 404 && !data.admin) {
+                localOnly = true;
+                return;
+            }
             error = errorText(i18n, response.data?.error, 'init.error_failed', response.status);
             return;
         }
 
         success = true;
 
-        // Auto-login with the new admin account (the server sets the session cookie)
-        if (!data.user) {
-            await post('login', { id: adminUsername, pw: adminPassword, agree: true });
-        }
-
-        await goto('/admin', { invalidateAll: true });
+        // the new admin logs in to the admin panel (password + TOTP, set up on the first login);
+        // the admin login page goes on to /admin if init already started an admin session
+        await goto(data.admin ? '/admin' : ADMIN_LOGIN, { invalidateAll: true });
     }
 </script>
 
+{#if localOnly}
+<AdminLocalOnly />
+{:else}
 <div class="flex items-center justify-center min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 py-12 px-4">
     <div class="w-full max-w-3xl">
         <div class="mb-8">
@@ -167,6 +173,7 @@
                 <div class="space-y-6">
                     <div class="text-center">
                         <h3 class="text-2xl font-semibold text-gray-800 mb-2">{i18n.t('init.admin_title')}</h3>
+                        <p class="text-sm text-gray-500">{i18n.t('init.admin_hint')}</p>
                     </div>
 
                     <div class="space-y-5">
@@ -184,10 +191,6 @@
                         <div class="space-y-2">
                             <Label for="name" class="text-gray-700 font-medium">{i18n.t('init.name')}</Label>
                             <Input type="text" id="name" bind:value={adminName} required placeholder={i18n.t('init.name_placeholder')} class="text-base" />
-                        </div>
-                        <div class="space-y-2">
-                            <Label for="email" class="text-gray-700 font-medium">{i18n.t('init.email')}</Label>
-                            <Input type="email" id="email" bind:value={adminEmail} required placeholder="admin@example.com" class="text-base" />
                         </div>
                         <div class="space-y-2">
                             <Label for="password" class="text-gray-700 font-medium">{i18n.t('init.password')}</Label>
@@ -264,3 +267,4 @@
         </Card>
     </div>
 </div>
+{/if}

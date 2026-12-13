@@ -45,6 +45,21 @@ const KNOWN = [
     'invalid_central_nfs_ip',
     'invalid_forward_ports',
     'gone',
+    'invalid_credentials',
+    'not_staff',
+    'too_many_requests',
+    'cannot_disable_self',
+    'last_admin',
+    'invalid_token',
+    'already_enrolled',
+    'missing_password',
+    'password_via_reset',
+    'user_exists',
+    'cannot_reset_self',
+    'password_change_required',
+    'invalid_service',
+    'invalid_log_retention_days',
+    'missing_settings',
 ];
 
 /**

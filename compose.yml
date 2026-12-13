@@ -27,6 +27,10 @@ x-dari-env: &dari-env
   EMAIL_SUBJECT_PREFIX: ${EMAIL_SUBJECT_PREFIX:-}
   WG_SUBNET: ${WG_SUBNET:-10.250.0.0/16}
   WG_PORT: ${WG_PORT:-51820}
+  # admin panel (caddy-admin): local address(es), optional internal host names, designated terminals
+  ADMIN_BIND: ${ADMIN_BIND:-127.0.0.1:9443}
+  ADMIN_HOSTNAMES: ${ADMIN_HOSTNAMES:-}
+  ADMIN_TERMINALS: ${ADMIN_TERMINALS:-}
   TZ: ${TZ:-Asia/Seoul}
   RUST_LOG: ${RUST_LOG:-info}
 
@@ -50,15 +54,17 @@ services:
 
   ldap:
     build: ./ldap
+    # slapd sizes tables by RLIMIT_NOFILE; Docker on stock Debian gives ~1e9 and slapd fails
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     ports:
       - "636:636"
     environment:
       - LDAP_ORGANISATION=${LDAP_ORGANISATION}
       - LDAP_DOMAIN=${LDAP_DOMAIN}
       - LDAP_BASE_DN=${LDAP_BASE_DN:-}
-      # rootdn/rootpw of the directory, used only for the first bootstrap
-      - LDAP_ADMIN_PASSWORD=${LDAP_ADMIN_PASSWORD}
-      - LDAP_CONFIG_PASSWORD=${LDAP_ADMIN_PASSWORD}
       - LDAP_CERT_RENEW_DAYS=${LDAP_CERT_RENEW_DAYS:-60}
       - SITE_DOMAIN=${SITE_DOMAIN}
     volumes:
@@ -89,6 +95,8 @@ services:
       # LDAP CA certificate, handed to compute/storage nodes (public; the CA key stays in ldap)
       - ./db/ldap_certs/ca.crt:/etc/openldap/certs/ca.crt:ro
       - ./db/ovpn:/etc/ovpn:ro
+      # admin listener (unix socket, shared with caddy-admin only)
+      - admin_sock:/run/dari-admin
     healthcheck:
       test: ["CMD", "/usr/local/bin/dari", "healthcheck"]
       interval: 15s
@@ -124,6 +132,8 @@ services:
       - ./db/vpn_policy:/vpn_policy
       - ldap_run:/var/lib/openldap/run
       - vpn_run:/run/openvpn
+      # VPN connect/disconnect/auth-failure events (written by vpn, ingested into the access log)
+      - ./db/vpn_events:/var/spool/dari-vpn
     depends_on:
       db:
         condition: service_healthy
@@ -165,6 +175,7 @@ services:
       - ./db/qr:/etc/qr
       - ./db/ovpn:/etc/ovpn
       - ./db/vpn_policy:/vpn_policy:ro
+      - ./db/vpn_events:/var/spool/dari-vpn
       - ldap_run:/var/lib/openldap/run
       - vpn_run:/run/openvpn
     depends_on:
@@ -173,15 +184,15 @@ services:
     restart: always
     logging: *logging
 
-  # Site satellites (COMPOSE_PROFILES=sites): routes of the DARI host to the other buildings' site
-  # networks via its own building's satellite (VPN clients are masqueraded to the host's site
-  # address, central_nfs_ip). The agent writes ./db/vpn_policy/routes; this keeps the host table
-  # in sync (`ip route replace … proto 222`, stale ones removed). Host network, NET_ADMIN only.
-  site-routes:
+  # Host firewall guard (host network, NET_ADMIN only): nftables table inet dari_guard lets only
+  # the designated admin terminals (ADMIN_TERMINALS: ip or ip@mac) reach the admin port(s) of
+  # ADMIN_BIND, optionally restricts LDAPS (636) to LDAPS_ALLOWED; also keeps the routes to the
+  # other buildings' site networks (site satellites, ./db/vpn_policy/routes written by the agent).
+  # Invalid settings: it refuses to start (fail closed).
+  host-guard:
     image: dari-server:local
     pull_policy: never
-    profiles: ["sites"]
-    command: ["site-routes"]
+    command: ["host-guard"]
     network_mode: host
     user: "0:0"
     read_only: true
@@ -189,13 +200,13 @@ services:
     cap_add: [NET_ADMIN]
     security_opt: ["no-new-privileges:true"]
     environment:
+      ADMIN_BIND: ${ADMIN_BIND:-127.0.0.1:9443}
+      ADMIN_TERMINALS: ${ADMIN_TERMINALS:-}
+      LDAPS_ALLOWED: ${LDAPS_ALLOWED:-}
       ROUTES_FILE: /vpn_policy/routes
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - ./db/vpn_policy:/vpn_policy:ro
-    depends_on:
-      agent:
-        condition: service_started
     restart: always
     logging: *logging
 
@@ -211,6 +222,8 @@ services:
     volumes:
       - ./db/caddy_data:/data
       - ./db/caddy_config:/config
+      # access logs (rolled daily, kept 190 days)
+      - ./db/caddy_logs:/var/log/caddy
     environment:
       - SITE_DOMAIN=${SITE_DOMAIN}
       - SITE_ALIASES=${SITE_ALIASES:-}
@@ -222,8 +235,40 @@ services:
     restart: always
     logging: *logging
 
+  # Admin panel: HTTPS (Caddy local CA) on the local admin address(es) ADMIN_BIND only (host
+  # network: binds exactly those addresses, never a wildcard; the host guard filters the ports).
+  # Same SPA; /api/* goes to dari's admin listener (unix socket). Trust the CA once on admin PCs:
+  #   docker compose exec caddy-admin cat /data/caddy/pki/authorities/local/root.crt
+  caddy-admin:
+    image: dari-web:local
+    pull_policy: never
+    entrypoint: ["/usr/local/bin/caddy-admin-start"]
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    # dari's admin socket is 0660 10001:10001; root here has no DAC_OVERRIDE (cap_drop ALL)
+    group_add: ["10001"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      - ADMIN_BIND=${ADMIN_BIND:-127.0.0.1:9443}
+      - ADMIN_HOSTNAMES=${ADMIN_HOSTNAMES:-}
+    volumes:
+      - ./db/caddy_admin_data:/data
+      - ./db/caddy_admin_config:/config
+      - ./db/caddy_admin_logs:/var/log/caddy
+      - admin_sock:/run/dari-admin
+    depends_on:
+      dari:
+        condition: service_healthy
+      caddy:
+        condition: service_started
+    restart: always
+    logging: *logging
+
 volumes:
   # ldapi socket of slapd (dari, agent and vpn bind over it; dari/agent with SASL EXTERNAL)
   ldap_run:
   # OpenVPN management sockets (udp.sock, tcp.sock) used by the agent
   vpn_run:
+  # dari's admin listener socket (admin.sock), shared with caddy-admin only
+  admin_sock:

@@ -21,11 +21,9 @@
             <!-- guests (no Linux account) use the VPN and SSO only -->
             <SidebarItem href="/linux" icon="terminal" label={i18n.t('user.linux')} />
         {/if}
-        {#if user.is_staff || user.profile?.is_groupadmin || user.lab_admin}
+        <!-- the admin panel is a separate site (local admin address, own accounts): no entry point here -->
+        {#if user.profile?.is_groupadmin || user.lab_admin}
             <hr class="my-4" />
-        {/if}
-        {#if user.is_staff}
-            <SidebarItem href="/admin" icon="adjustments-horizontal" label={i18n.t('common.admin_page')} />
         {/if}
         {#if user.profile?.is_groupadmin}
             <SidebarItem href="/group" icon="users-group" label={i18n.t('common.group_manage')} />

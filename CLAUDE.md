@@ -26,6 +26,9 @@ It is a single Rust binary `dari` + a static Svelte SPA served by Caddy. **No Py
 - Shell scripts are bash, must pass `shellcheck` (run via `docker run --rm -v "$PWD":/mnt -w /mnt
   koalaman/shellcheck-alpine shellcheck -x <files>`); with `set -o pipefail` never pipe into
   `grep -q` (use `<<<`).
+- **Admin access is internal only**: never mount an admin/staff route on the public router
+  (`api::public_router`) or expose the admin socket / admin site on a public or wildcard address;
+  admin rights come only from admin accounts on the admin listener, never from `users.is_staff`.
 - **NEVER read `.env`.** Use `.env.example`; for compose checks use `--env-file <test file>` and
   `config -q`.
 
@@ -36,11 +39,12 @@ It is a single Rust binary `dari` + a static Svelte SPA served by Caddy. **No Py
 |---|---|---|---|
 | `db` | `postgres:18-alpine` | | `./db/postgres_data` |
 | `ldap` | `ldap/` (alpine, slapd 2.6) | ldap | LDAPS :636 published; ldapi socket in named volume `ldap_run` (`/var/lib/openldap/run/ldapi`) |
-| `dari` | `server/` → image `dari-server:local`, `dari serve` | 10001:10001, read_only, cap_drop ALL | HTTP :8080 internal; runs DB migrations on start; healthcheck `/usr/local/bin/dari healthcheck` |
-| `agent` | same image, `dari agent` | root, caps CHOWN/DAC_OVERRIDE/FOWNER only | `/dari-home`, `/etc/skel:ro`, `/archive`, `/etc/qr`, `/vpn_policy`, `ldap_run`, `vpn_run` |
+| `dari` | `server/` → image `dari-server:local`, `dari serve` | 10001:10001, read_only, cap_drop ALL | public HTTP :8080 internal + **admin listener on a unix socket** `/run/dari-admin/admin.sock` (volume `admin_sock`); runs DB migrations on start; healthcheck `/usr/local/bin/dari healthcheck` |
+| `agent` | same image, `dari agent` | root, caps CHOWN/DAC_OVERRIDE/FOWNER only | `/dari-home`, `/etc/skel:ro`, `/archive`, `/etc/qr`, `/vpn_policy`, `/var/spool/dari-vpn` (VPN events), `ldap_run`, `vpn_run` |
 | `vpn` | `vpn/` (alpine, OpenVPN 2.7) | drops to nobody | :1194 udp+tcp; NET_ADMIN, /dev/net/tun |
-| `caddy` | `web/Dockerfile` (context repo root) → `dari-web:local` | | SPA in `/srv/www`; proxies `/api/*`, `/oauth/*`, `/.well-known/*`, `/health` to `dari:8080` |
-| `site-routes` | same image, `dari site-routes`, profile `sites` | root, NET_ADMIN only, host network | applies `/vpn_policy/routes` (agent-written) as host routes `proto 222` |
+| `caddy` | `web/Dockerfile` (context repo root) → `dari-web:local` | | public 80/443; SPA in `/srv/www`; proxies `/api/*`, `/oauth/*`, `/.well-known/*`, `/health` to `dari:8080`; `/admin*`, `/init*` → 404; `admin off` |
+| `caddy-admin` | same web image, entrypoint `caddy-admin-start` (`caddy/admin-start.sh` → `caddy/Caddyfile.admin`) | host network, NET_BIND_SERVICE only | admin site on exactly the `ADMIN_BIND` addresses, `tls internal` (IP SANs), h1/h2; `/api/*` → `unix//run/dari-admin/admin.sock`; own data/log dirs |
+| `host-guard` | server image, `dari host-guard` | root, NET_ADMIN only, host network | nftables `inet dari_guard`: admin ports only from `ADMIN_TERMINALS` (ip / ip+mac, input hook), LDAPS 636 only from `LDAPS_ALLOWED` if set (prerouting −300); plus the site routes (`/vpn_policy/routes`, `proto 222`) |
 
 Satellites (`site/compose.yml`, one per building): `ldap` (`LDAP_ROLE=consumer`, read-only syncrepl
 replica, own ML-DSA cert for `SATELLITE_IP`) + `site` (`dari site`, host network, root with
@@ -124,9 +128,28 @@ Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend 
    `POST /api/node/audit` (owner-lab sudo). Package requests: `api/lab.rs` (`/api/package-requests*`,
    `/api/lab/mine`, `/api/lab/activity`), approval enqueues `apt.<action>`.
 
+11. **Admin panel (Phase 5)**: two routers. `api::public_router` (LISTEN) has **no** admin route
+   (404, also `405`s are mapped to 404); `api::admin_router` + `dari_oidc::admin_router` (clients)
+   are served only on the admin unix socket (`web::admin_app`): layers `admin::edge` (client IP =
+   right-most `X-Forwarded-For` from caddy-admin must be loopback or an `ADMIN_TERMINALS` IP, else
+   404; CSRF against the admin origins), `admin::session_layer` (cookie `__Host-dari_admin`, table
+   `admin_sessions`, 8 h absolute / 30 min idle), `admin::audit_layer` (every non-GET → `logs`
+   service `Admin` with admin name + IP). Extractors: `Admin` (admin account, admin listener only),
+   `Viewer` (shared handlers: groups list/update, package-request list, lab activity — admin sees
+   all, portal user only their scope). **Admin accounts** (`admin_accounts`) are not users: argon2id
+   password, mandatory TOTP (`AAD dari:admin-totp`, enrolled at first login via
+   `admin_mfa_enroll`), 5 failures → 15 min lock, `must_change_password` after creation/reset by
+   another admin. `users.is_staff` grants nothing any more (column kept; still used for the
+   non-expiry of staff portal accounts and approval mails). `/api/init` (admin listener, INIT_TOKEN,
+   while `admin_accounts` is empty) creates only the first admin account (+ settings on a fresh
+   install). Access log `logs` (`actor`, `ip`, `failure`; `user_id` nullable, `ON DELETE SET NULL`),
+   retention `log_retention_days` (≥ 190), reviewed via `GET /api/admin/access-logs` (JSON/CSV).
+   VPN events: vpn scripts append `<epoch> <connect|disconnect|auth_fail> <name> <ip> <vpn_ip>
+   <proto>` to `/var/spool/dari-vpn/events`; `agent::events` renames + ingests every 10 s.
+
 ### Data flow
 - **Registration**: `/api/register` → users row + LDAP entry (`{ARGON2}`) → agent job
-  `home.provision` (copy `/etc/skel`, chown, 0750). First user requires `INIT_TOKEN`.
+  `home.provision` (copy `/etc/skel`, chown, 0750). Requires the system to be initialized.
 - **Login**: `POST /api/login` → regular users: LDAP bind; guests: DB argon2id/pbkdf2 hash (pbkdf2
   re-hashed to argon2id, then mirrored to `ou=guests`) → cookie `dari_session` (DB stores SHA-256
   of the token).
@@ -134,6 +157,11 @@ Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend 
   admin-vetted; claim `dari_guest: true`, no groups); admin-entered guest e-mails are marked verified.
 - **VPN enable**: `POST /api/qr` → secret encrypted in DB (`SECRET_KEY` → HKDF → XChaCha20-Poly1305)
   → agent `vpn.write_secret` writes `/etc/qr/<user>`.
+- **Home preflight**: when homes are local (no `dari_home_server`), the agent creates a test file in
+  `HOME_ROOT` and fchowns it to 70000:70000 at start; EINVAL/EPERM → ERROR `HOME_ROOT cannot hold
+  uids >= 70000 …` (unprivileged LXC with a 65536 uid map), and `home.provision` failures carry
+  the same hint (`agent::home::UID_MAP_HINT`). `ldap/start.sh` caps `ulimit -n` at 65536 (slapd
+  crashes with RLIMIT_NOFILE ≈ 1e9); compose sets `ulimits.nofile` too.
 - **Lifecycle**: `lifecycle.daily` at 00:00 Asia/Seoul: deactivate expired (LDAP lock + VPN revoke +
   sessions), remove after `date_removal` (archive home to `/archive`, delete LDAP entry and user).
 
@@ -141,28 +169,32 @@ Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend 
 
 ### `server/` (Rust workspace; image built from `server/Dockerfile`)
 - `crates/dari/src/main.rs` — subcommands `serve`, `agent`, `migrate`, `healthcheck`, `site`,
-  `site-routes`
-- `api/` — REST handlers (same paths/JSON shapes as the old Django API, see the plan), `web/` —
-  sessions, CSRF, rate limits, client IP, param merging (query + JSON body)
+  `site-routes`, `host-guard` (`hostguard.rs`; `admin_net.rs` parses `ADMIN_BIND`/`ADMIN_TERMINALS`/
+  `ADMIN_HOSTNAMES`/`LDAPS_ALLOWED`, fail closed)
+- `api/` — REST handlers (same paths/JSON shapes as the old Django API, see the plan; `api/admin.rs`
+  admin login/TOTP/accounts/access logs), `web/` — sessions (`session.rs` portal, `admin.rs` admin
+  listener), CSRF, rate limits, client IP, param merging (query + JSON body)
 - `ldap.rs`, `ldapsync.rs`, `acl.rs` — LDAP over ldapi, resync, ACL builder
 - `topology.rs` (sites, addressing, export visibility, nfssudo path mapping), `labadm.rs`,
   `nodeops.rs` (node ops queue), `api/node.rs` (node ops, nfssudo, audit), `api/lab.rs` (lab page,
   package requests); sites + satellite API in `api/sites.rs`; satellite runtime in `site/`
   (`config.rs` validation/rendering, `net.rs` ip/wg/nft via execve, `http.rs` PQ-only rustls)
-- `agent/` — privileged job runner (`home.rs`, `vpn.rs`); `jobs.rs` — queue
+- `agent/` — privileged job runner (`home.rs`, `vpn.rs`, `events.rs` VPN event ingest); `jobs.rs` — queue
 - `legacy.rs` — one-time import of the Django tables (moved to schema `legacy` afterwards)
 - `crypto.rs`, `totp.rs`, `validate.rs`, `mail.rs`, `config.rs` (env vars)
 - `crates/dari-node/` — node helper binary (`nfssudo`, `dari-node ops|labd|sudo-forward`), built
   by the node packages; `server/Dockerfile` builds only `-p dari`
 - `crates/dari-oidc/` — OAuth2/OIDC provider (authorize, token, keys, discovery); keep the public
-  API of `lib.rs`/`identity.rs` stable
+  API of `lib.rs`/`identity.rs` stable (`router()` = `provider_router()` + `admin_router()`; dari
+  mounts them on different listeners, the admin one with `oidc_glue::AdminIdentity`)
 - Migrations: `crates/*/migrations/*.sql` (sqlx, embedded)
 
 ### `frontend/` (SvelteKit, adapter-static SPA)
 - Builds to `frontend/build` + `build/csp-script-hashes.txt` (hash of the inline boot script; the web
   image puts it into the CSP `script-src`). No SSR, no server load functions.
 - API calls send `X-DARI-CSRF: 1`, JSON bodies, `credentials: 'same-origin'`.
-- Routes: `(nonadmin)/` user pages, `admin/` (incl. OAuth clients), `init`, `login` (`?next=` only
+- Routes: `(nonadmin)/` user pages, `admin/` (incl. OAuth clients; only usable on the admin origin,
+  detected via `GET /api/admin/me`), `init` (admin origin), `login` (`?next=` only
   `/oauth/authorize…`), `mfa`, `consent`, `register`, `forgot-password`, `reset-password`,
   `verify-email`.
 
@@ -174,7 +206,9 @@ Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend 
   `netcalc.sh` (IPv4 math in bash), `ldap-auth.sh`, `client-connect.sh`, `policy.sh`.
   `vpn/server.conf` is the UDP config; the TCP config is derived by `sed` in `start.sh`.
 - `web/Dockerfile` (+ `web/Dockerfile.dockerignore`, context = repo root), `caddy/Caddyfile`
-  (baked into the image; CSP snippet `/etc/caddy/csp.caddy` generated at build).
+  (public), `caddy/Caddyfile.admin` + `caddy/admin-start.sh` (admin site; validates `ADMIN_BIND`/
+  `ADMIN_HOSTNAMES`) — baked into the image; CSP snippet `/etc/caddy/csp.caddy` generated at build.
+- `scripts/port-check.sh` — compares listening sockets with the expected published ports.
 - `compute-node/`, `storage-node/` — Debian packages (`build.sh`); shared helpers in
   `compute-node/pkg/usr/lib/dari/compute/common.sh` (copied into the storage package at build).
 - `auto-update.sh` / `install-auto-update.sh` — host security updates (bash + jq + Go templates).
@@ -213,12 +247,19 @@ dari reads: `DB_HOST/PORT/NAME/USER/PASSWORD`, `SECRET_KEY` (≥ 32 chars, requi
 `LDAP_CA_FILE` (`/etc/openldap/certs/ca.crt`, bind-mounted read-only from `db/ldap_certs`),
 `EMAIL_*`, `WG_SUBNET`, `WG_PORT`, `HOME_ROOT=/dari-home`, `SKEL_DIR`, `QR_DIR=/etc/qr`,
 `ARCHIVE_DIR=/archive`, `VPN_POLICY_DIR=/vpn_policy`, `VPN_MGMT_DIR=/run/openvpn`,
-`OVPN_PROFILE=/etc/ovpn/client.ovpn`, `TZ`, `RUST_LOG`.
-ldap: `LDAP_ADMIN_PASSWORD` (rootpw, first bootstrap only), `LDAP_CERT_RENEW_DAYS`,
+`OVPN_PROFILE=/etc/ovpn/client.ovpn`, `VPN_EVENTS_DIR=/var/spool/dari-vpn`, `ADMIN_SOCKET`
+(`/run/dari-admin/admin.sock`), `ADMIN_BIND` (list `ip[:port]`, default `127.0.0.1:9443`, no
+wildcard; → CSRF origins `https://<bind>`, `https://localhost:<port>` for loopback),
+`ADMIN_HOSTNAMES`, `ADMIN_TERMINALS` (≤ 256 `ip` / `ip@mac`; invalid → refuse to start), `TZ`,
+`RUST_LOG`.
+ldap: `LDAP_CERT_RENEW_DAYS` (no rootdn password any more: `olcRootPW` is removed on start;
+`LDAP_ADMIN_PASSWORD` unused),
 `LDAP_ROLE` (`provider` default | `consumer` on satellites), `LDAP_TLS_VERIFY_CLIENT` (`never`|`allow`).
 `dari site`: `DARI_URL` (https), `SITE_KEY`/`SITE_KEY_FILE`, `DARI_CA_FILE`, `SATELLITE_IP`,
 `SITE_ENDPOINT`, `STATE_DIR`, `REPLICA_DIR`, `REPLICA_CA_FILE`, `LDAP_URI`, `SITE_POLL_SECS` (60).
-`dari site-routes`: `ROUTES_FILE` (`/vpn_policy/routes`).
+`dari site-routes` / `dari host-guard`: `ROUTES_FILE` (`/vpn_policy/routes`); host-guard also
+`ADMIN_BIND`, `ADMIN_TERMINALS`, `LDAPS_ALLOWED`.
+caddy-admin: `ADMIN_BIND`, `ADMIN_HOSTNAMES`.
 vpn: `VPN_SUBNET`, `VPN_PUSH_ROUTES`, `VPN_NAT_HOSTS`, `VPN_SESSION_LIFETIME` (43200),
 `VPN_SESSION_RENEWAL` (3600), `VPN_MAX_DEVICES` (5), `VPN_CERT_RENEW_DAYS`.
 caddy: `SITE_DOMAIN`, `SITE_ALIASES`, `CADDY_GLOBAL_OPTIONS`, `CADDY_TRUSTED_PROXIES`.
@@ -227,8 +268,8 @@ caddy: `SITE_DOMAIN`, `SITE_ALIASES`, `CADDY_GLOBAL_OPTIONS`, `CADDY_TRUSTED_PRO
 `dari_home_server` (storage server id), `dari_home_root` (export root of homes, default
 `/dari-home`), `wg_mtu` (optional, 1280–8920, MTU of the satellites' `dari-site`, default 1420),
 `central_nfs_ip` (DARI host's address on a site network; any port between sites),
-`site_forward_ports` (extra TCP ports routed between sites, e.g. `22,8888`; never 2049), plus
-branding/SMTP/defaults.
+`site_forward_ports` (extra TCP ports routed between sites, e.g. `22,8888`; never 2049),
+`log_retention_days` (access log, default 400, min 190), plus branding/SMTP/defaults.
 
 ### LDAP layout
 - `ou=users` (`cn=<user>`, posixAccount + inetOrgPerson, uid/gid ≥ 70000), `ou=guests`
@@ -244,7 +285,9 @@ branding/SMTP/defaults.
 `postgres_data/`, `ldap_data/`, `ldap_config/`, `ldap_certs/` (CA key never leaves the ldap
 container; only `ca.crt` is mounted into dari), `vpn_pki/` (ML-DSA PKI, tls-crypt, token key,
 `ipmap/`), `vpn_easy_rsa/` (v1 PKI, read-only, only for the one-time IP-map migration), `qr/`,
-`ovpn/`, `vpn_policy/` (`servers`, `acl`, `routes`), `caddy_data/`, `caddy_config/`; named `ldap_run`, `vpn_run`.
+`ovpn/`, `vpn_policy/` (`servers`, `acl`, `routes`), `vpn_events/` (VPN event spool),
+`caddy_data/`, `caddy_config/`, `caddy_logs/`, `caddy_admin_data/` (admin local CA),
+`caddy_admin_config/`, `caddy_admin_logs/`; named `ldap_run`, `vpn_run`, `admin_sock`.
 Homes: `/mnt/dari-home/<user>` (dev `./dari-home`), archives `/mnt/archive` (dev `./archive`).
 
 ### Client / node requirements
@@ -254,7 +297,8 @@ VPN clients: OpenVPN ≥ 2.6.14 / 2.7 with OpenSSL ≥ 3.5 (profile has no `tls-
 ## Testing
 
 - Rust: `cargo test` (validation, password policy, PKCE, token hashing, ACL builder, legacy pbkdf2,
-  TOTP file format, OIDC flow).
+  TOTP file format, OIDC flow, router split public/admin, terminals/binds parsing, admin session
+  expiry, host-guard ruleset).
 - Infra: build `ldap`/`vpn` images and run handshake tests (`openssl s_client`, an OpenVPN client
   container with `--tls-groups X25519` must be refused); shellcheck all scripts.
 - Satellites: docker e2e with the central stack + two satellites (privileged containers on

@@ -1,11 +1,16 @@
 import { error, redirect } from '@sveltejs/kit';
-import { get } from '#lib/api.js';
+import { get, adminSession, isAdminPath, ADMIN_LOGIN, PUBLIC_PATHS } from '#lib/api.js';
 import { load as i18nLoad } from '#lib/translations.js';
-import { PUBLIC_PATHS } from '#lib/api.js';
 
 // Static single page app: everything runs in the browser, the API is the only backend.
 export const ssr = false;
 export const prerender = false;
+
+/** @param {any} response @returns {{ sitename: string | null, logo: string | null, [key: string]: any }} */
+function brandOf(response) {
+    if (response.ok && response.status === 200 && response.data) return response.data;
+    return { sitename: null, logo: null };
+}
 
 /** @type {import('./$types').LayoutLoad} */
 export async function load(event) {
@@ -13,14 +18,33 @@ export async function load(event) {
     const path = url.pathname.replace(/\/+$/, '') || '/';
 
     // loads the translations for the `lang` cookie and the current route
+    /** @type {Record<string, any>} */
     const rtn = { ...(await i18nLoad(event)) };
+
+    // The admin panel and the first-run setup live on the local admin origin with their own
+    // session (`/api/admin/me`); the portal session (`/api/me`) is not used there.
+    if (isAdminPath(path) || path === '/init') {
+        const [response_brand, session] = await Promise.all([get('brand'), adminSession()]);
+        const brand = brandOf(response_brand);
+        rtn.brand = brand;
+        rtn.adminAvailable = session.available;
+        if (session.admin) rtn.admin = session.admin;
+
+        // public origin: the pages show the "local admin address only" note
+        if (!session.available || path === '/init') return rtn;
+
+        if (!brand.sitename) redirect(303, '/init');
+        if (path === ADMIN_LOGIN) {
+            if (session.admin) redirect(303, '/admin');
+            return rtn;
+        }
+        if (!session.admin) redirect(303, ADMIN_LOGIN);
+        return rtn;
+    }
 
     const [response_brand, response_me] = await Promise.all([get('brand'), get('me')]);
 
-    let brand = { sitename: null, logo: null };
-    if (response_brand.ok && response_brand.status === 200 && response_brand.data) {
-        brand = response_brand.data;
-    }
+    const brand = brandOf(response_brand);
     rtn.brand = brand;
 
     const user = response_me.ok && response_me.status === 200 ? response_me.data : null;
@@ -29,8 +53,8 @@ export async function load(event) {
     const isPublic = PUBLIC_PATHS.includes(path);
 
     if (isPublic) {
-        // not initialized yet and nobody logged in: the setup page (/init and /logout stay reachable)
-        if (path !== '/init' && path !== '/logout' && !user && !brand.sitename) {
+        // not initialized yet and nobody logged in: the setup page (/logout stays reachable)
+        if (path !== '/logout' && !user && !brand.sitename) {
             redirect(303, '/init');
         }
         return rtn;
@@ -42,12 +66,9 @@ export async function load(event) {
         redirect(303, '/login');
     }
 
-    if (!brand.sitename && !user.is_staff) {
-        // initialization is the admin's job
+    if (!brand.sitename) {
+        // initialization is the admin's job (on the local admin address)
         error(500, 'System not initialized');
-    }
-    if (!brand.sitename && user.is_staff) {
-        redirect(303, '/init');
     }
 
     return rtn;

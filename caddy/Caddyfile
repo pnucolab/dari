@@ -1,4 +1,6 @@
 {
+	# no Caddy admin API (config is baked into the image)
+	admin off
 	# clients connecting by IP send no SNI
 	default_sni {$SITE_DOMAIN}
 	# extra global options, e.g. "local_certs" when a TLS front proxy terminates public HTTPS
@@ -25,6 +27,13 @@
 	# Content-Security-Policy with the SPA's inline boot script hash (generated at image build)
 	import /etc/caddy/csp.caddy
 
+	# The admin panel is served only by caddy-admin on the local admin address(es) (ADMIN_BIND);
+	# dari's public listener has no admin API either.
+	@adminpages path /admin /admin/* /init /init/*
+	handle @adminpages {
+		respond 404
+	}
+
 	# dari: REST API, OIDC provider, discovery documents, health
 	@dari path /api/* /oauth/* /.well-known/* /health
 	handle @dari {
@@ -48,9 +57,14 @@
 		file_server
 	}
 
+	# access log kept >= 190 days (security review): rolled daily, ./db/caddy_logs on the host
 	log access_file {
 		format console
-		output file /var/log/caddy/access.log
+		output file /var/log/caddy/access.log {
+			roll_interval 24h
+			roll_keep 400
+			roll_keep_for 4560h
+		}
 	}
 	log access_stderr {
 		format console

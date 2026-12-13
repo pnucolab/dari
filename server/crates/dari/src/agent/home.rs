@@ -156,7 +156,44 @@ pub struct Homes {
     pub archive: PathBuf,
 }
 
+/// Logged / attached when the home directory file system cannot hold DARI's uids (≥ 70000).
+pub const UID_MAP_HINT: &str = "HOME_ROOT cannot hold uids >= 70000 — unprivileged container without a wide uid map? \
+Configure a dari-home storage server or extend the idmap";
+
+/// Test uid/gid of the preflight (the lowest uid DARI assigns).
+pub const PREFLIGHT_ID: u32 = 70000;
+
+/// EINVAL (uid not mapped in this user namespace) or EPERM anywhere in the error chain.
+pub fn is_uid_map_error(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<Errno>().is_some_and(|en| matches!(*en, Errno::INVAL | Errno::PERM))
+            || c.downcast_ref::<io::Error>().is_some_and(|io| {
+                io.raw_os_error().is_some_and(|n| n == Errno::INVAL.raw_os_error() || n == Errno::PERM.raw_os_error())
+            })
+    })
+}
+
 impl Homes {
+    /// Preflight: can a file under HOME_ROOT be owned by uid/gid 70000? (Fails with EINVAL in an
+    /// unprivileged container whose uid map ends at 65535.)
+    pub fn check_uid_range(&self) -> anyhow::Result<()> {
+        let root = open_dir(&self.root).with_context(|| format!("opening {}", self.root.display()))?;
+        let name = format!(".dari-uidcheck-{}", std::process::id());
+        let _ = rustix::fs::unlinkat(&root, name.as_str(), AtFlags::empty());
+        let fd = openat(
+            &root,
+            name.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )
+        .with_context(|| format!("creating a test file in {}", self.root.display()))?;
+        let (u, g) = ids(PREFLIGHT_ID, PREFLIGHT_ID);
+        let r = fchown(&fd, u, g);
+        drop(fd);
+        let _ = rustix::fs::unlinkat(&root, name.as_str(), AtFlags::empty());
+        r.map_err(|e| anyhow::Error::new(io::Error::from(e)).context(format!("chown to {PREFLIGHT_ID}:{PREFLIGHT_ID}")))
+    }
+
     /// Create the home from skel (owner uid:gid, 0750) or, if it exists, fix its ownership.
     pub fn provision(&self, username: &str, uid: u32, gid: u32) -> anyhow::Result<()> {
         check_name(username)?;
@@ -305,6 +342,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn uid_range_preflight() {
+        let base = tmpdir("uidcheck");
+        let root = base.join("home");
+        std::fs::create_dir_all(&root).unwrap();
+        let homes = Homes { root: root.clone(), skel: base.join("skel"), archive: base.join("archive") };
+        let r = homes.check_uid_range();
+        if rustix::process::getuid().as_raw() == 0 {
+            // root with a full uid map (CI container): must work and leave nothing behind
+            r.unwrap();
+        } else {
+            // unprivileged: EPERM, recognised as the uid-map problem
+            let e = r.unwrap_err();
+            assert!(is_uid_map_error(&e), "{e:#}");
+        }
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        assert!(!is_uid_map_error(&anyhow!("other")));
+        assert!(is_uid_map_error(&anyhow::Error::new(io::Error::from(Errno::INVAL)).context("x")));
     }
 
     #[test]

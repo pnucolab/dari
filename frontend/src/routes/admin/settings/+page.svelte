@@ -62,6 +62,14 @@
         }
         body.wg_mtu = mtu;
 
+        // access log retention: "" = default (400), else 190..3650 days
+        const retention = String(body.log_retention_days ?? '').trim();
+        if (retention !== '' && !(/^\d+$/.test(retention) && Number(retention) >= 190 && Number(retention) <= 3650)) {
+            error = i18n.t('common.error.invalid_log_retention_days');
+            return;
+        }
+        body.log_retention_days = retention;
+
         // the DARI host's address in its building's NFS network: empty clears it
         const nfsIp = String(body.central_nfs_ip ?? '').trim();
         if (nfsIp !== '' && !validIp(nfsIp)) {
@@ -158,6 +166,11 @@
                 <Label for="central_nfs_ip">{i18n.t('admin.settings.central_nfs_ip')}</Label>
                 <Input type="text" id="central_nfs_ip" name="central_nfs_ip" placeholder="192.168.10.5" value={defaults.central_nfs_ip ?? ''} class="max-w-64" autocomplete="off" />
                 <p class="text-sm text-gray-500">{i18n.t('admin.settings.central_nfs_ip_hint')}</p>
+            </div>
+            <div class="grid gap-2 mb-5">
+                <Label for="log_retention_days">{i18n.t('admin.settings.log_retention_days')}</Label>
+                <Input type="number" id="log_retention_days" name="log_retention_days" min="190" max="3650" step="1" placeholder="400" value={defaults.log_retention_days ?? ''} class="max-w-48" />
+                <p class="text-sm text-gray-500">{i18n.t('admin.settings.log_retention_days_hint')}</p>
             </div>
             <div class="grid gap-2 mb-5">
                 <Label for="site_forward_ports">{i18n.t('admin.settings.site_forward_ports')}</Label>

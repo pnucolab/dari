@@ -20,7 +20,7 @@ use crate::mail;
 use crate::state::Shared;
 use crate::totp;
 use crate::validate::{
-    check_password_policy, is_guest_username, is_valid_email, is_valid_groupname, is_valid_shell, is_valid_username,
+    check_password_policy, is_valid_email, is_valid_groupname, is_valid_shell, is_valid_username,
 };
 use crate::web::params::{Params, lenient};
 use crate::web::ratelimit::Limits;
@@ -111,111 +111,111 @@ pub struct InitP {
     #[serde(default, deserialize_with = "lenient::opt_string")]
     name: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_string")]
-    email: Option<String>,
-    #[serde(default, deserialize_with = "lenient::opt_string")]
     init_token: Option<String>,
 }
 
-pub async fn init(State(st): State<Shared>, Params(p): Params<InitP>) -> ApiResult<Json<Value>> {
-    if db::user_count(&st.pool).await? > 0 {
+/// First-run setup, admin listener only (INIT_TOKEN): creates the first **admin account** (not a
+/// portal user) and, on a fresh installation, the system settings + default Linux group.
+/// On an installation that already has settings (e.g. upgraded from v1/v2), the settings fields
+/// are ignored and only the admin account is created.
+pub async fn init(State(st): State<Shared>, ClientIp(ip): ClientIp, Params(p): Params<InitP>) -> ApiResult<Json<Value>> {
+    Limits::check(&st.limits.admin_login_ip, &ip)?;
+    if db::admin_count(&st.pool).await? > 0 {
         return Err(ApiError::bad("already_initialized"));
     }
     if !st.init_token_matches(p.init_token.as_deref().unwrap_or_default().trim()) {
+        tracing::warn!(service = "Admin", %ip, "init refused: invalid INIT_TOKEN");
+        db::admin_log(&st.pool, "-", Some(ip), "Initial setup refused (invalid INIT_TOKEN).", true).await?;
         return Err(ApiError::status(StatusCode::FORBIDDEN, "invalid_init_token"));
     }
     let s = |o: &Option<String>| o.as_deref().unwrap_or_default().trim().to_string();
-    let (sitename, gid_name, shell) = (s(&p.sitename), s(&p.gid), s(&p.shell));
-    if sitename.is_empty() || gid_name.is_empty() || shell.is_empty() {
-        return Err(ApiError::bad("missing_settings"));
-    }
-    let (username, name, email) = (s(&p.username), s(&p.name), s(&p.email));
+    let (username, name) = (s(&p.username), crate::validate::single_line(&s(&p.name)));
     let password = p.password.clone().unwrap_or_default();
-    if username.is_empty() || password.is_empty() || name.is_empty() || email.is_empty() {
+    if username.is_empty() || password.is_empty() || name.is_empty() {
         return Err(ApiError::bad("missing_fields"));
     }
-    if !is_valid_username(&username) || is_guest_username(&username) {
+    if !super::admin::is_valid_admin_username(&username) {
         return Err(ApiError::bad("invalid_username"));
     }
-    if !is_valid_groupname(&gid_name) {
-        return Err(ApiError::bad("invalid_group"));
-    }
-    if !is_valid_shell(&shell) {
-        return Err(ApiError::bad("invalid_shell"));
-    }
-    if !is_valid_email(&email) {
-        return Err(ApiError::bad("invalid_email"));
-    }
-    let logo = s(&p.logo);
-    if !common::is_valid_logo(&logo) {
-        return Err(ApiError::bad("invalid_logo"));
+    if name.chars().count() > 150 {
+        return Err(ApiError::bad("invalid_name"));
     }
     check_password_policy(&password, &username).map_err(weak)?;
 
-    st.ldap.ensure_base().await?;
+    let configured = db::get_setting(&st.pool, "sitename").await?.is_some_and(|v| !v.is_empty());
+    let mut settings = None;
+    if !configured {
+        let (sitename, gid_name, shell) = (s(&p.sitename), s(&p.gid), s(&p.shell));
+        if sitename.is_empty() || gid_name.is_empty() || shell.is_empty() {
+            return Err(ApiError::bad("missing_settings"));
+        }
+        if !is_valid_groupname(&gid_name) {
+            return Err(ApiError::bad("invalid_group"));
+        }
+        if !is_valid_shell(&shell) {
+            return Err(ApiError::bad("invalid_shell"));
+        }
+        let logo = s(&p.logo);
+        if !common::is_valid_logo(&logo) {
+            return Err(ApiError::bad("invalid_logo"));
+        }
+        settings = Some((sitename, gid_name, shell, logo));
+        st.ldap.ensure_base().await?;
+    }
+    let hash = crypto::hash_password(&password)?;
 
     let mut tx = st.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(4242)").execute(&mut *tx).await?;
-    if db::user_count(&mut *tx).await? > 0 {
+    if db::admin_count(&mut *tx).await? > 0 {
         return Err(ApiError::bad("already_initialized"));
     }
-    for (k, v) in [
-        ("sitename", sitename.as_str()),
-        ("sitename_en", s(&p.sitename_en).as_str()),
-        ("gid", gid_name.as_str()),
-        ("shell", shell.as_str()),
-        ("logo", logo.as_str()),
-        ("allowed_email_domains", s(&p.allowed_email_domains).as_str()),
-    ] {
-        db::set_setting(&mut *tx, k, v).await?;
-    }
-    let group: Option<(i64, i32)> = sqlx::query_as("SELECT id, gid FROM linux_groups WHERE name = $1")
-        .bind(&gid_name)
-        .fetch_optional(&mut *tx)
-        .await?;
-    let (group_id, gid) = match group {
-        Some(g) => g,
-        None => {
-            let gid: i32 = sqlx::query_scalar("SELECT GREATEST(COALESCE(max(gid), 69999) + 1, 70000) FROM linux_groups")
-                .fetch_one(&mut *tx)
-                .await?;
-            sqlx::query_as("INSERT INTO linux_groups (name, gid) VALUES ($1, $2) RETURNING id, gid")
-                .bind(&gid_name)
-                .bind(gid)
-                .fetch_one(&mut *tx)
-                .await?
+    if let Some((sitename, gid_name, shell, logo)) = &settings {
+        for (k, v) in [
+            ("sitename", sitename.as_str()),
+            ("sitename_en", s(&p.sitename_en).as_str()),
+            ("gid", gid_name.as_str()),
+            ("shell", shell.as_str()),
+            ("logo", logo.as_str()),
+            ("allowed_email_domains", s(&p.allowed_email_domains).as_str()),
+        ] {
+            db::set_setting(&mut *tx, k, v).await?;
         }
-    };
-    let user_id: i64 = sqlx::query_scalar(
-        "INSERT INTO users (username, email, name, sta, kind, is_active, is_staff, is_superuser, email_verified)
-         VALUES ($1, $2, $3, $4, 'regular', true, true, true, true) RETURNING id",
-    )
-    .bind(&username)
-    .bind(&email)
-    .bind(&name)
-    .bind(STA_USER)
-    .fetch_one(&mut *tx)
-    .await?;
-    let uid = db::next_uid(&mut *tx).await?;
-    sqlx::query("INSERT INTO linux_accounts (user_id, username, uid, group_id, shell) VALUES ($1, $2, $3, $4, $5)")
-        .bind(user_id)
+        let group: Option<(i64, i32)> = sqlx::query_as("SELECT id, gid FROM linux_groups WHERE name = $1")
+            .bind(gid_name)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let (group_id, gid) = match group {
+            Some(g) => g,
+            None => {
+                let gid: i32 =
+                    sqlx::query_scalar("SELECT GREATEST(COALESCE(max(gid), 69999) + 1, 70000) FROM linux_groups")
+                        .fetch_one(&mut *tx)
+                        .await?;
+                sqlx::query_as("INSERT INTO linux_groups (name, gid) VALUES ($1, $2) RETURNING id, gid")
+                    .bind(gid_name)
+                    .bind(gid)
+                    .fetch_one(&mut *tx)
+                    .await?
+            }
+        };
+        jobs::regen_acl(&mut *tx).await?;
+        let members: Vec<String> =
+            sqlx::query_scalar("SELECT username FROM linux_group_members WHERE group_id = $1 ORDER BY username")
+                .bind(group_id)
+                .fetch_all(&mut *tx)
+                .await?;
+        st.ldap.upsert_group(gid_name, gid, &members).await?;
+    }
+    sqlx::query("INSERT INTO admin_accounts (username, name, password_hash, created_by) VALUES ($1, $2, $3, 'init')")
         .bind(&username)
-        .bind(uid)
-        .bind(group_id)
-        .bind(&shell)
+        .bind(&name)
+        .bind(hash)
         .execute(&mut *tx)
         .await?;
-    crate::nodeops::enqueue_home(&mut tx, crate::nodeops::HomeOp::Provision { user_id }).await?;
-    jobs::regen_acl(&mut *tx).await?;
-    let members: Vec<String> =
-        sqlx::query_scalar("SELECT username FROM linux_group_members WHERE group_id = $1 ORDER BY username")
-            .bind(group_id)
-            .fetch_all(&mut *tx)
-            .await?;
-    st.ldap.upsert_group(&gid_name, gid, &members).await?;
-    ldap_create_user(&st, &LdapUser { username: username.clone(), uid, gid, shell }, &password, false).await?;
+    db::admin_log(&mut *tx, &username, Some(ip), "Initial setup: first admin account created.", false).await?;
     tx.commit().await?;
     st.clear_init_token();
-    tracing::warn!("system initialized, admin user {username} created");
+    tracing::warn!(service = "Admin", %ip, "system initialized, admin account {username} created");
     Ok(success())
 }
 
@@ -314,12 +314,12 @@ pub async fn login(
         }
     };
     if !ok {
-        db::add_log(&st.pool, u.id, "Portal", "Login failed.").await?;
+        db::add_log_ip(&st.pool, u.id, "Portal", "Login failed.", Some(ip)).await?;
         tracing::warn!("portal user {username} failed to login (invalid credentials)");
         return Err(invalid_credentials());
     }
     if !u.is_active {
-        db::add_log(&st.pool, u.id, "Portal", "Login failed.").await?;
+        db::add_log_ip(&st.pool, u.id, "Portal", "Login failed (account not active).", Some(ip)).await?;
         if u.date_expire.is_none() && u.date_removal.is_none() {
             return Err(ApiError::status(StatusCode::FORBIDDEN, "pending_approval"));
         }
@@ -356,7 +356,7 @@ pub async fn login(
             tracing::warn!("cannot sync LDAP entry of guest {username}: {e:?}");
         }
     }
-    db::add_log(&mut *tx, u.id, "Portal", "Login successful.").await?;
+    db::add_log_ip(&mut *tx, u.id, "Portal", "Login successful.", Some(ip)).await?;
     tx.commit().await?;
     tracing::info!("portal user {username} logged in");
 
@@ -432,7 +432,7 @@ pub async fn register(
     if username.is_empty() || password.is_empty() || name.is_empty() || email.is_empty() {
         return Err(ApiError::bad("missing_fields"));
     }
-    if db::user_count(&st.pool).await? == 0 {
+    if db::get_setting(&st.pool, "gid").await?.is_none_or(|g| g.is_empty()) {
         return Err(ApiError::bad("not_initialized"));
     }
     if username.starts_with("guest") || !is_valid_username(&username) {

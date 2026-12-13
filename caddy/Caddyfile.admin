@@ -1,0 +1,74 @@
+# DARI admin site (service caddy-admin, host network): served only on the local admin address(es)
+# of ADMIN_BIND (+ optional ADMIN_HOSTNAMES), HTTPS with Caddy's local CA (`tls internal`, IP SAN
+# certificates). The API goes to dari's admin listener, a unix socket in the shared volume
+# `admin_sock` (not reachable from any other container or network). The host guard
+# (`dari host-guard`) lets only the designated admin terminals (ADMIN_TERMINALS, IP + MAC) reach
+# these ports; dari checks the terminal IP again.
+#
+# ADMIN_SITES / ADMIN_BIND_HOSTS are computed and validated by /usr/local/bin/caddy-admin-start.
+{
+	admin off
+	# the public caddy owns :80; no HTTP listener here (HTTPS only)
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+	}
+}
+
+{$ADMIN_SITES} {
+	bind {$ADMIN_BIND_HOSTS}
+	# post-quantum only: designated admin terminals run current browsers (X25519MLKEM768 since
+	# Chrome 131 / Firefox 132 / Edge 131 / Safari 26); classical-only clients are refused
+	tls internal {
+		protocols tls1.3
+		curves x25519mlkem768
+	}
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+		Cross-Origin-Opener-Policy same-origin
+		Cache-Control no-store
+		-Server
+	}
+	import /etc/caddy/csp.caddy
+
+	@api path /api/*
+	handle @api {
+		request_body {
+			max_size 16MB
+		}
+		reverse_proxy unix//run/dari-admin/admin.sock {
+			# the TCP peer (no proxy in front of caddy-admin); dari trusts it only on this socket
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
+	# nothing else of dari here: no /oauth, no node API, no /health
+	@other path /oauth/* /.well-known/* /health
+	handle @other {
+		respond 404
+	}
+
+	redir / /admin 302
+
+	handle {
+		root * /srv/www
+		try_files {path} /index.html
+		file_server
+	}
+
+	# access log kept >= 190 days (security review): rolled daily, ./db/caddy_admin_logs on the host
+	log {
+		format console
+		output file /var/log/caddy/admin-access.log {
+			roll_interval 24h
+			roll_keep 400
+			roll_keep_for 4560h
+		}
+	}
+}

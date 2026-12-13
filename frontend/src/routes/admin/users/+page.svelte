@@ -117,7 +117,6 @@
             username: f.username,
             email: f.email,
             date_expire: f.date_expire,
-            staff: editingUser.is_staff,
             otp: editingUser.vpn,
         });
         if (editingUser.linux) {
@@ -324,7 +323,6 @@
         <Table class="text-center mb-5" hoverable={true}>
             <TableHead>
                 <TableHeadCell>{i18n.t('user.email')}</TableHeadCell>
-                <TableHeadCell>{i18n.t('admin.users.staff')}</TableHeadCell>
                 <TableHeadCell>OTP</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.users.date_expire')}</TableHeadCell>
             </TableHead>
@@ -332,9 +330,6 @@
                 <TableBodyRow>
                     <TableBodyCell>
                         <Input type="email" name="email" value={editingUser.email} />
-                    </TableBodyCell>
-                    <TableBodyCell>
-                        <Checkbox class="mx-auto" color="blue" bind:checked={editingUser.is_staff} />
                     </TableBodyCell>
                     <TableBodyCell>
                         <Checkbox class="mx-auto" color="blue" bind:checked={editingUser.vpn} />
@@ -391,7 +386,6 @@
                 <TableHeadCell width="10%" style="min-width:150px">{i18n.t('user.username')}</TableHeadCell>
                 <TableHeadCell width="10%" style="min-width:100px">{i18n.t('user.name')}</TableHeadCell>
                 <TableHeadCell width="10%" style="min-width:150px">{i18n.t('admin.users.type')}</TableHeadCell>
-                <TableHeadCell width="10%" style="min-width:100px">{i18n.t('admin.users.staff')}</TableHeadCell>
                 <TableHeadCell width="10%" style="min-width:100px">OTP</TableHeadCell>
                 <TableHeadCell width="10%" style="min-width:100px">{i18n.t('user.linux')}</TableHeadCell>
                 <TableHeadCell width="10%">{i18n.t('common.actions')}</TableHeadCell>
@@ -399,7 +393,7 @@
             <TableBody class="divide-y">
                 {#if filteredUsers1.length === 0}
                     <TableBodyRow>
-                        <TableBodyCell colspan="7" class="text-center">{i18n.t('common.no_users')}</TableBodyCell>
+                        <TableBodyCell colspan="6" class="text-center">{i18n.t('common.no_users')}</TableBodyCell>
                     </TableBodyRow>
                 {/if}
                 {#each filteredUsers1 as user (user.username)}
@@ -407,7 +401,6 @@
                         <TableBodyCell>{user.username}</TableBodyCell>
                         <TableBodyCell>{user.profile.name}</TableBodyCell>
                         <TableBodyCell>{user.profile.sta}</TableBodyCell>
-                        <TableBodyCell>{user.is_staff?"✔":"✖"}</TableBodyCell>
                         <TableBodyCell>{user.vpn?"✔":"✖"}</TableBodyCell>
                         <TableBodyCell>{#if user.linux}✔<br>({user.linux.username}){:else}✖{/if}</TableBodyCell>
                         <TableBodyCell>

@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck source-path=SCRIPTDIR
 # DARI OpenVPN (post-quantum only): PKI, client profile, firewall/policy, UDP + TCP servers.
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -19,6 +20,7 @@ LEGACY=/etc/openvpn/legacy          # ./db/vpn_easy_rsa of the previous (easy-rs
 IPMAP_DIR=$PKI/ipmap
 PROFILE=/etc/ovpn/client.ovpn
 MGMT_DIR=/run/openvpn
+SPOOL_DIR=/var/spool/dari-vpn
 
 log() { echo "vpn: $*"; }
 
@@ -96,6 +98,14 @@ fi
 touch "$IPMAP_DIR/ip-map" "$IPMAP_DIR/ip-map.lock"
 chown -R nobody:nogroup "$IPMAP_DIR"
 chmod 700 "$IPMAP_DIR"
+
+# --- event spool for dari's access log (scripts/events.sh) -----------------------------------
+# Written by the client-connect/-disconnect scripts and the log filters (all nobody); dari's agent
+# (root, DAC_OVERRIDE) takes the events file away by renaming it and ingests it.
+mkdir -p "$SPOOL_DIR"
+chown nobody:nogroup "$SPOOL_DIR"
+chmod 700 "$SPOOL_DIR"
+chown -h nobody:nogroup "$SPOOL_DIR/events" 2>/dev/null || true
 
 # --- subnets: VPN_SUBNET is split in half, first half UDP clients, second half TCP clients ------
 # In each half the first 3/4 of the hosts are fixed per-device IPs (scripts/client-connect.sh),
@@ -195,18 +205,29 @@ sed -e 's/^proto udp$/proto tcp-server/' \
     /etc/openvpn/server.conf > /etc/openvpn/server-tcp.conf
 rm -f "$MGMT_DIR/udp.sock" "$MGMT_DIR/tcp.sock"
 
-CONNECT=/etc/openvpn/scripts/client-connect.sh
+# Each server's output goes through scripts/log-events.sh (as nobody, a process substitution):
+# every line is passed on to docker logs unchanged and failed logins are recorded in the event
+# spool; client-connect.sh and client-disconnect.sh record connects and disconnects there. The
+# filters are not jobs: the auth-pam plugin's root helper outlives a killed server and keeps the
+# pipe open, so only the openvpn processes themselves are waited for.
+SCRIPTS=/etc/openvpn/scripts
 openvpn --config /etc/openvpn/server.conf "${COMMON_ARGS[@]}" \
     --server "$UDP_NET" "$HALF_MASK" nopool --ifconfig-pool "$UDP_POOL_FIRST" "$UDP_POOL_LAST" "$HALF_MASK" \
-    --client-connect "$CONNECT $UDP_CIDR $STATIC_COUNT $VPN_MAX_DEVICES" &
+    --client-connect "$SCRIPTS/client-connect.sh $UDP_CIDR $STATIC_COUNT $VPN_MAX_DEVICES udp" \
+    --client-disconnect "$SCRIPTS/client-disconnect.sh udp" \
+    > >(su-exec nobody:nogroup "$SCRIPTS/log-events.sh" udp) 2>&1 &
 openvpn --config /etc/openvpn/server-tcp.conf "${COMMON_ARGS[@]}" \
     --server "$TCP_NET" "$HALF_MASK" nopool --ifconfig-pool "$TCP_POOL_FIRST" "$TCP_POOL_LAST" "$HALF_MASK" \
-    --client-connect "$CONNECT $TCP_CIDR $STATIC_COUNT $VPN_MAX_DEVICES" &
+    --client-connect "$SCRIPTS/client-connect.sh $TCP_CIDR $STATIC_COUNT $VPN_MAX_DEVICES tcp" \
+    --client-disconnect "$SCRIPTS/client-disconnect.sh tcp" \
+    > >(su-exec nobody:nogroup "$SCRIPTS/log-events.sh" tcp) 2>&1 &
 
 # On docker stop, let both servers shut down cleanly so they tell clients to reconnect right away
-# (explicit-exit-notify) instead of clients waiting for ping-restart
-trap 'kill -TERM $(jobs -p) 2>/dev/null; wait; exit 0' TERM INT
+# (explicit-exit-notify) instead of clients waiting for ping-restart. The short sleeps let the log
+# filters pass on the servers' last lines before the container ends.
+trap 'kill -TERM $(jobs -p) 2>/dev/null; wait; sleep 1; exit 0' TERM INT
 
 # Exit when a server (or the policy loop) dies so Docker restarts the container
-wait -n
+wait -n || true
+sleep 1
 exit 1

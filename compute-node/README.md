@@ -29,11 +29,15 @@ Storage servers use the companion package [`dari-storage-node`](../storage-node/
 - Network: HTTPS to the DARI portal (`/api/node/*`), TCP 636 to the site satellite's NFS IP
   (LDAP replica) and to the central DARI LDAP, NFS (TCP 2049) to the storage servers' NFS IPs —
   same site directly, other sites via the own satellite (routes installed by node-sync).
+- Login shells: users get the site's default shell (**Admin > Settings**, typically `/bin/zsh`)
+  unless changed per user. The package depends on `zsh`; if the site uses another shell (fish,
+  tcsh, …) install it on every compute node. node-sync logs a warning for any DARI user shell that
+  is not installed (such users cannot log in).
 
 ## Installation
 
 ```bash
-sudo apt install ./dari-compute-node_2.2.0_amd64.deb
+sudo apt install ./dari-compute-node_2.2.1_amd64.deb
 ```
 
 debconf asks for:
@@ -285,7 +289,7 @@ NFS over the physical network. After the DARI server has been upgraded:
 
 1. In **Admin > Servers**, rotate the node's API key if you want a new one (the old key keeps
    working).
-2. `sudo apt install ./dari-compute-node_2.2.0_amd64.deb` — the API key moves from the config file
+2. `sudo apt install ./dari-compute-node_2.2.1_amd64.deb` — the API key moves from the config file
    to `/etc/dari/api-key`, the new ML-DSA CA bundle is pinned from the API, the node gets its LDAP
    service account, and the maps switch to the NFS IPs from DARI (assign the node to a site with
    an NFS IP first).

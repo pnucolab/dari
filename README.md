@@ -35,13 +35,17 @@ runtime, and uses **post-quantum cryptography only** for the VPN and LDAPS.
 | `dari` | `./server` → `dari serve` | uid 10001, read-only, no capabilities | REST API `/api`, OIDC `/oauth`, `/.well-known`, scheduler, DB migrations (HTTP :8080, internal only) |
 | `agent` | same image → `dari agent` | root with CHOWN, DAC_OVERRIDE, FOWNER only | privileged jobs: home directories, archives, VPN OTP files, VPN session kills, VPN policy files |
 | `vpn` | `./vpn` (Alpine, OpenVPN 2.7) | OpenVPN drops to nobody | VPN :1194 udp + tcp (host port `VPN_PORT`) |
-| `caddy` | `./web` (SPA build + `caddy:2-alpine`) | | HTTPS :443/:80, serves the SPA, proxies `/api/*`, `/oauth/*`, `/.well-known/*`, `/health` to `dari` |
-| `site-routes` | same image → `dari site-routes` (profile `sites`) | root with NET_ADMIN only, host network | routes of the DARI host to the other buildings' site networks via its building's satellite |
+| `caddy` | `./web` (SPA build + `caddy:2-alpine`) | | HTTPS :443/:80 (public), serves the SPA, proxies `/api/*`, `/oauth/*`, `/.well-known/*`, `/health` to `dari:8080`; `/admin*` and `/init` answer 404 |
+| `caddy-admin` | same web image, `caddy/Caddyfile.admin` | host network, only NET_BIND_SERVICE | **admin panel** on the local address(es) `ADMIN_BIND` only (HTTPS, Caddy local CA); `/api/*` → dari's admin unix socket |
+| `host-guard` | server image → `dari host-guard` | root with NET_ADMIN only, host network | nftables: admin port only from the designated terminals (IP + MAC), optional LDAPS source list; routes of the DARI host to the other buildings' site networks |
 
 Each building with site satellites runs [site/compose.yml](site/compose.yml): `ldap`
 (`LDAP_ROLE=consumer`, syncrepl replica) and `site` (`dari site`: replica configuration,
 WireGuard `dari-site`, routes, nftables forwarding policy).
 
+- The **admin panel is not reachable on the public 80/443 at all**: dari has two listeners —
+  the public one (TCP :8080 behind `caddy`) has no admin route (404), the admin one is a unix
+  socket (volume `admin_sock`) that only `caddy-admin` can reach. See [Admin panel](#admin-panel).
 - `dari` talks to LDAP over the **ldapi** socket with **SASL EXTERNAL** (peer credentials): uid
   10001 (`dari`) and uid 0 (`agent`) are granted `manage` by the directory ACLs. dari holds no LDAP
   password. User passwords are verified by a real LDAP bind as the user.
@@ -79,21 +83,33 @@ There is **no classical fallback** on the VPN and LDAPS: old clients fail the ha
 ## Quick start
 
 Prerequisites: Docker with Compose v2, a Linux host with `/dev/net/tun` and the `ip_set` /
-`xt_set` kernel modules (VPN policy), DNS name for `SITE_DOMAIN`, ports 80/443/636 and `VPN_PORT` (default 1194) open.
+`xt_set` kernel modules (VPN policy), DNS name for `SITE_DOMAIN`, ports 80/443/636 and `VPN_PORT` (default 1194) open; the admin port (`ADMIN_BIND`, default
+127.0.0.1:9443) on the internal network only.
 
 ```bash
 git clone <repository-url> dari && cd dari
 cp .env.example .env
-# set SECRET_KEY, DB_PASSWORD, LDAP_ADMIN_PASSWORD (each: openssl rand -base64 48),
-# SITE_DOMAIN, LDAP_DOMAIN/LDAP_BASE_DN, VPN_*, EMAIL_*
+# set SECRET_KEY, DB_PASSWORD (each: openssl rand -base64 48), SITE_DOMAIN,
+# LDAP_DOMAIN/LDAP_BASE_DN, VPN_*, EMAIL_*, ADMIN_BIND (internal address), ADMIN_TERMINALS
 docker compose up -d --build
 docker compose logs dari | grep -i init     # one-time INIT_TOKEN (unless set in .env)
+docker compose exec caddy-admin cat /data/caddy/pki/authorities/local/root.crt > dari-admin-ca.crt
 ```
 
-Open `https://<SITE_DOMAIN>/init`, enter the init token and create the first administrator.
+On a designated admin terminal, trust `dari-admin-ca.crt` (the admin site's local CA), open
+`https://<ADMIN_BIND>/init`, enter the init token and create the first **admin account** (with the
+system settings), then log in at `https://<ADMIN_BIND>/admin/login` and enroll TOTP.
 
 Host directories used by the agent: `/mnt/dari-home` (homes), `/mnt/archive` (archived homes of
 removed users), `/etc/skel` (template).
+
+Deployment requirements: homes are owned by uids/gids ≥ 70000. When the agent manages homes
+locally (no dari-home storage server configured), `HOME_ROOT` must accept those ids — an
+**unprivileged LXC/container whose uid map ends at 65535 cannot** (chown fails with EINVAL). The
+agent checks this at start and logs `HOME_ROOT cannot hold uids >= 70000 …`; then configure a
+dari-home storage server (Admin > NFS shares) or extend the container's idmap. Docker hosts where
+`RLIMIT_NOFILE` is huge (stock Debian) are handled by `ulimits.nofile` on `ldap` and a cap in
+`ldap/start.sh`.
 
 ### Development
 
@@ -101,7 +117,8 @@ removed users), `/etc/skel` (template).
 docker compose -f compose-dev.yml up --build     # http://localhost:8080
 ```
 
-Same services, plain HTTP through Caddy on port 8080 (`DEV_PUBLIC_URL`), local `./dari-home` and
+Same services, plain HTTP through Caddy on port 8080 (`DEV_PUBLIC_URL`), the admin panel on
+`https://localhost:9443` (caddy-admin, local CA; no host guard in dev), local `./dari-home` and
 `./archive`, debug logging (`DEV_RUST_LOG`). dari is never published directly; for UI work run
 `pnpm run dev` in `frontend/` (it proxies `/api`, `/oauth`, `/.well-known` to
 `http://localhost:8080`). Rust: `cd server && cargo test`.
@@ -116,22 +133,77 @@ See [.env.example](.env.example). Main variables:
 | `DB_NAME`, `DB_USER`, `DB_PASSWORD` | PostgreSQL |
 | `SITE_DOMAIN`, `SITE_ALIASES` | host names served by Caddy; `SITE_DOMAIN` is also the VPN and LDAP host name |
 | `PUBLIC_URL` | portal origin and OIDC issuer (default `https://$SITE_DOMAIN`) |
-| `INIT_TOKEN` | token for creating the first admin (optional; generated and logged if empty) |
+| `INIT_TOKEN` | token for creating the first admin account on the admin address (optional; generated and logged if empty) |
+| `ADMIN_BIND` | local address(es) of the admin site, comma-separated `ip[:port]` (default `127.0.0.1:9443`; never a wildcard) |
+| `ADMIN_HOSTNAMES` | optional internal DNS names of the admin site |
+| `ADMIN_TERMINALS` | designated admin terminals (≤ 256), comma-separated `ip` or `ip@mac` (IPv4/IPv6); empty = only the DARI host itself; invalid = dari and host-guard refuse to start |
+| `LDAPS_ALLOWED` | optional IPs/CIDRs allowed to reach LDAPS 636 (host guard); empty = open |
 | `TRUSTED_PROXIES` | who may set `X-Forwarded-For` for dari (default `caddy`) |
 | `CADDY_GLOBAL_OPTIONS`, `CADDY_TRUSTED_PROXIES` | Caddy behind a TLS front proxy (`local_certs`, proxy CIDRs) |
 | `LDAP_DOMAIN`, `LDAP_BASE_DN`, `LDAP_ORGANISATION` | directory base (`LDAP_BASE_DN` derived from the domain when empty) |
-| `LDAP_ADMIN_PASSWORD` | rootdn password, used only when the directory is first created |
+| `LDAP_ADMIN_PASSWORD` | not used any more (the directory has no rootdn password; remove it from `.env`) |
 | `LDAP_PUBLIC_URI` | LDAP URI given to nodes (default `ldaps://$SITE_DOMAIN`) |
 | `VPN_SUBNET`, `VPN_PUSH_ROUTES`, `VPN_NAT_HOSTS` | client subnet (first half UDP, second half TCP), pushed routes, hosts reachable on 80/443 via NAT |
 | `VPN_SESSION_LIFETIME`, `VPN_SESSION_RENEWAL` | session token lifetime (default 12 h) and renewal (default 1 h) |
 | `VPN_MAX_DEVICES` | devices per user with a fixed VPN IP (default 5) |
 | `VPN_PORT` | VPN port published on the host (udp + tcp) and used in the client profile (default 1194) |
 | `WG_SUBNET`, `WG_PORT` | site-to-site overlay (one address per satellite, default `10.250.0.0/16`) and the default WireGuard port (51820) |
-| `COMPOSE_PROFILES` | `sites` starts `site-routes` (when the DARI host is on a building's site network) |
 | `EMAIL_*` | SMTP defaults (can be changed in Admin > Email) |
 | `LDAP_CERT_RENEW_DAYS`, `VPN_CERT_RENEW_DAYS` | certificate renewal margin |
 | `AUTO_UPDATE_SCHEDULE`, `AUTO_UPDATE_REBUILD_DAYS` | security updates |
 | `TZ`, `RUST_LOG` | scheduler time zone (Asia/Seoul), log filter |
+
+## Admin panel
+
+Administration happens only on the **admin site** (`caddy-admin`), never on the public
+80/443 (security review requirements):
+
+- **Separate listener.** dari serves the admin API on a unix socket (`ADMIN_SOCKET`, default
+  `/run/dari-admin/admin.sock`, volume `admin_sock`) that only `caddy-admin` mounts. The public
+  listener has **no admin route at all** (404, also with a staff session). `caddy-admin` runs in the
+  host network and binds exactly the addresses of `ADMIN_BIND` (HTTPS with Caddy's local CA, IP SAN
+  certificates; HTTP/1.1 + HTTP/2, TLS 1.3 with X25519MLKEM768 **only** — classical-only clients are refused, so admin PCs need a current browser: Chrome/Edge 131+, Firefox 132+, Safari 26+). The public site answers `/admin*`
+  and `/init` with 404.
+- **Designated terminals.** `ADMIN_TERMINALS` lists the admin PCs (`ip` or `ip@mac`, e.g.
+  `192.168.1.20@aa:bb:cc:dd:ee:01,192.168.1.21`; the same IP may appear with several MACs — wired
+  and wireless — and vice versa). Two layers: `host-guard` (nftables table `inet dari_guard`,
+  input hook) drops packets to the admin port(s) unless they come from a listed IP (and MAC, for
+  `ip@mac` entries; MACs can only be checked for terminals on the same L2 segment as the DARI
+  host), and dari answers 404 to any other client IP. The DARI host itself (loopback) is always
+  allowed. No VPN path to the admin port exists (no remote administration).
+- **Admin accounts** are separate from portal users (table `admin_accounts`: no LDAP entry, Linux
+  account, VPN or SSO; they cannot log in to the portal, and `is_staff` users get no admin rights).
+  The first one is created by `/api/init` (INIT_TOKEN) on the admin site, further ones under
+  Admin > Admin accounts (create, disable, reset password + TOTP; you cannot disable or reset
+  yourself or disable the last one). Accounts created or reset by another admin get a one-time
+  password and choose their own at the first login. Password policy as for users (≥ 12 characters).
+- **TOTP is mandatory**: password + 6-digit code in one login request; an account without TOTP
+  enrolls it at the first login (QR code / secret). 5 failed logins (password or code) lock the
+  account for 15 minutes; logins are also rate-limited per IP.
+- **Sessions**: cookie `__Host-dari_admin` (Secure, HttpOnly, SameSite=Strict), table
+  `admin_sessions`, 8 h absolute lifetime, 30 min idle timeout. Portal cookies (`dari_session`) are
+  never accepted on the admin listener and vice versa. CSRF: `X-DARI-CSRF: 1` and an `Origin` equal
+  to one of the admin origins (`https://<ADMIN_BIND>` / `https://<ADMIN_HOSTNAMES>:<port>`).
+- **Trusting the local CA** (once per admin PC):
+  `docker compose exec caddy-admin cat /data/caddy/pki/authorities/local/root.crt > dari-admin-ca.crt`
+  and import it as a trusted root (it lives in `./db/caddy_admin_data`; keep that directory).
+- **Audit / access log (접속기록)**: every admin login, failure and state-changing request is logged
+  (service `Admin`, admin account + client IP), as are portal logins (with IP), SSO, lab admin
+  actions and VPN connect / disconnect / login failures (service `VPN`, ingested by the agent from
+  `./db/vpn_events`). Admin > Access log filters by period, service, user/admin and failures and
+  exports CSV. DB log lines are kept `log_retention_days` (Admin > Settings, default 400, minimum
+  190 days) and survive the removal of the user; Caddy access logs are rolled daily and kept 190
+  days (`./db/caddy_logs`, `./db/caddy_admin_logs`).
+- **Ports**: published are exactly 80/443 (public portal, SSO, node API), `VPN_PORT` udp+tcp, 636
+  (LDAPS for nodes/satellites; restrict with `LDAPS_ALLOWED`) and the admin address(es).
+  `sudo scripts/port-check.sh --env-file .env` compares the host's listening sockets with that list.
+- **Keys**: TOTP secrets (users and admins), WireGuard PSKs, replication passwords and OIDC signing
+  keys are sealed with keys derived from `SECRET_KEY` (HKDF → XChaCha20-Poly1305); keep `.env`
+  root-only and back it up separately from the database. Names/e-mail addresses are stored in
+  plain text in PostgreSQL (open item).
+- **LDAP** has no rootdn password (`olcRootPW` is removed on start); the only administrative path is
+  the ldapi socket with peer credentials (root / uid 10001 inside the containers). Caddy's admin
+  API is disabled (`admin off`) in both Caddy services.
 
 ## Users
 
@@ -236,7 +308,7 @@ of its own.
   account `cn=site-<id>,ou=sites` (read access to `ou=users`, `ou=groups`, `ou=nodes`,
   `ou=policies` only).
 - Central routes: the agent writes `db/vpn_policy/routes` (`<subnet> <satellite IP>` for every
-  other active site), and `site-routes` (`COMPOSE_PROFILES=sites`) applies them on the DARI host, so
+  other active site), and `host-guard` applies them on the DARI host, so
   VPN users (masqueraded to the host) and the portal reach servers in every building.
 - `GET /api/node/config` gives each compute node the `address` (+ `same_site`) of every share it may
   mount and of the dari-home server; `GET /api/storage/config` gives each storage server exactly the
@@ -266,7 +338,7 @@ A node that sees a lab also sees its `labadm-` group.
   lab's admins get full `sudo` on that server (`%labadm-<lab> ALL=(ALL:ALL) ALL`, password via LDAP,
   `log_output`); sudo use is forwarded to DARI as LabAdmin lines (best effort).
 - **Package requests** (shared compute servers, i.e. no owner lab): lab admins request
-  `apt install/remove` on servers their labs may use; staff approve or reject (Admin > Package
+  `apt install/remove` on servers their labs may use; admins approve or reject (Admin > Package
   requests); the node applies approved requests with a simulated run first and refuses removals of
   anything it did not install for a request, protected/essential packages and unsigned sources.
 - **Scratch**: every compute node has one local scratch directory (default `/scratch`, root:root
@@ -323,6 +395,16 @@ This is a one-time cutover; plan a maintenance window.
    (archive them; then remove the `vpn_easy_rsa` mount from `compose.yml`), and the Django backup
    schema can be dropped with `DROP SCHEMA legacy CASCADE`.
 
+### Upgrading an existing DARI 2 installation to the separate admin panel
+
+`docker compose up -d --build --remove-orphans` (the `site-routes` service is replaced by
+`host-guard`). Set `ADMIN_BIND` (internal address of the DARI host) and `ADMIN_TERMINALS` in `.env`
+and remove `LDAP_ADMIN_PASSWORD` and `COMPOSE_PROFILES=sites`. Existing staff users get **no**
+admin-panel access: with no admin account yet, dari logs an init token
+(`docker compose logs dari | grep -i init`); create the first admin account at
+`https://<ADMIN_BIND>/init` (the existing settings are kept). Old access log lines are kept;
+lines of removed users are no longer deleted with the user.
+
 Rollback: stop the stack, restore `backup-1x-db.tgz` (the LDAP config is upgraded in place) and
 `backup-1x.sql`, check out the old version.
 
@@ -360,10 +442,14 @@ sudo ./install-auto-update.sh
 | `vpn_pki/` | VPN CA, server certificate, tls-crypt and token keys, device IP map |
 | `qr/` | TOTP files for PAM (root 0400) |
 | `ovpn/` | generated client profile |
-| `vpn_policy/` | `servers` and `acl` for the VPN forwarding policy, `routes` for `site-routes` (written by the agent) |
-| `caddy_data/`, `caddy_config/` | Caddy certificates |
+| `vpn_policy/` | `servers` and `acl` for the VPN forwarding policy, `routes` for `host-guard` (written by the agent) |
+| `vpn_events/` | spool of VPN connect/disconnect/auth-failure events (vpn writes, agent ingests into the access log) |
+| `caddy_data/`, `caddy_config/` | Caddy certificates (public site) |
+| `caddy_admin_data/`, `caddy_admin_config/` | admin site: Caddy local CA (`caddy/pki/authorities/local/root.crt`) and certificates |
+| `caddy_logs/`, `caddy_admin_logs/` | access logs, rolled daily, kept 190 days |
 
-Named volumes: `ldap_run` (ldapi socket), `vpn_run` (OpenVPN management sockets).
+Named volumes: `ldap_run` (ldapi socket), `vpn_run` (OpenVPN management sockets), `admin_sock`
+(dari's admin listener socket, shared with caddy-admin only).
 
 ## Troubleshooting
 

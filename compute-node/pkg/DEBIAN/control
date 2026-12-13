@@ -1,9 +1,9 @@
 Package: dari-compute-node
-Version: 2.2.0
+Version: 2.2.1
 Architecture: amd64
 Maintainer: DARI Admin <admin@dari.com>
 Pre-Depends: debconf
-Depends: nslcd, libnss-ldapd, libpam-ldapd, libldap2 (>= 2.6.10), libssl3t64 (>= 3.5) | libssl3 (>= 3.5), openssl (>= 3.5), autofs, nfs-common, iproute2, curl, jq, sudo, acl, ca-certificates
+Depends: nslcd, libnss-ldapd, libpam-ldapd, libldap2 (>= 2.6.10), libssl3t64 (>= 3.5) | libssl3 (>= 3.5), openssl (>= 3.5), autofs, nfs-common, iproute2, curl, jq, sudo, zsh, acl, ca-certificates
 Recommends: all-smi
 Section: admin
 Priority: optional

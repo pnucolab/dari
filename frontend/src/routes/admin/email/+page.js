@@ -12,6 +12,6 @@ export async function load({ parent, depends }) {
 
     return {
         smtp,
-        adminEmail: data.user?.email || '',
+        adminEmail: data.admin?.email || '',
     };
 }

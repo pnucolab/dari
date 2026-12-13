@@ -15,10 +15,21 @@ fn exempt(path: &str) -> bool {
 }
 
 pub fn csrf_ok(method: &Method, path: &str, headers: &HeaderMap, expected_origin: &str) -> bool {
+    check(method, path, headers, std::slice::from_ref(&expected_origin), true)
+}
+
+/// Admin listener: no exempt paths (no node/satellite API there), `Origin` (if present) must be one
+/// of the admin origins.
+pub fn admin_csrf_ok(method: &Method, path: &str, headers: &HeaderMap, origins: &[String]) -> bool {
+    let origins: Vec<&str> = origins.iter().map(String::as_str).collect();
+    check(method, path, headers, &origins, false)
+}
+
+fn check(method: &Method, path: &str, headers: &HeaderMap, origins: &[&str], allow_exempt: bool) -> bool {
     if !(path == "/api" || path.starts_with("/api/")) {
         return true;
     }
-    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) || exempt(path) {
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) || (allow_exempt && exempt(path)) {
         return true;
     }
     let header_ok = headers
@@ -30,7 +41,7 @@ pub fn csrf_ok(method: &Method, path: &str, headers: &HeaderMap, expected_origin
     }
     match headers.get("origin") {
         None => true,
-        Some(o) => o.to_str().is_ok_and(|o| o == expected_origin),
+        Some(o) => o.to_str().is_ok_and(|o| origins.contains(&o)),
     }
 }
 
@@ -76,5 +87,21 @@ mod tests {
         ));
         assert!(!csrf_ok(&Method::POST, "/api/login", &headers(&[(HEADER, "1"), ("origin", "null")]), ORIGIN));
         assert!(!csrf_ok(&Method::POST, "/api/oauth/consent", &HeaderMap::new(), ORIGIN));
+    }
+
+    #[test]
+    fn admin_origins() {
+        let origins = vec!["https://192.168.1.10:9443".to_string(), "https://dari-admin.lan:9443".to_string()];
+        let ok = |h: &HeaderMap| admin_csrf_ok(&Method::POST, "/api/admin/login", h, &origins);
+        assert!(!ok(&HeaderMap::new()));
+        assert!(ok(&headers(&[(HEADER, "1")])));
+        assert!(ok(&headers(&[(HEADER, "1"), ("origin", "https://192.168.1.10:9443")])));
+        assert!(ok(&headers(&[(HEADER, "1"), ("origin", "https://dari-admin.lan:9443")])));
+        // the public origin is not an admin origin
+        assert!(!ok(&headers(&[(HEADER, "1"), ("origin", ORIGIN)])));
+        assert!(!ok(&headers(&[(HEADER, "1"), ("origin", "https://192.168.1.10")])));
+        // no exempt paths on the admin listener
+        assert!(!admin_csrf_ok(&Method::POST, "/api/node/audit", &HeaderMap::new(), &origins));
+        assert!(admin_csrf_ok(&Method::GET, "/api/admin/me", &HeaderMap::new(), &origins));
     }
 }

@@ -50,6 +50,21 @@ ldap_sync "$CFG" "$repin_ca" "$rotate" || rc=1
 # --- routes to the other sites ------------------------------------------------------------------
 routes_apply "$CFG"
 
+# --- login shells: warn about DARI users whose shell is not installed (they could not log in) --
+shells_check() {
+    local shell uid seen=" "
+    while IFS=: read -r _ _ uid _ _ _ shell; do
+        [ "${uid:-0}" -ge 70000 ] 2>/dev/null || continue
+        [ -n "$shell" ] || continue
+        case $seen in *" $shell "*) continue ;; esac
+        seen+="$shell "
+        if [ ! -x "$shell" ] || ! grep -qxF -- "$shell" /etc/shells; then
+            log "login shell $shell of DARI users is not installed on this node (install its package)"
+        fi
+    done < <(getent passwd 2>/dev/null)
+}
+shells_check
+
 # --- owner lab: its admins (LDAP group labadm-<lab>) get sudo -----------------------------------
 sudo_sync() {
     local lab sgrp content tmp

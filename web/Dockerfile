@@ -20,7 +20,10 @@ RUN set -eu; \
     rm -f build/csp-script-hashes.txt
 
 FROM caddy:2-alpine
-RUN apk upgrade --no-cache
+# bash: entrypoint of the admin site (service caddy-admin, caddy/admin-start.sh)
+RUN apk upgrade --no-cache && apk add --no-cache bash
 COPY caddy/Caddyfile /etc/caddy/Caddyfile
+COPY caddy/Caddyfile.admin /etc/caddy/Caddyfile.admin
+COPY --chmod=755 caddy/admin-start.sh /usr/local/bin/caddy-admin-start
 COPY --from=build /src/csp.caddy /etc/caddy/csp.caddy
 COPY --from=build /src/frontend/build /srv/www

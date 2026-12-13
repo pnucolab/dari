@@ -417,10 +417,10 @@ pub async fn save_server(State(st): State<Shared>, Admin(me): Admin, Params(p): 
             None => None,
         };
         let content = match lab_name {
-            Some(n) => format!("owner lab of {domainname} set to {n} by {} (its admins get sudo)", me.user.username),
-            None => format!("owner lab of {domainname} removed by {}", me.user.username),
+            Some(n) => format!("owner lab of {domainname} set to {n} by admin {} (its admins get sudo)", me.username),
+            None => format!("owner lab of {domainname} removed by admin {}", me.username),
         };
-        db::add_lab_log(&mut *tx, me.user.id, &labs, &content, None).await?;
+        db::add_lab_log(&mut *tx, None, &labs, &content, None).await?;
     }
     jobs::regen_acl(&mut *tx).await?;
     jobs::policy_sync(&mut *tx).await?;

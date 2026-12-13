@@ -1,13 +1,16 @@
 //! DARI: portal API + OIDC provider (`serve`), privileged worker (`agent`), `migrate`, `healthcheck`,
-//! site satellite agent (`site`) and the central host's site routes (`site-routes`).
+//! site satellite agent (`site`), the central host's site routes (`site-routes`) and host firewall
+//! guard (`host-guard`).
 
 mod acl;
+mod admin_net;
 mod agent;
 mod api;
 mod config;
 mod crypto;
 mod db;
 mod error;
+mod hostguard;
 mod jobs;
 mod labadm;
 mod ldap;
@@ -53,6 +56,9 @@ enum Cmd {
     Site,
     /// Central host: keep the routes to the other sites (written by the agent) in the host table
     SiteRoutes,
+    /// Central host (host network, NET_ADMIN): nftables guard of the admin port (designated
+    /// terminals, IP + MAC) and LDAPS, plus the site routes of `site-routes`
+    HostGuard,
 }
 
 /// Asia/Seoul (UTC+9, no DST).
@@ -134,6 +140,7 @@ fn main() -> ExitCode {
         match cli.cmd {
             Cmd::Site => return site::run().await,
             Cmd::SiteRoutes => return site::run_routes().await,
+            Cmd::HostGuard => return hostguard::run().await,
             _ => {}
         }
         let cfg = config::Config::from_env()?;
@@ -148,7 +155,7 @@ fn main() -> ExitCode {
                 tracing::info!("migrations done");
                 Ok(())
             }
-            Cmd::Healthcheck | Cmd::Site | Cmd::SiteRoutes => Ok(()),
+            Cmd::Healthcheck | Cmd::Site | Cmd::SiteRoutes | Cmd::HostGuard => Ok(()),
         }
     });
     match result {

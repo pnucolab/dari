@@ -1,5 +1,6 @@
 //! `dari agent`: privileged jobs (home directories, VPN secret files, VPN policy, lifecycle).
 
+pub mod events;
 pub mod home;
 pub mod vpn;
 
@@ -96,7 +97,9 @@ impl Agent {
         };
         let gid = acct.gid.context("account without primary group")?;
         let (name, uid, gid) = (acct.username.clone(), u32_of(i64::from(acct.uid))?, u32_of(i64::from(gid))?);
-        self.blocking(move |a| a.homes.provision(&name, uid, gid)).await?;
+        self.blocking(move |a| a.homes.provision(&name, uid, gid)).await.map_err(|e| {
+            if home::is_uid_map_error(&e) { e.context(home::UID_MAP_HINT) } else { e }
+        })?;
         sqlx::query("UPDATE linux_accounts SET provisioned_at = now() WHERE user_id = $1 AND username = $2")
             .bind(user_id)
             .bind(&acct.username)
@@ -341,6 +344,25 @@ impl Agent {
     }
 }
 
+/// Homes handled locally (no dari-home storage server): check that HOME_ROOT can hold uids ≥ 70000.
+async fn home_preflight(agent: &Arc<Agent>) {
+    let local = match agent.pool.acquire().await {
+        Ok(mut conn) => crate::topology::home_setting(&mut conn).await.map(|(server, _)| server.is_none()).unwrap_or(true),
+        Err(_) => true,
+    };
+    if !local {
+        return;
+    }
+    let a = agent.clone();
+    let r = tokio::task::spawn_blocking(move || a.homes.check_uid_range()).await;
+    match r {
+        Ok(Ok(())) => tracing::debug!("home preflight: {} can hold uids >= 70000", agent.cfg.home_root.display()),
+        Ok(Err(e)) if home::is_uid_map_error(&e) => tracing::error!("{} ({e:#})", home::UID_MAP_HINT),
+        Ok(Err(e)) => tracing::warn!("home preflight on {} failed: {e:#}", agent.cfg.home_root.display()),
+        Err(e) => tracing::warn!("home preflight panicked: {e}"),
+    }
+}
+
 /// `dari agent`
 pub async fn run(cfg: Config) -> anyhow::Result<()> {
     cfg.require_full()?;
@@ -362,7 +384,10 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
         jobs::enqueue_unique(&pool, jobs::AGENT, jobs::TOTP_IMPORT, jobs::TOTP_IMPORT, json!({})).await?;
     }
     jobs::policy_sync(&pool).await?;
+    home_preflight(&agent).await;
     tracing::info!("dari agent started");
+
+    tokio::spawn(events::ingest_loop(agent.pool.clone(), agent.cfg.vpn_events_dir.clone()));
 
     let handler_agent = agent.clone();
     let worker = tokio::spawn(jobs::run_worker(pool, jobs::AGENT, move |job| handler_agent.clone().handle(job)));

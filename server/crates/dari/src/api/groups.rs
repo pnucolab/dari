@@ -12,7 +12,7 @@ use crate::jobs;
 use crate::state::Shared;
 use crate::validate::{is_reserved_groupname, is_valid_groupname, is_valid_username};
 use crate::web::params::{Params, lenient};
-use crate::web::session::{Admin, Authed};
+use crate::web::session::{Admin, Viewer};
 
 #[derive(Serialize)]
 pub struct GroupOut {
@@ -29,13 +29,11 @@ pub async fn members_of(conn: &mut PgConnection, group_id: i64) -> sqlx::Result<
         .await
 }
 
-pub async fn groups(State(st): State<Shared>, Authed(s): Authed) -> ApiResult<Json<Vec<GroupOut>>> {
-    let filter: Option<i64> = if s.user.is_staff {
-        None
-    } else if s.user.is_groupadmin {
-        Some(s.user.id)
-    } else {
-        return Err(ApiError::forbidden());
+pub async fn groups(State(st): State<Shared>, viewer: Viewer) -> ApiResult<Json<Vec<GroupOut>>> {
+    let filter: Option<i64> = match &viewer {
+        Viewer::Admin => None,
+        Viewer::User(s) if s.user.is_groupadmin => Some(s.user.id),
+        Viewer::User(_) => return Err(ApiError::forbidden()),
     };
     let rows: Vec<(i64, String, i32, Option<String>)> = sqlx::query_as(
         "SELECT g.id, g.name, g.gid,
@@ -131,11 +129,11 @@ pub async fn create_group(State(st): State<Shared>, _a: Admin, Params(p): Params
     Ok(Json(json!({ "success": true, "pk": id })))
 }
 
-pub async fn update_group(State(st): State<Shared>, Authed(s): Authed, Params(p): Params<GroupP>) -> ApiResult<Json<Value>> {
+pub async fn update_group(State(st): State<Shared>, viewer: Viewer, Params(p): Params<GroupP>) -> ApiResult<Json<Value>> {
     let pk = p.pk.ok_or_else(|| ApiError::bad("missing_fields"))?;
-    let is_admin = s.user.is_staff;
+    let is_admin = viewer.is_admin();
     let mut tx = st.pool.begin().await?;
-    if !is_admin {
+    if let Viewer::User(s) = &viewer {
         let allowed: bool = s.user.is_groupadmin
             && sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM group_admins WHERE user_id = $1 AND group_id = $2)")
                 .bind(s.user.id)

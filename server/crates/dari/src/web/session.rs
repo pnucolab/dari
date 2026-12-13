@@ -23,10 +23,8 @@ pub const LIFETIME_SECS: i64 = 14 * 24 * 3600;
 pub struct CurrentUser {
     pub id: i64,
     pub username: String,
-    pub email: String,
     pub kind: String,
     pub is_active: bool,
-    pub is_staff: bool,
     pub is_groupadmin: bool,
 }
 
@@ -58,10 +56,15 @@ struct SessionRow {
 pub struct ClientIp(pub IpAddr);
 
 pub fn token_from_headers(headers: &HeaderMap) -> Option<String> {
+    cookie_token(headers, COOKIE_NAME)
+}
+
+/// Value of cookie `name` if it looks like one of our tokens.
+pub fn cookie_token(headers: &HeaderMap, name: &str) -> Option<String> {
     for value in headers.get_all(COOKIE) {
         let Ok(v) = value.to_str() else { continue };
         for part in v.split(';') {
-            if let Some(t) = part.trim().strip_prefix("dari_session=") {
+            if let Some(t) = part.trim().strip_prefix(name).and_then(|r| r.strip_prefix('=')) {
                 let t = t.trim_matches('"');
                 if !t.is_empty() && t.len() <= 64 && t.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
                     return Some(t.to_string());
@@ -77,7 +80,7 @@ pub async fn lookup(pool: &PgPool, token: &str) -> sqlx::Result<Option<(SessionC
     let id_hash = crypto::token_hash(token);
     let row: Option<SessionRow> = sqlx::query_as(
         "SELECT s.created_at, s.mfa_at, (s.last_seen_at < now() - interval '5 minutes') AS stale,
-                u.id, u.username, u.email, u.kind, u.is_active, u.is_staff, u.is_groupadmin
+                u.id, u.username, u.kind, u.is_active, u.is_groupadmin
          FROM sessions s JOIN users u ON u.id = s.user_id
          WHERE s.id_hash = $1 AND s.expires_at > now()",
     )
@@ -117,6 +120,8 @@ pub async fn create<'e>(ex: impl PgExecutor<'e>, user_id: i64, ip: IpAddr, user_
 pub async fn delete_all_for_user<'e>(ex: impl PgExecutor<'e>, user_id: i64) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(user_id).execute(ex).await.map(|_| ())
 }
+
+pub use super::admin::{Admin, Viewer};
 
 pub fn cookie(token: &str, secure: bool) -> HeaderValue {
     let secure = if secure { "; Secure" } else { "" };
@@ -163,7 +168,7 @@ pub async fn session_layer(State(state): State<Shared>, mut req: Request, next: 
     resp
 }
 
-fn session_of(parts: &Parts) -> Option<Arc<SessionCtx>> {
+pub(crate) fn session_of(parts: &Parts) -> Option<Arc<SessionCtx>> {
     parts.extensions.get::<Arc<SessionCtx>>().cloned()
 }
 
@@ -172,9 +177,6 @@ pub struct MaybeSession(pub Option<Arc<SessionCtx>>);
 
 /// Logged in and active (old `check_active_status`).
 pub struct Authed(pub Arc<SessionCtx>);
-
-/// Logged in, active and staff (old `check_admin_status`).
-pub struct Admin(pub Arc<SessionCtx>);
 
 impl<S: Send + Sync> FromRequestParts<S> for MaybeSession {
     type Rejection = ApiError;
@@ -191,17 +193,6 @@ impl<S: Send + Sync> FromRequestParts<S> for Authed {
             return Err(ApiError::forbidden());
         }
         Ok(Authed(s))
-    }
-}
-
-impl<S: Send + Sync> FromRequestParts<S> for Admin {
-    type Rejection = ApiError;
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        let s = session_of(parts).ok_or_else(ApiError::unauthorized)?;
-        if !s.user.is_active || !s.user.is_staff {
-            return Err(ApiError::forbidden());
-        }
-        Ok(Admin(s))
     }
 }
 
@@ -235,5 +226,16 @@ mod tests {
         let c = c.to_str().unwrap();
         assert!(c.contains("HttpOnly") && c.contains("SameSite=Lax") && c.contains("Secure") && c.contains("Max-Age=1209600"));
         assert!(!cookie("tok", false).to_str().unwrap().contains("Secure"));
+        // the admin cookie is never taken for the portal session and vice versa
+        let mut h = HeaderMap::new();
+        h.insert(COOKIE, HeaderValue::from_static("__Host-dari_admin=adm1n; x_dari_session=zz"));
+        assert_eq!(token_from_headers(&h), None);
+        assert_eq!(cookie_token(&h, crate::web::admin::COOKIE_NAME).as_deref(), Some("adm1n"));
+        let mut h = HeaderMap::new();
+        h.insert(COOKIE, HeaderValue::from_static("dari_session=user1"));
+        assert_eq!(cookie_token(&h, crate::web::admin::COOKIE_NAME), None);
+        let mut h = HeaderMap::new();
+        h.insert(COOKIE, HeaderValue::from_static("dari_sessionx=user1"));
+        assert_eq!(token_from_headers(&h), None);
     }
 }

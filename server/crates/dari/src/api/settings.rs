@@ -52,7 +52,8 @@ fn hidden(key: &str) -> bool {
 
 pub async fn get_defaults(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Value>> {
     let s = settings_map(&st).await?;
-    let m: Map<String, Value> = s.into_iter().filter(|(k, _)| !hidden(k)).map(|(k, v)| (k, Value::String(v))).collect();
+    let mut m: Map<String, Value> = s.into_iter().filter(|(k, _)| !hidden(k)).map(|(k, v)| (k, Value::String(v))).collect();
+    m.entry("log_retention_days").or_insert_with(|| Value::String(db::DEFAULT_LOG_RETENTION_DAYS.to_string()));
     Ok(Json(Value::Object(m)))
 }
 
@@ -139,6 +140,20 @@ pub async fn set_defaults(State(st): State<Shared>, _a: Admin, Params(m): Params
                 .ok_or_else(|| ApiError::bad("invalid_forward_ports"))?,
         ),
     };
+    // access log retention: missing = unchanged, "" = default; at least 190 days (security review)
+    let retention: Option<Option<i64>> = match m.get("log_retention_days") {
+        None => None,
+        Some(_) => match str_of(&m, "log_retention_days").as_str() {
+            "" => Some(None),
+            v => {
+                let d: i64 = v.parse().map_err(|_| ApiError::bad("invalid_log_retention_days"))?;
+                if !(db::MIN_LOG_RETENTION_DAYS..=3650).contains(&d) {
+                    return Err(ApiError::bad("invalid_log_retention_days"));
+                }
+                Some(Some(d))
+            }
+        },
+    };
     let group_exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM linux_groups WHERE name = $1)")
         .bind(&gid)
         .fetch_one(&st.pool)
@@ -174,6 +189,13 @@ pub async fn set_defaults(State(st): State<Shared>, _a: Admin, Params(m): Params
             sqlx::query("DELETE FROM settings WHERE key = $1").bind(sites::SETTING_CENTRAL_NFS_IP).execute(&mut *tx).await?;
         }
         Some(Some(ip)) => db::set_setting(&mut *tx, sites::SETTING_CENTRAL_NFS_IP, &ip.to_string()).await?,
+    }
+    match retention {
+        None => {}
+        Some(None) => {
+            sqlx::query("DELETE FROM settings WHERE key = 'log_retention_days'").execute(&mut *tx).await?;
+        }
+        Some(Some(d)) => db::set_setting(&mut *tx, "log_retention_days", &d.to_string()).await?,
     }
     if let Some(ports) = forward_ports {
         db::set_setting(&mut *tx, sites::SETTING_FORWARD_PORTS, &sites::format_ports(&ports)).await?;
@@ -237,12 +259,13 @@ pub async fn smtp_set(State(st): State<Shared>, _a: Admin, Params(m): Params<Map
     Ok(success())
 }
 
-pub async fn smtp_test(State(st): State<Shared>, Admin(me): Admin, Params(m): Params<Map<String, Value>>) -> ApiResult<Json<Value>> {
+pub async fn smtp_test(State(st): State<Shared>, _a: Admin, Params(m): Params<Map<String, Value>>) -> ApiResult<Json<Value>> {
     let mut cfg = mail::load_smtp(&st.pool, &st.cfg, &st.keys).await?;
     smtp_from_request(&m, &mut cfg).map_err(ApiError::bad)?;
     let to = match m.get("to") {
         Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_string(),
-        _ => me.user.email.clone(),
+        // admin accounts have no e-mail address: the recipient is required
+        _ => String::new(),
     };
     if to.is_empty() {
         return Err(ApiError::bad("no_recipient"));

@@ -45,13 +45,40 @@ async fn scheduler(st: Shared) {
 }
 
 async fn housekeeping(st: Shared) {
+    let mut round: u64 = 0;
     loop {
         tokio::time::sleep(Duration::from_secs(600)).await;
+        round += 1;
         st.limits.gc();
         if let Err(e) = sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(&st.pool).await {
             tracing::warn!("session cleanup failed: {e}");
         }
+        if let Err(e) = web::admin::purge(&st.pool).await {
+            tracing::warn!("admin session cleanup failed: {e}");
+        }
+        // access log retention (never below 190 days), every 6 hours
+        if round % 36 == 1 {
+            match db::purge_logs(&st.pool).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("access log retention: {n} old line(s) deleted"),
+                Err(e) => tracing::warn!("access log purge failed: {e}"),
+            }
+        }
     }
+}
+
+/// Bind the admin listener's unix socket (0660, the directory is shared with caddy-admin only).
+fn bind_admin_socket(path: &std::path::Path) -> anyhow::Result<tokio::net::UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("removing stale {}", path.display())),
+    }
+    let listener = tokio::net::UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))
+        .with_context(|| format!("chmod {}", path.display()))?;
+    Ok(listener)
 }
 
 /// LDAP may start after us: retry creating the base OUs, then regenerate ACLs once.
@@ -93,16 +120,20 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     state.proxies.resolve_now(&state.cfg.trusted_proxies).await;
     state.proxies.spawn_refresh(state.cfg.trusted_proxies.clone());
 
-    if db::user_count(&pool).await? == 0 {
+    if db::admin_count(&pool).await? == 0 {
         let token = state.cfg.init_token.clone().unwrap_or_else(crate::crypto::random_token);
         if let Ok(mut g) = state.init_token.write() {
             *g = Some(token.clone());
         }
+        let admin_url = state.cfg.admin_origins.first().cloned().unwrap_or_default();
         if state.cfg.init_token.is_some() {
-            tracing::warn!("no users yet: open {}/init and use INIT_TOKEN from the environment", state.cfg.public_url);
+            tracing::warn!("no admin account yet: open {admin_url}/init (admin address) and use INIT_TOKEN from the environment");
         } else {
-            tracing::warn!("no users yet: open {}/init with INIT_TOKEN={token}", state.cfg.public_url);
+            tracing::warn!("no admin account yet: open {admin_url}/init (admin address) with INIT_TOKEN={token}");
         }
+    }
+    if state.cfg.admin_terminals.is_empty() {
+        tracing::warn!("ADMIN_TERMINALS is empty: the admin panel is reachable only from the DARI host itself");
     }
 
     let oidc = web::oidc_state_for(&state);
@@ -118,11 +149,23 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     tokio::spawn(crate::nodeops::listen(pool.clone(), state.node_ops.clone()));
     tokio::spawn(crate::nodeops::maintenance(pool.clone()));
 
+    let admin_app = web::admin_app(state.clone());
+    let admin_listener = bind_admin_socket(&state.cfg.admin_socket)?;
+    tracing::info!(
+        "dari serve: admin listener on unix:{} (origins {})",
+        state.cfg.admin_socket.display(),
+        state.cfg.admin_origins.join(" ")
+    );
     let app = web::app(state);
     let listener = tokio::net::TcpListener::bind(listen).await.with_context(|| format!("binding {listen}"))?;
     tracing::info!("dari serve listening on {listen}");
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(crate::shutdown_signal())
-        .await?;
+    let public = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(crate::shutdown_signal());
+    let admin = axum::serve(admin_listener, admin_app.into_make_service()).with_graceful_shutdown(crate::shutdown_signal());
+    // either listener failing stops the process (Docker restarts it)
+    tokio::select! {
+        r = public => r.context("public listener")?,
+        r = admin => r.context("admin listener")?,
+    }
     Ok(())
 }

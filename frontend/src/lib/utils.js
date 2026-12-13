@@ -34,6 +34,8 @@ export async function followNext(next) {
 
 /** Validation rules mirrored from the server, for form hints (the server stays authoritative). */
 export const USERNAME_RE = /^[a-z][a-z0-9]{0,30}$/;
+/** Admin panel accounts (separate from portal users). */
+export const ADMIN_USERNAME_RE = /^[a-z][a-z0-9_-]{2,31}$/;
 export const PATH_RE = /^\/[A-Za-z0-9._/-]+$/;
 export const MIN_PASSWORD = 12;
 export const MAX_PASSWORD = 256;

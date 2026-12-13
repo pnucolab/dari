@@ -1,7 +1,10 @@
 <script>
     import "../app.css";
 
+    import { page } from '$app/state';
+    import { goto } from '$app/navigation';
     import { use } from '#lib/translations.js';
+    import { post, isAdminPath, ADMIN_LOGIN } from '#lib/api.js';
     import Dropdown from '#lib/components/ui/Dropdown.svelte';
     import DropdownItem from '#lib/components/ui/DropdownItem.svelte';
     import Icon from '#lib/components/ui/Icon.svelte';
@@ -13,6 +16,14 @@
     const i18n = use(() => data);
 
     let user = $derived(data.user);
+    // the admin panel (admin origin, own session): logo and account menu belong to it
+    let adminArea = $derived(isAdminPath(page.url.pathname));
+    let admin = $derived(adminArea ? data.admin : null);
+
+    async function adminLogout() {
+        await post('admin/logout');
+        await goto(ADMIN_LOGIN, { replaceState: true, invalidateAll: true });
+    }
 
     const handleChange = (lang) => {
         i18n.setLocale(lang);
@@ -52,12 +63,15 @@
             >
                 <Icon name="menu" class="w-6 h-6" />
             </button>
-            <a href="/" class="flex items-center gap-3 ps-1">
+            <a href={adminArea ? '/admin' : '/'} class="flex items-center gap-3 ps-1">
                 {#if brand.logo}
                 <img src={brand.logo} alt="{sitename} IT Service Portal" class="w-10 h-10" />
                 {/if}
                 <div class="self-center whitespace-nowrap font-semibold pt-2"><span class="absolute text-xs top-5">{sitename}</span>IT Service Portal</div>
             </a>
+            {#if adminArea}
+            <span class="ms-3 mt-2 rounded-sm bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">{i18n.t('common.admin_badge')}</span>
+            {/if}
         </div>
         <div class="flex items-center gap-4 pe-3">
             <Dropdown bind:open={langDropdownOpen} label={i18n.t('common.language')} triggerClass="lang-menu rounded-lg text-gray-500 hover:text-gray-700">
@@ -66,7 +80,19 @@
                 <DropdownItem onclick={() => handleChange(value)}>{i18n.t(`common.${value}`)}</DropdownItem>
                 {/each}
             </Dropdown>
-            {#if user}
+            {#if admin}
+            <Dropdown label={i18n.t('common.account_menu')} triggerClass="rounded-full">
+                {#snippet trigger()}
+                    <span class="flex h-8 w-8 items-center justify-center rounded-full bg-red-50 p-1 text-red-700 ring-2 ring-red-300">
+                        <Icon name="avatar" class="h-full w-full rounded-full" />
+                    </span>
+                {/snippet}
+                <li role="none" class="px-4 py-2 text-sm text-gray-500 whitespace-nowrap">{admin.name || admin.username} ({admin.username})</li>
+                <DropdownItem onclick={adminLogout}>
+                    <span class="ms-2">{i18n.t('common.logout')}</span>
+                </DropdownItem>
+            </Dropdown>
+            {:else if user && !adminArea}
             <Dropdown label={i18n.t('common.account_menu')} triggerClass="rounded-full">
                 {#snippet trigger()}
                     <span class="flex h-8 w-8 items-center justify-center rounded-full bg-gray-100 p-1 text-gray-600 ring-2 ring-gray-300">

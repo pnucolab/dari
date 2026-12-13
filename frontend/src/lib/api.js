@@ -14,6 +14,17 @@ export const PUBLIC_PATHS = [
     '/forgot-password', '/reset-password', '/logout',
 ];
 
+// The admin panel (`/admin*`) is served only on the local admin origin with its own session
+// (`/api/admin/me`, `/api/admin/login`); the public origin answers its APIs with 404.
+export const ADMIN_LOGIN = '/admin/login';
+// `error(404, ADMIN_LOCAL_ONLY)` on the public origin: the error page shows the "local admin address" note
+export const ADMIN_LOCAL_ONLY = 'admin_local_only';
+
+/** @param {string} path a URL path @returns {boolean} an admin panel page */
+export function isAdminPath(path) {
+    return /^\/admin(\/|$)/.test(path);
+}
+
 /**
  * A plain object from FormData / Map / object. Empty values are kept as they are.
  * @param {FormData | Map<string, any> | Record<string, any> | undefined | null} data
@@ -70,10 +81,15 @@ async function send({ method, path, data }) {
             responseData = await response.text().catch(() => null);
         }
 
-        // an expired session on a protected page: back to the login page
-        if (response.status === 401 && method === 'GET' && path !== 'me' && typeof location !== 'undefined'
-            && !PUBLIC_PATHS.includes(location.pathname.replace(/\/+$/, '') || '/')) {
-            goto('/login');
+        if (response.status === 401 && typeof location !== 'undefined') {
+            const page = location.pathname.replace(/\/+$/, '') || '/';
+            if (isAdminPath(page)) {
+                // the admin session (admin origin) expired: back to the admin login page, for any method
+                if (page !== ADMIN_LOGIN && path !== 'admin/me') goto(ADMIN_LOGIN);
+            } else if (method === 'GET' && path !== 'me' && !PUBLIC_PATHS.includes(page)) {
+                // an expired session on a protected page: back to the login page
+                goto('/login');
+            }
         }
 
         return { ok: response.ok, status: response.status, data: responseData };
@@ -88,3 +104,14 @@ export const del = (/** @type {string} */ path, data = undefined) => send({ meth
 export const post = (/** @type {string} */ path, data = undefined) => send({ method: 'POST', path, data });
 export const put = (/** @type {string} */ path, data = undefined) => send({ method: 'PUT', path, data });
 export const patch = (/** @type {string} */ path, data = undefined) => send({ method: 'PATCH', path, data });
+
+/**
+ * The admin session of this origin (`GET /api/admin/me`): `available` is false on the public
+ * origin (404), `admin` the logged-in admin account (`{ username, name }`) or null.
+ * @returns {Promise<{ available: boolean, admin: any }>}
+ */
+export async function adminSession() {
+    const response = await get('admin/me');
+    if (response.status === 404) return { available: false, admin: null };
+    return { available: true, admin: response.ok && response.status === 200 ? response.data : null };
+}

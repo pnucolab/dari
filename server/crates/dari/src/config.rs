@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use ipnet::Ipv4Net;
 
-use crate::validate;
+use crate::{admin_net, validate};
 
 #[derive(Clone, Debug)]
 pub struct EmailDefaults {
@@ -33,6 +33,12 @@ pub struct Config {
     pub public_origin: String,
     pub cookie_secure: bool,
     pub listen: SocketAddr,
+    /// Unix socket of the admin listener (proxied by caddy-admin only)
+    pub admin_socket: PathBuf,
+    /// Allowed `Origin` values on the admin listener
+    pub admin_origins: Vec<String>,
+    /// Designated admin terminals (the admin listener accepts only these client IPs + loopback)
+    pub admin_terminals: Vec<crate::admin_net::Terminal>,
     pub trusted_proxies: Vec<String>,
     pub init_token: Option<String>,
     pub ldap_base_dn: String,
@@ -48,6 +54,8 @@ pub struct Config {
     pub archive_dir: PathBuf,
     pub vpn_policy_dir: PathBuf,
     pub vpn_mgmt_dir: PathBuf,
+    /// Spool of VPN connect / disconnect / auth-failure events (written by the vpn container)
+    pub vpn_events_dir: PathBuf,
     pub ovpn_profile: PathBuf,
 }
 
@@ -59,6 +67,8 @@ impl std::fmt::Debug for Config {
             .field("db_name", &self.db_name)
             .field("public_url", &self.public_url)
             .field("listen", &self.listen)
+            .field("admin_socket", &self.admin_socket)
+            .field("admin_origins", &self.admin_origins)
             .field("ldap_base_dn", &self.ldap_base_dn)
             .field("ldap_uri", &self.ldap_uri)
             .finish_non_exhaustive()
@@ -116,6 +126,10 @@ impl Config {
         let wg_subnet = wg_subnet.trunc();
 
         let listen: SocketAddr = env_or("LISTEN", "0.0.0.0:8080").parse().context("LISTEN must be host:port")?;
+        let admin_bind = admin_net::parse_binds(&env_or("ADMIN_BIND", admin_net::DEFAULT_ADMIN_BIND)).map_err(anyhow::Error::msg)?;
+        let admin_hostnames = admin_net::parse_hostnames(&env_or("ADMIN_HOSTNAMES", "")).map_err(anyhow::Error::msg)?;
+        let admin_origins = admin_net::admin_origins(&admin_bind, &admin_hostnames);
+        let admin_terminals = admin_net::parse_terminals(&env_or("ADMIN_TERMINALS", "")).map_err(anyhow::Error::msg)?;
 
         Ok(Config {
             db_host: env_or("DB_HOST", "db"),
@@ -128,6 +142,9 @@ impl Config {
             public_origin,
             cookie_secure,
             listen,
+            admin_socket: env_path("ADMIN_SOCKET", "/run/dari-admin/admin.sock"),
+            admin_origins,
+            admin_terminals,
             trusted_proxies: env_or("TRUSTED_PROXIES", "caddy")
                 .split(',')
                 .map(|s| s.trim().to_string())
@@ -155,6 +172,7 @@ impl Config {
             archive_dir: env_path("ARCHIVE_DIR", "/archive"),
             vpn_policy_dir: env_path("VPN_POLICY_DIR", "/vpn_policy"),
             vpn_mgmt_dir: env_path("VPN_MGMT_DIR", "/run/openvpn"),
+            vpn_events_dir: env_path("VPN_EVENTS_DIR", "/var/spool/dari-vpn"),
             ovpn_profile: env_path("OVPN_PROFILE", "/etc/ovpn/client.ovpn"),
         })
     }

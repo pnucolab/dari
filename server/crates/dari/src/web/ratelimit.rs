@@ -30,6 +30,8 @@ pub struct Limits {
     pub register_ip: Keyed<IpAddr>,
     pub token_ip: Keyed<IpAddr>,
     pub mfa_user: Keyed<i64>,
+    /// admin listener: login / TOTP enrollment attempts per client IP
+    pub admin_login_ip: Keyed<IpAddr>,
     /// nfssudo password checks per node (per user: `login_user`)
     pub nfssudo_auth_server: Keyed<i64>,
     /// nfssudo operations per portal user
@@ -51,6 +53,7 @@ impl Limits {
             register_ip: RateLimiter::keyed(per(HOUR, 5)),
             token_ip: RateLimiter::keyed(per(MINUTE, 10)),
             mfa_user: RateLimiter::keyed(per(MINUTE, 5)),
+            admin_login_ip: RateLimiter::keyed(per(MINUTE, 10)),
             nfssudo_auth_server: RateLimiter::keyed(per(MINUTE, 30)),
             nfssudo_ops_user: RateLimiter::keyed(per(MINUTE, 30)),
             password_fail: Mutex::new(HashMap::new()),
@@ -90,6 +93,7 @@ impl Limits {
         self.register_ip.retain_recent();
         self.token_ip.retain_recent();
         self.mfa_user.retain_recent();
+        self.admin_login_ip.retain_recent();
         self.nfssudo_auth_server.retain_recent();
         self.nfssudo_ops_user.retain_recent();
         self.login_ip.shrink_to_fit();

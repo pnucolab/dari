@@ -95,8 +95,14 @@
         smtpBusy = 'test';
         smtpResult = null;
         const body = smtpBody();
+        // admin accounts have no e-mail address: the recipient is required
         const to = String(smtp.to ?? '').trim();
-        if (to) body.to = to;
+        if (!to) {
+            smtpBusy = '';
+            smtpResult = { action: 'test', error: 'no_recipient', detail: '' };
+            return;
+        }
+        body.to = to;
         const response = await post('smtp/test', body);
         smtpBusy = '';
         if (response.ok) {

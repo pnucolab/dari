@@ -1,0 +1,759 @@
+//! Admin listener only: admin-account login (password + mandatory TOTP), TOTP enrollment, logout,
+//! `me`, admin account management and the access log review (`접속기록`).
+//!
+//! Admin accounts (`admin_accounts`) are not portal users: no LDAP entry, Linux account, VPN or SSO.
+
+use std::net::IpAddr;
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, SET_COOKIE};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::FromRow;
+
+use crate::crypto;
+use crate::db;
+use crate::error::{ApiError, ApiResult, success};
+use crate::state::Shared;
+use crate::totp;
+use crate::validate::check_password_policy;
+use crate::web::admin::{self as adm, AdminCtx};
+use crate::web::params::{Params, lenient};
+use crate::web::ratelimit::Limits;
+use crate::web::session::{self, Admin, ClientIp};
+
+pub const AAD_ADMIN_TOTP: &[u8] = b"dari:admin-totp";
+/// Failed logins (password or TOTP) before the account is locked for `LOCK_MINUTES`.
+pub const MAX_FAILURES: i32 = 5;
+pub const LOCK_MINUTES: i32 = 15;
+const ENROLL_MINUTES: i32 = 10;
+
+pub fn is_valid_admin_username(s: &str) -> bool {
+    let b = s.as_bytes();
+    (3..=32).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_' || *c == b'-')
+}
+
+fn invalid_credentials() -> ApiError {
+    ApiError::status(StatusCode::UNAUTHORIZED, "invalid_credentials")
+}
+
+fn invalid_code() -> ApiError {
+    ApiError::status(StatusCode::UNAUTHORIZED, "invalid_code")
+}
+
+/// Name for the audit line of a login attempt: the account name if it is a valid one.
+fn attempted(username: &str) -> &str {
+    if is_valid_admin_username(username) { username } else { "-" }
+}
+
+async fn audit(st: &Shared, actor: &str, ip: IpAddr, content: &str, failure: bool) {
+    if failure {
+        tracing::warn!(service = "Admin", admin = actor, %ip, "{content}");
+    } else {
+        tracing::info!(service = "Admin", admin = actor, %ip, "{content}");
+    }
+    if let Err(e) = db::admin_log(&st.pool, actor, Some(ip), content, failure).await {
+        tracing::error!("cannot write admin audit log: {e}");
+    }
+}
+
+/// Count a failed password / TOTP check; the 5th one locks the account for 15 minutes.
+async fn register_failure(st: &Shared, id: i64) -> sqlx::Result<bool> {
+    let locked: bool = sqlx::query_scalar(
+        "UPDATE admin_accounts SET
+             failed_logins = CASE WHEN failed_logins + 1 >= $2 THEN 0 ELSE failed_logins + 1 END,
+             locked_until = CASE WHEN failed_logins + 1 >= $2 THEN now() + make_interval(mins => $3) ELSE locked_until END
+         WHERE id = $1 RETURNING locked_until IS NOT NULL AND locked_until > now()",
+    )
+    .bind(id)
+    .bind(MAX_FAILURES)
+    .bind(LOCK_MINUTES)
+    .fetch_one(&st.pool)
+    .await?;
+    Ok(locked)
+}
+
+fn open_secret(st: &Shared, enc: &[u8]) -> ApiResult<String> {
+    String::from_utf8(crypto::open(&st.keys.secretbox, AAD_ADMIN_TOTP, enc)?)
+        .map_err(|_| ApiError::internal(anyhow::anyhow!("bad admin totp secret")))
+}
+
+fn now_unix() -> u64 {
+    u64::try_from(Utc::now().timestamp()).unwrap_or_default()
+}
+
+fn with_cookie(body: Value, cookie: axum::http::HeaderValue) -> Response {
+    let mut resp = Json(body).into_response();
+    resp.headers_mut().append(SET_COOKIE, cookie);
+    resp
+}
+
+// ---------------------------------------------------------------------------------------------
+// POST /api/admin/login
+
+#[derive(Deserialize)]
+pub struct LoginP {
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    username: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    password: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    otp: Option<String>,
+}
+
+#[derive(FromRow)]
+struct AccountRow {
+    id: i64,
+    username: String,
+    password_hash: String,
+    must_change_password: bool,
+    totp_secret_enc: Option<Vec<u8>>,
+    totp_last_step: Option<i64>,
+    lock_left: Option<i64>,
+    disabled: bool,
+}
+
+const ACCOUNT_SQL: &str = "SELECT id, username, password_hash, must_change_password, totp_secret_enc, totp_last_step,
+        CASE WHEN locked_until > now() THEN ceil(extract(epoch FROM locked_until - now()))::bigint END AS lock_left,
+        disabled
+     FROM admin_accounts";
+
+pub async fn login(
+    State(st): State<Shared>,
+    ClientIp(ip): ClientIp,
+    headers: HeaderMap,
+    Params(p): Params<LoginP>,
+) -> ApiResult<Response> {
+    Limits::check(&st.limits.admin_login_ip, &ip)?;
+    let username = p.username.unwrap_or_default().trim().to_string();
+    let password = p.password.unwrap_or_default();
+    if username.is_empty() || username.len() > 64 || password.is_empty() || password.len() > 1024 {
+        return Err(invalid_credentials());
+    }
+    let row: Option<AccountRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("{ACCOUNT_SQL} WHERE username = $1")))
+        .bind(&username)
+        .fetch_optional(&st.pool)
+        .await?;
+    let Some(a) = row else {
+        crypto::dummy_verify(&password);
+        audit(&st, attempted(&username), ip, "Admin login failed (unknown account).", true).await;
+        return Err(invalid_credentials());
+    };
+    if let Some(left) = a.lock_left {
+        audit(&st, &a.username, ip, "Admin login refused (account locked).", true).await;
+        return Err(ApiError::extra(StatusCode::FORBIDDEN, "account_locked", json!({ "retry_after": left.max(1) })));
+    }
+    if !crypto::verify_password_hash(&password, &a.password_hash).0 {
+        let locked = register_failure(&st, a.id).await?;
+        let note = if locked { " Account locked for 15 minutes." } else { "" };
+        audit(&st, &a.username, ip, &format!("Admin login failed (invalid password).{note}"), true).await;
+        return Err(invalid_credentials());
+    }
+    if a.disabled {
+        audit(&st, &a.username, ip, "Admin login failed (account disabled).", true).await;
+        return Err(invalid_credentials());
+    }
+    let Some(enc) = a.totp_secret_enc else {
+        // Mandatory TOTP: enroll now (the password was just verified).
+        let token = crypto::random_token();
+        let secret = totp::generate_secret();
+        let mut tx = st.pool.begin().await?;
+        sqlx::query("DELETE FROM admin_mfa_enroll WHERE admin_id = $1").bind(a.id).execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO admin_mfa_enroll (id_hash, admin_id, secret_enc, expires_at)
+             VALUES ($1, $2, $3, now() + make_interval(mins => $4))",
+        )
+        .bind(crypto::token_hash(&token))
+        .bind(a.id)
+        .bind(crypto::seal(&st.keys.secretbox, AAD_ADMIN_TOTP, secret.as_bytes())?)
+        .bind(ENROLL_MINUTES)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        audit(&st, &a.username, ip, "Admin login: password ok, TOTP enrollment required.", false).await;
+        return Err(ApiError::extra(
+            StatusCode::FORBIDDEN,
+            "mfa_enrollment_required",
+            json!({ "enroll_token": token, "password_change_required": a.must_change_password }),
+        ));
+    };
+    let otp = p.otp.unwrap_or_default();
+    if otp.trim().is_empty() {
+        return Err(ApiError::status(StatusCode::FORBIDDEN, "mfa_required"));
+    }
+    let secret = open_secret(&st, &enc)?;
+    let step = totp::verify(&secret, &otp, now_unix()).map(|s| i64::try_from(s).unwrap_or(i64::MAX));
+    let fresh = step.filter(|s| a.totp_last_step.is_none_or(|last| *s > last));
+    let Some(step) = fresh else {
+        let locked = register_failure(&st, a.id).await?;
+        let note = if locked { " Account locked for 15 minutes." } else { "" };
+        audit(&st, &a.username, ip, &format!("Admin login failed (invalid TOTP code).{note}"), true).await;
+        return Err(invalid_code());
+    };
+
+    let mut tx = st.pool.begin().await?;
+    // reject a concurrent reuse of the same step
+    let updated = sqlx::query(
+        "UPDATE admin_accounts SET totp_last_step = $2, failed_logins = 0, locked_until = NULL, last_login_at = now()
+         WHERE id = $1 AND (totp_last_step IS NULL OR totp_last_step < $2)",
+    )
+    .bind(a.id)
+    .bind(step)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(invalid_code());
+    }
+    if let Some(old) = adm::token(&headers) {
+        sqlx::query("DELETE FROM admin_sessions WHERE id_hash = $1").bind(crypto::token_hash(&old)).execute(&mut *tx).await?;
+    }
+    let token = adm::create(&mut *tx, a.id, ip, &session::user_agent(&headers)).await?;
+    tx.commit().await?;
+    audit(&st, &a.username, ip, "Admin login successful.", false).await;
+    Ok(with_cookie(json!({ "success": true }), adm::cookie(&token)))
+}
+
+// ---------------------------------------------------------------------------------------------
+// GET/POST /api/admin/mfa-enroll
+
+#[derive(Deserialize)]
+pub struct EnrollP {
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    enroll_token: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    otp: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    new_password: Option<String>,
+}
+
+#[derive(FromRow)]
+struct EnrollRow {
+    admin_id: i64,
+    username: String,
+    secret_enc: Vec<u8>,
+    must_change_password: bool,
+    enrolled: bool,
+    disabled: bool,
+}
+
+async fn enrollment(st: &Shared, token: &str) -> ApiResult<EnrollRow> {
+    if token.is_empty() || token.len() > 64 {
+        return Err(ApiError::bad("invalid_token"));
+    }
+    let row: Option<EnrollRow> = sqlx::query_as(
+        "SELECT e.admin_id, a.username, e.secret_enc, a.must_change_password,
+                a.totp_secret_enc IS NOT NULL AS enrolled, a.disabled
+         FROM admin_mfa_enroll e JOIN admin_accounts a ON a.id = e.admin_id
+         WHERE e.id_hash = $1 AND e.expires_at > now()",
+    )
+    .bind(crypto::token_hash(token))
+    .fetch_optional(&st.pool)
+    .await?;
+    let row = row.ok_or_else(|| ApiError::bad("invalid_token"))?;
+    if row.disabled {
+        return Err(ApiError::bad("invalid_token"));
+    }
+    if row.enrolled {
+        return Err(ApiError::conflict("already_enrolled"));
+    }
+    Ok(row)
+}
+
+pub async fn mfa_enroll_get(State(st): State<Shared>, ClientIp(ip): ClientIp, Params(p): Params<EnrollP>) -> ApiResult<Json<Value>> {
+    Limits::check(&st.limits.admin_login_ip, &ip)?;
+    let e = enrollment(&st, p.enroll_token.as_deref().unwrap_or_default().trim()).await?;
+    let secret = open_secret(&st, &e.secret_enc)?;
+    let uri = totp::otpauth_uri(&format!("admin-{}", e.username), &secret);
+    let qr = totp::qr_svg_data_url(&uri)?;
+    Ok(Json(json!({
+        "secret": secret,
+        "otpauth_uri": uri,
+        "qr": qr,
+        "password_change_required": e.must_change_password,
+    })))
+}
+
+pub async fn mfa_enroll_post(
+    State(st): State<Shared>,
+    ClientIp(ip): ClientIp,
+    headers: HeaderMap,
+    Params(p): Params<EnrollP>,
+) -> ApiResult<Response> {
+    Limits::check(&st.limits.admin_login_ip, &ip)?;
+    let token = p.enroll_token.as_deref().unwrap_or_default().trim().to_string();
+    let e = enrollment(&st, &token).await?;
+    let new_hash = if e.must_change_password {
+        let pw = p.new_password.unwrap_or_default();
+        if pw.is_empty() {
+            return Err(ApiError::bad("password_change_required"));
+        }
+        check_password_policy(&pw, &e.username).map_err(ApiError::bad)?;
+        Some(crypto::hash_password(&pw)?)
+    } else {
+        None
+    };
+    let secret = open_secret(&st, &e.secret_enc)?;
+    let Some(step) = totp::verify(&secret, p.otp.as_deref().unwrap_or_default(), now_unix()) else {
+        let locked = register_failure(&st, e.admin_id).await?;
+        let note = if locked { " Account locked for 15 minutes." } else { "" };
+        audit(&st, &e.username, ip, &format!("Admin TOTP enrollment failed (invalid code).{note}"), true).await;
+        return Err(invalid_code());
+    };
+    let step = i64::try_from(step).unwrap_or(i64::MAX);
+    let mut tx = st.pool.begin().await?;
+    let consumed = sqlx::query("DELETE FROM admin_mfa_enroll WHERE id_hash = $1 AND expires_at > now()")
+        .bind(crypto::token_hash(&token))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if consumed == 0 {
+        return Err(ApiError::bad("invalid_token"));
+    }
+    let updated = sqlx::query(
+        "UPDATE admin_accounts SET totp_secret_enc = $2, totp_last_step = $3, failed_logins = 0, locked_until = NULL,
+             last_login_at = now(), password_hash = COALESCE($4, password_hash), must_change_password = false
+         WHERE id = $1 AND totp_secret_enc IS NULL AND NOT disabled",
+    )
+    .bind(e.admin_id)
+    .bind(&e.secret_enc)
+    .bind(step)
+    .bind(new_hash.as_deref())
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(ApiError::conflict("already_enrolled"));
+    }
+    let session_token = adm::create(&mut *tx, e.admin_id, ip, &session::user_agent(&headers)).await?;
+    tx.commit().await?;
+    let pw_note = if new_hash.is_some() { " Password changed." } else { "" };
+    audit(&st, &e.username, ip, &format!("Admin TOTP enrolled, login successful.{pw_note}"), false).await;
+    Ok(with_cookie(json!({ "success": true }), adm::cookie(&session_token)))
+}
+
+// ---------------------------------------------------------------------------------------------
+// POST /api/admin/logout, GET /api/admin/me
+
+pub async fn logout(
+    State(st): State<Shared>,
+    ClientIp(ip): ClientIp,
+    me: Option<axum::Extension<Arc<AdminCtx>>>,
+) -> ApiResult<Response> {
+    if let Some(axum::Extension(me)) = me {
+        sqlx::query("DELETE FROM admin_sessions WHERE id_hash = $1").bind(&me.id_hash).execute(&st.pool).await?;
+        audit(&st, &me.username, ip, "Admin logout.", false).await;
+    }
+    Ok(with_cookie(json!({ "success": true }), adm::clear_cookie()))
+}
+
+pub async fn me(Admin(me): Admin) -> Json<Value> {
+    Json(json!({ "pk": me.id, "username": me.username, "name": me.name, "email": "" }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// admin accounts
+
+#[derive(Serialize, FromRow)]
+pub struct AccountOut {
+    pk: i64,
+    username: String,
+    name: String,
+    created_at: DateTime<Utc>,
+    created_by: Option<String>,
+    last_login_at: Option<DateTime<Utc>>,
+    disabled: bool,
+    mfa_enrolled: bool,
+    locked: bool,
+    must_change_password: bool,
+}
+
+pub async fn accounts(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Vec<AccountOut>>> {
+    let rows: Vec<AccountOut> = sqlx::query_as(
+        "SELECT id AS pk, username, name, created_at, created_by, last_login_at, disabled,
+                totp_secret_enc IS NOT NULL AS mfa_enrolled, COALESCE(locked_until > now(), false) AS locked,
+                must_change_password
+         FROM admin_accounts ORDER BY username",
+    )
+    .fetch_all(&st.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+pub struct AccountP {
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    pk: Option<i64>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    username: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    name: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    password: Option<String>,
+}
+
+fn clean_name(name: Option<String>) -> ApiResult<String> {
+    let name = crate::validate::single_line(name.unwrap_or_default().trim());
+    if name.is_empty() || name.chars().count() > 150 {
+        return Err(ApiError::bad("invalid_name"));
+    }
+    Ok(name)
+}
+
+/// Create an admin account (pk absent) or update one. A new account's password is set by the
+/// creating admin and must be replaced at the first login (TOTP enrollment). On update, a password
+/// can only be set for your own account (others: reset).
+pub async fn save_account(State(st): State<Shared>, Admin(me): Admin, Params(p): Params<AccountP>) -> ApiResult<Json<Value>> {
+    let name = clean_name(p.name)?;
+    let username = p.username.unwrap_or_default().trim().to_string();
+    let password = p.password.filter(|pw| !pw.is_empty());
+    match p.pk {
+        None => {
+            if !is_valid_admin_username(&username) {
+                return Err(ApiError::bad("invalid_username"));
+            }
+            let Some(password) = password else { return Err(ApiError::bad("missing_password")) };
+            check_password_policy(&password, &username).map_err(ApiError::bad)?;
+            let hash = crypto::hash_password(&password)?;
+            let pk: Option<i64> = sqlx::query_scalar(
+                "INSERT INTO admin_accounts (username, name, password_hash, must_change_password, created_by)
+                 VALUES ($1, $2, $3, true, $4) ON CONFLICT (username) DO NOTHING RETURNING id",
+            )
+            .bind(&username)
+            .bind(&name)
+            .bind(hash)
+            .bind(&me.username)
+            .fetch_optional(&st.pool)
+            .await?;
+            let pk = pk.ok_or_else(|| ApiError::conflict("user_exists"))?;
+            Ok(Json(json!({ "success": true, "pk": pk })))
+        }
+        Some(pk) => {
+            let current: Option<String> = sqlx::query_scalar("SELECT username FROM admin_accounts WHERE id = $1")
+                .bind(pk)
+                .fetch_optional(&st.pool)
+                .await?;
+            let current = current.ok_or_else(ApiError::not_found)?;
+            let username = if username.is_empty() { current.clone() } else { username };
+            if !is_valid_admin_username(&username) {
+                return Err(ApiError::bad("invalid_username"));
+            }
+            let hash = match password {
+                None => None,
+                Some(_) if pk != me.id => return Err(ApiError::bad("password_via_reset")),
+                Some(pw) => {
+                    check_password_policy(&pw, &username).map_err(ApiError::bad)?;
+                    Some(crypto::hash_password(&pw)?)
+                }
+            };
+            let mut tx = st.pool.begin().await?;
+            sqlx::query(
+                "UPDATE admin_accounts SET username = $2, name = $3, password_hash = COALESCE($4, password_hash) WHERE id = $1",
+            )
+            .bind(pk)
+            .bind(&username)
+            .bind(&name)
+            .bind(hash.as_deref())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| match ApiError::from(e) {
+                ApiError::Code(s, _) if s == StatusCode::CONFLICT => ApiError::conflict("user_exists"),
+                other => other,
+            })?;
+            if hash.is_some() {
+                // other sessions of this account end; the current one stays
+                sqlx::query("DELETE FROM admin_sessions WHERE admin_id = $1 AND id_hash <> $2")
+                    .bind(pk)
+                    .bind(&me.id_hash)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            Ok(success())
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct DisableP {
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    pk: Option<i64>,
+    #[serde(default, deserialize_with = "lenient::opt_bool")]
+    disabled: Option<bool>,
+}
+
+pub async fn disable_account(State(st): State<Shared>, Admin(me): Admin, Params(p): Params<DisableP>) -> ApiResult<Json<Value>> {
+    let pk = p.pk.ok_or_else(|| ApiError::bad("invalid_params"))?;
+    let disabled = p.disabled.unwrap_or(true);
+    if disabled && pk == me.id {
+        return Err(ApiError::bad("cannot_disable_self"));
+    }
+    let mut tx = st.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(4243)").execute(&mut *tx).await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM admin_accounts WHERE id = $1)")
+        .bind(pk)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !exists {
+        return Err(ApiError::not_found());
+    }
+    if disabled {
+        let others: i64 = sqlx::query_scalar("SELECT count(*) FROM admin_accounts WHERE NOT disabled AND id <> $1")
+            .bind(pk)
+            .fetch_one(&mut *tx)
+            .await?;
+        if others == 0 {
+            return Err(ApiError::bad("last_admin"));
+        }
+        sqlx::query("DELETE FROM admin_sessions WHERE admin_id = $1").bind(pk).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM admin_mfa_enroll WHERE admin_id = $1").bind(pk).execute(&mut *tx).await?;
+    }
+    sqlx::query("UPDATE admin_accounts SET disabled = $2, failed_logins = 0, locked_until = NULL WHERE id = $1")
+        .bind(pk)
+        .bind(disabled)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(success())
+}
+
+#[derive(Deserialize)]
+pub struct PkP {
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    pk: Option<i64>,
+}
+
+/// One-time temporary password (must be replaced at the next login) for a password + TOTP reset.
+pub fn temp_password() -> String {
+    // 18 random bytes → 24 base64url characters
+    crypto::random_token().chars().take(24).collect()
+}
+
+pub async fn reset_account(State(st): State<Shared>, Admin(me): Admin, Params(p): Params<PkP>) -> ApiResult<Json<Value>> {
+    let pk = p.pk.ok_or_else(|| ApiError::bad("invalid_params"))?;
+    if pk == me.id {
+        return Err(ApiError::bad("cannot_reset_self"));
+    }
+    let temp = temp_password();
+    let hash = crypto::hash_password(&temp)?;
+    let mut tx = st.pool.begin().await?;
+    let n = sqlx::query(
+        "UPDATE admin_accounts SET password_hash = $2, must_change_password = true, totp_secret_enc = NULL,
+             totp_last_step = NULL, failed_logins = 0, locked_until = NULL
+         WHERE id = $1",
+    )
+    .bind(pk)
+    .bind(hash)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if n == 0 {
+        return Err(ApiError::not_found());
+    }
+    sqlx::query("DELETE FROM admin_sessions WHERE admin_id = $1").bind(pk).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM admin_mfa_enroll WHERE admin_id = $1").bind(pk).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "success": true, "temp_password": temp })))
+}
+
+// ---------------------------------------------------------------------------------------------
+// GET /api/admin/access-logs (접속기록)
+
+pub const SERVICES: [&str; 6] = ["Portal", "SSO", "VPN", "Admin", "LabAdmin", "Email"];
+
+#[derive(Deserialize)]
+pub struct AccessLogP {
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    from: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    to: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    service: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    q: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    failures: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    format: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    cursor: Option<i64>,
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    limit: Option<i64>,
+}
+
+#[derive(Serialize, FromRow)]
+pub struct AccessLogOut {
+    #[serde(skip)]
+    id: i64,
+    created_at: DateTime<Utc>,
+    service: String,
+    actor: String,
+    ip: Option<String>,
+    content: String,
+    failure: bool,
+}
+
+fn kst() -> FixedOffset {
+    *crate::seoul_now().offset()
+}
+
+/// Start of a day (YYYY-MM-DD) in Korean time; `next` = start of the following day.
+pub fn day_start(s: &str, next: bool) -> Result<Option<DateTime<Utc>>, ApiError> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let d = NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| ApiError::bad("invalid_date"))?;
+    let d = if next { d.succ_opt().ok_or_else(|| ApiError::bad("invalid_date"))? } else { d };
+    let dt = d.and_hms_opt(0, 0, 0).ok_or_else(|| ApiError::bad("invalid_date"))?;
+    Ok(kst().from_local_datetime(&dt).single().map(|t| t.with_timezone(&Utc)))
+}
+
+/// `%`/`_` taken literally in ILIKE.
+pub fn like_pattern(q: &str) -> String {
+    let mut out = String::from("%");
+    for c in q.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('%');
+    out
+}
+
+/// One CSV field: always quoted; cells that a spreadsheet would treat as a formula are prefixed.
+pub fn csv_field(s: &str) -> String {
+    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s.to_string() };
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+pub async fn access_logs(
+    State(st): State<Shared>,
+    Admin(me): Admin,
+    ClientIp(ip): ClientIp,
+    Params(p): Params<AccessLogP>,
+) -> ApiResult<Response> {
+    let from = day_start(p.from.as_deref().unwrap_or_default(), false)?;
+    let to = day_start(p.to.as_deref().unwrap_or_default(), true)?;
+    let service = p.service.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Some(s) = &service
+        && !SERVICES.contains(&s.as_str())
+    {
+        return Err(ApiError::bad("invalid_service"));
+    }
+    let q = p.q.map(|q| q.trim().to_string()).filter(|q| !q.is_empty());
+    if q.as_ref().is_some_and(|q| q.chars().count() > 100) {
+        return Err(ApiError::bad("invalid_query"));
+    }
+    let q_ip: Option<String> = q.as_deref().and_then(|q| q.parse::<IpAddr>().ok()).map(|ip| ip.to_string());
+    let failures = p.failures.as_deref().is_some_and(|f| matches!(f.trim(), "1" | "true" | "on" | "yes"));
+    let csv = p.format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("csv"));
+    let limit = if csv { 200_000 } else { p.limit.unwrap_or(100).clamp(1, 500) };
+    let rows: Vec<AccessLogOut> = sqlx::query_as(
+        "SELECT l.id, l.created_at, l.service, COALESCE(NULLIF(l.actor, ''), u.username, '') AS actor,
+                host(l.ip) AS ip, l.content, l.failure
+         FROM logs l LEFT JOIN users u ON u.id = l.user_id
+         WHERE ($1::timestamptz IS NULL OR l.created_at >= $1)
+           AND ($2::timestamptz IS NULL OR l.created_at < $2)
+           AND ($3::text IS NULL OR l.service = $3)
+           AND ($4::text IS NULL OR l.actor ILIKE $4 OR u.username ILIKE $4 OR l.content ILIKE $4
+                OR ($5::inet IS NOT NULL AND l.ip = $5::inet))
+           AND (NOT $6 OR l.failure)
+           AND ($7::bigint IS NULL OR l.id < $7)
+         ORDER BY l.id DESC LIMIT $8",
+    )
+    .bind(from)
+    .bind(to)
+    .bind(&service)
+    .bind(q.as_deref().map(like_pattern))
+    .bind(q_ip)
+    .bind(failures)
+    .bind(if csv { None } else { p.cursor })
+    .bind(limit + 1)
+    .fetch_all(&st.pool)
+    .await?;
+    let mut rows = rows;
+    let more = rows.len() as i64 > limit;
+    rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    if csv {
+        let filters = format!(
+            "from={} to={} service={} q={} failures={failures}",
+            p.from.as_deref().unwrap_or("-"),
+            p.to.as_deref().unwrap_or("-"),
+            service.as_deref().unwrap_or("-"),
+            q.as_deref().unwrap_or("-"),
+        );
+        let truncated = if more { " (truncated)" } else { "" };
+        let line = format!("Access log exported as CSV: {} rows{truncated} ({filters}).", rows.len());
+        audit(&st, &me.username, ip, &line, false).await;
+        let mut out = String::from("\u{feff}created_at,service,actor,ip,failure,content\r\n");
+        for r in &rows {
+            let t = r.created_at.with_timezone(&kst()).format("%Y-%m-%d %H:%M:%S%:z").to_string();
+            out.push_str(&format!(
+                "{},{},{},{},{},{}\r\n",
+                csv_field(&t),
+                csv_field(&r.service),
+                csv_field(&r.actor),
+                csv_field(r.ip.as_deref().unwrap_or("")),
+                if r.failure { "1" } else { "0" },
+                csv_field(&r.content),
+            ));
+        }
+        let name = format!("access-logs-{}.csv", crate::seoul_now().format("%Y%m%d-%H%M%S"));
+        return Ok((
+            [
+                (CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+                (CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+            ],
+            out,
+        )
+            .into_response());
+    }
+    let next = if more { rows.last().map(|r| r.id) } else { None };
+    Ok(Json(json!({ "items": rows, "next": next })).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usernames() {
+        for ok in ["adm", "admin", "ops-1", "j_park", "a234567890123456789012345678901b"] {
+            assert!(is_valid_admin_username(ok), "{ok}");
+        }
+        for bad in ["", "ab", "Admin", "1adm", "_adm", "adm in", "a2345678901234567890123456789012x", "adm*", "ädm"] {
+            assert!(!is_valid_admin_username(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn dates_and_csv() {
+        assert_eq!(day_start("", false).unwrap(), None);
+        assert_eq!(day_start("2026-12-13", false).unwrap().unwrap().to_rfc3339(), "2026-12-12T15:00:00+00:00");
+        assert_eq!(day_start("2026-12-13", true).unwrap().unwrap().to_rfc3339(), "2026-12-13T15:00:00+00:00");
+        assert!(day_start("2026-13-01", false).is_err());
+        assert!(day_start("13/12/2026", false).is_err());
+        assert_eq!(like_pattern("a%b_c\\"), "%a\\%b\\_c\\\\%");
+        assert_eq!(csv_field("x\"y"), "\"x\"\"y\"");
+        assert_eq!(csv_field("=cmd()"), "\"'=cmd()\"");
+        assert_eq!(csv_field("-1"), "\"'-1\"");
+        assert_eq!(csv_field("normal, text"), "\"normal, text\"");
+    }
+
+    #[test]
+    fn temp_passwords() {
+        let t = temp_password();
+        assert_eq!(t.chars().count(), 24);
+        assert!(check_password_policy(&t, "someone").is_ok());
+        assert_ne!(t, temp_password());
+    }
+}

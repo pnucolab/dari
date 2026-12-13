@@ -39,6 +39,9 @@ FROM alpine:3
 RUN apk upgrade --no-cache \
     && apk add --no-cache ca-certificates tzdata iproute2-minimal nftables wireguard-tools-wg
 COPY --from=build /dari /usr/local/bin/dari
+# admin listener socket directory (named volume `admin_sock`, shared with caddy-admin only): a new
+# volume takes this owner/mode from the image
+RUN install -d -o 10001 -g 10001 -m 0750 /run/dari-admin
 ENV TZ=Asia/Seoul
 # `serve` runs unprivileged; the agent service overrides the user (it needs root for chown).
 USER 10001:10001

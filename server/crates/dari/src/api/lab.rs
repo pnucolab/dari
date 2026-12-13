@@ -15,7 +15,7 @@ use crate::nodeops;
 use crate::state::Shared;
 use crate::validate::{is_valid_package_name, labadm_name, single_line};
 use crate::web::params::{Params, lenient};
-use crate::web::session::{Admin, Authed, CurrentUser};
+use crate::web::session::{Admin, Authed, CurrentUser, Viewer};
 
 const MAX_PACKAGES: usize = 20;
 
@@ -62,10 +62,10 @@ pub struct ActivityP {
     group_pk: Option<i64>,
 }
 
-pub async fn activity(State(st): State<Shared>, Authed(s): Authed, Params(p): Params<ActivityP>) -> ApiResult<Json<Vec<LabLogOut>>> {
+pub async fn activity(State(st): State<Shared>, viewer: Viewer, Params(p): Params<ActivityP>) -> ApiResult<Json<Vec<LabLogOut>>> {
     let group = p.group_pk.ok_or_else(|| ApiError::bad("missing_fields"))?;
     let mut conn = st.pool.acquire().await?;
-    if !s.user.is_staff {
+    if let Viewer::User(s) = &viewer {
         let admin: bool = !s.user.is_guest()
             && sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM group_admins WHERE user_id = $1 AND group_id = $2)")
                 .bind(s.user.id)
@@ -146,23 +146,24 @@ pub struct ListP {
 
 const STATUSES: &[&str] = &["pending", "approved", "rejected", "done", "failed"];
 
-pub async fn list(State(st): State<Shared>, Authed(s): Authed, Params(p): Params<ListP>) -> ApiResult<Json<Vec<RequestOut>>> {
+pub async fn list(State(st): State<Shared>, viewer: Viewer, Params(p): Params<ListP>) -> ApiResult<Json<Vec<RequestOut>>> {
     let status = p.status.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     if status.as_deref().is_some_and(|s| !STATUSES.contains(&s)) {
         return Err(ApiError::bad("invalid_status"));
     }
     let mut conn = st.pool.acquire().await?;
-    let servers: Option<Vec<i64>> = if s.user.is_staff {
-        None
-    } else {
-        if !is_lab_admin(&mut conn, &s.user).await? {
-            return Err(not_lab_admin());
+    let servers: Option<Vec<i64>> = match &viewer {
+        Viewer::Admin => None,
+        Viewer::User(s) => {
+            if !is_lab_admin(&mut conn, &s.user).await? {
+                return Err(not_lab_admin());
+            }
+            Some(requestable(&mut conn, &s.user).await?.into_iter().map(|(id, _)| id).collect())
         }
-        Some(requestable(&mut conn, &s.user).await?.into_iter().map(|(id, _)| id).collect())
     };
     let rows: Vec<RequestOut> = sqlx::query_as(
         "SELECT r.id AS pk, r.server_id AS server_pk, s.domainname AS server, r.action, r.packages, r.reason, r.status,
-                u.username AS requester, r.created_at, d.username AS decided_by, r.decided_at, r.note, r.result
+                u.username AS requester, r.created_at, COALESCE(d.username, r.decided_by_admin) AS decided_by, r.decided_at, r.note, r.result
          FROM package_requests r JOIN servers s ON s.id = r.server_id
          LEFT JOIN users u ON u.id = r.user_id LEFT JOIN users d ON d.id = r.decided_by
          WHERE ($1::text IS NULL OR r.status = $1) AND ($2::bigint[] IS NULL OR r.server_id = ANY($2))
@@ -309,24 +310,24 @@ pub async fn decide(State(st): State<Shared>, Admin(me): Admin, Params(p): Param
         // revalidate before anything reaches a node
         let packages = check_packages(&packages).map_err(ApiError::bad)?;
         let kind = if action == "remove" { "apt.remove" } else { "apt.install" };
-        Some(nodeops::insert(&mut tx, server_id, kind, &json!({ "request_id": pk, "packages": packages }), Some(me.user.id), None).await?)
+        Some(nodeops::insert(&mut tx, server_id, kind, &json!({ "request_id": pk, "packages": packages }), None, None).await?)
     } else {
         None
     };
     sqlx::query(
-        "UPDATE package_requests SET status = $2, decided_by = $3, decided_at = now(), note = $4, node_op_id = $5 WHERE id = $1",
+        "UPDATE package_requests SET status = $2, decided_by = NULL, decided_by_admin = $3, decided_at = now(), note = $4, node_op_id = $5 WHERE id = $1",
     )
     .bind(pk)
     .bind(if approve { "approved" } else { "rejected" })
-    .bind(me.user.id)
+    .bind(&me.username)
     .bind(&note)
     .bind(op_id)
     .execute(&mut *tx)
     .await?;
     let labs = request_labs(&mut tx, server_id, requester).await?;
     let verdict = if approve { "approved" } else { "rejected" };
-    let line = format!("package request #{pk} ({action} {} on {domainname}) {verdict} by {}", packages.join(" "), me.user.username);
-    db::add_lab_log(&mut *tx, requester.unwrap_or(me.user.id), &labs, &line, None).await?;
+    let line = format!("package request #{pk} ({action} {} on {domainname}) {verdict} by {}", packages.join(" "), me.username);
+    db::add_lab_log(&mut *tx, requester, &labs, &line, None).await?;
     tx.commit().await?;
     Ok(success())
 }

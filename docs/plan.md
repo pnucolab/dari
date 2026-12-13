@@ -717,3 +717,20 @@ Mapping of the institution's review items:
 9. **Patching**: auto-update.sh already; document.
 - (user, 2026-12-13) Public 80/443 are the explicit exception: the user-facing portal/SSO/node API stay reachable
   from anywhere on 80/443 (user service); everything administrative stays internal-only.
+- (user, 2026-12-13) **Several local admin addresses** (e.g. one per internal network). Design change:
+  - `ADMIN_BIND` = list (comma/space) of `ip:port` (port defaults to 9443); default `127.0.0.1:9443`.
+  - New compose service `caddy-admin` (same web image, its own Caddyfile `caddy/Caddyfile.admin`, its own data volume
+    for the local CA), `network_mode: host`, `bind` to exactly the listed addresses (no Docker port publishing, so the
+    host firewall's normal `input` hook applies; the host guard filters the admin ports with ip+mac pairs from
+    ADMIN_TERMINALS on every listed address). Site addresses `https://<ip>:<port>` each with `tls internal` (IP SANs);
+    optional `ADMIN_HOSTNAMES` for internal DNS names.
+  - dari's admin listener is a **unix socket** (`ADMIN_SOCKET`, default `/run/dari-admin/admin.sock`, 0660) in a shared
+    volume `admin_sock` instead of TCP: not reachable from other containers; X-Forwarded-For is trusted only on this
+    socket. caddy-admin proxies `/api/*` to `unix//run/dari-admin/admin.sock`.
+  - CSRF origins for the admin listener = every `https://<bind>` (+ hostnames); `ADMIN_PUBLIC_URL` dropped.
+  - The public Caddy no longer has an admin site.
+- (user clarification, 2026-12-13) What can be multiple is the **whitelist** (admin terminals), not necessarily the bind
+  address. `ADMIN_TERMINALS` holds any number of entries (≤ 256), each `ip` or `ip@mac`; the same IP may appear with
+  several MACs (e.g. wired + wireless NIC) and vice versa; IPv4 and IPv6; invalid entries → dari refuses to start with
+  a clear error (fail closed). The caddy-admin/unix-socket design above is kept (it isolates the admin API and makes
+  IP+MAC filtering a plain input-hook rule); ADMIN_BIND keeps list support but one address is the normal case.

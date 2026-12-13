@@ -119,10 +119,31 @@ impl<St: Send + Sync> FromRequestParts<St> for Peer {
     }
 }
 
-/// All routes of the provider, to be merged into the host router.
+/// All routes of the provider, to be merged into the host router: [`provider_router`] plus
+/// [`admin_router`] on one state (single-listener hosts and tests).
 pub fn router<I: IdentityProvider>(state: Arc<OidcState<I>>) -> Router {
     let ctx: S<I> = Arc::new(Ctx::new(state));
     spawn_background(ctx.clone());
+    provider_routes::<I>().merge(admin_routes::<I>()).with_state(ctx)
+}
+
+/// The provider itself (`/oauth/*`, discovery, consent): everything except the client
+/// administration. For a host that serves the admin API on a separate listener.
+pub fn provider_router<I: IdentityProvider>(state: Arc<OidcState<I>>) -> Router {
+    let ctx: S<I> = Arc::new(Ctx::new(state));
+    spawn_background(ctx.clone());
+    provider_routes::<I>().with_state(ctx)
+}
+
+/// Client administration only (`/api/oauth/clients*`). The state's [`IdentityProvider`] decides
+/// who is an administrator (`session` + `user_claims().is_staff`); a host with a separate admin
+/// listener passes an identity that resolves its admin sessions. No background tasks.
+pub fn admin_router<I: IdentityProvider>(state: Arc<OidcState<I>>) -> Router {
+    let ctx: S<I> = Arc::new(Ctx::new(state));
+    admin_routes::<I>().with_state(ctx)
+}
+
+fn provider_routes<I: IdentityProvider>() -> Router<S<I>> {
     Router::new()
         .route(
             "/.well-known/openid-configuration",
@@ -143,6 +164,10 @@ pub fn router<I: IdentityProvider>(state: Arc<OidcState<I>>) -> Router {
         )
         .route("/api/oauth/consent-info", get(authorize::consent_info::<I>))
         .route("/api/oauth/consent", post(authorize::consent::<I>))
+}
+
+fn admin_routes<I: IdentityProvider>() -> Router<S<I>> {
+    Router::new()
         .route(
             "/api/oauth/clients",
             get(clients::list::<I>)
@@ -154,7 +179,6 @@ pub fn router<I: IdentityProvider>(state: Arc<OidcState<I>>) -> Router {
             "/api/oauth/clients/rotate-secret",
             post(clients::rotate_secret::<I>),
         )
-        .with_state(ctx)
 }
 
 /// Make sure a signing key exists (generating the first 3072-bit RSA key if needed).

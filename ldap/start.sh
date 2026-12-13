@@ -3,10 +3,12 @@
 # OpenLDAP for DARI (post-quantum only).
 #  1. TLS: ML-DSA-65 CA (10 years) + server certificate (825 days, renewed LDAP_CERT_RENEW_DAYS
 #     before expiry). A classical (EC/RSA) CA from an older DARI version is backed up and replaced.
-#  2. First start: builds cn=config and the base entry.
+#  2. First start: builds cn=config and the base entry. There is no admin password (no olcRootPW):
+#     the directory is administered over ldapi only (peercred manage for root and dari).
 #  3. Every start: brings cn=config and the tree up to date (idempotent, also upgrades existing
 #     installs in place): argon2 + ppolicy modules, {ARGON2} hashing, PQ-only TLS 1.3, peercred
-#     ACLs for root (uid 0) and dari (uid 10001), size limits, ppolicy + syncprov overlays, ou=users/guests/
+#     ACLs for root (uid 0) and dari (uid 10001), removal of the admin passwords (olcRootPW) of older
+#     installs, size limits, ppolicy + syncprov overlays, ou=users/guests/
 #     groups/nodes/policies/sites and the default password policy. This runs against a private ldapi socket so
 #     nobody can connect before the directory is upgraded.
 #  4. Runs slapd in the foreground: LDAPS on 636 and ldapi in the shared ldap_run volume.
@@ -19,6 +21,14 @@
 # ldapi. Own ML-DSA-65 CA + certificate (SITE_DOMAIN = the satellite's site address). ppolicy runs
 # locally (failures/lockouts are recorded on the replica, not forwarded); central locks replicate.
 set -euo pipefail
+
+# slapd allocates per-descriptor tables sized by RLIMIT_NOFILE: with Docker's default on some hosts
+# (e.g. stock Debian, ~1e9 or "unlimited") it runs out of memory and crashes. Cap it before any
+# slapd run (lowering a limit is always allowed); compose also sets ulimits.nofile.
+nofile=$(ulimit -n)
+if [ "$nofile" = unlimited ] || { [[ "$nofile" =~ ^[0-9]+$ ]] && [ "$nofile" -gt 65536 ]; }; then
+    ulimit -n 65536
+fi
 
 LDAP_BASE_DN=${LDAP_BASE_DN:-dc=${LDAP_DOMAIN//./,dc=}}
 LDAP_ROLE=${LDAP_ROLE:-provider}
@@ -119,11 +129,9 @@ bootstrap() {
     log "bootstrapping LDAP for $LDAP_BASE_DN"
     local config
     export LDAP_BASE_DN LDAP_ORGANISATION LDAP_TLS_VERIFY_CLIENT
-    LDAP_ADMIN_HASH=$(slappasswd -o module-load=argon2.so -h '{ARGON2}' -s "$LDAP_ADMIN_PASSWORD")
-    LDAP_CONFIG_HASH=$(slappasswd -o module-load=argon2.so -h '{ARGON2}' -s "${LDAP_CONFIG_PASSWORD:-$LDAP_ADMIN_PASSWORD}")
     LDAP_DC=$(echo "$LDAP_BASE_DN" | sed -E 's/^dc=([^,]+).*/\1/')
-    export LDAP_ADMIN_HASH LDAP_CONFIG_HASH LDAP_DC
-    config=$(envsubst '${LDAP_BASE_DN} ${LDAP_TLS_VERIFY_CLIENT} ${LDAP_ADMIN_HASH} ${LDAP_CONFIG_HASH}' \
+    export LDAP_DC
+    config=$(envsubst '${LDAP_BASE_DN} ${LDAP_TLS_VERIFY_CLIENT}' \
         < "$BOOT/config.ldif.in")
     {
         echo "$config" | sed '/^#SCHEMAS$/,$d'
@@ -235,6 +243,18 @@ EOF
         exit 1
     fi
 
+    # No default admin account (security review): the rootdn passwords that older versions set at
+    # bootstrap (LDAP_ADMIN_PASSWORD) are deleted. The rootdns stay without a password (nobody can
+    # bind as them; syncrepl on a replica writes as its rootdn internally); root and dari administer
+    # cn=config and the tree over ldapi only, with the peercred manage rules {0}.
+    local db
+    for db in "olcDatabase={0}config,cn=config" "$mdb"; do
+        if [ -n "$(lsearch "$db" base "(olcRootPW=*)" dn)" ]; then
+            log "removing the admin password (olcRootPW) of $db"
+            printf 'dn: %s\nchangetype: modify\ndelete: olcRootPW\n' "$db" | lmodify
+        fi
+    done
+
     # Rule {0} lets root (agent, healthcheck) and dari (uid 10001) manage the tree; dari
     # regenerates the remaining rules (per-node read access) itself.
     acl=$(lsearch "$mdb" base "(objectClass=*)" olcAccess)
@@ -335,12 +355,11 @@ setup_tls
 
 mkdir -p "$CONFIG" "$DATA" /run/openldap "$RUN_DIR"
 if [ -z "$(ls -A "$CONFIG")" ]; then
-    if [ "$LDAP_ROLE" = consumer ] && [ -z "${LDAP_ADMIN_PASSWORD:-}" ]; then
-        # never used: a replica is administered over ldapi (peercred) only
-        LDAP_ADMIN_PASSWORD=$(openssl rand -base64 33)
-    fi
-    : "${LDAP_ADMIN_PASSWORD:?LDAP_ADMIN_PASSWORD is required for the first start}"
     bootstrap
+fi
+if [ -n "${LDAP_ADMIN_PASSWORD:-}${LDAP_CONFIG_PASSWORD:-}" ]; then
+    log "warning: LDAP_ADMIN_PASSWORD is not used any more (there is no LDAP admin password; the" \
+        "directory is administered over ldapi only): remove LDAP_ADMIN_PASSWORD from .env"
 fi
 chown -R ldap:ldap "$CONFIG" "$DATA" /run/openldap
 # a replica's data (password hashes) is ldap-only on the satellite
