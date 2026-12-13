@@ -2,8 +2,9 @@
 
 Debian package for DARI storage servers: exports the NFS shares hosted on this server (and the
 DARI home directories, if this server is the home server) to exactly the DARI compute nodes that
-may use them — within a site over the site's private NFS network, between sites **only over a
-WireGuard overlay** with per-peer pre-shared keys — always `sec=sys` with `root_squash`. It also
+may use them — always to their NFS IPs: within a site directly, from other buildings routed
+(without NAT) through the site satellites' WireGuard tunnels — always `sec=sys` with
+`root_squash`. It also
 executes the lab admins' `nfssudo` operations and DARI's home directory operations.
 
 Compute nodes use [`dari-compute-node`](../compute-node/README.md).
@@ -14,16 +15,16 @@ Compute nodes use [`dari-compute-node`](../compute-node/README.md).
   TLS 1.3 with hybrid ML-KEM key exchange. `preinst` refuses older systems; `postinst` checks that
   `libldap.so.2` links OpenSSL.
 - The server is registered in **Admin > Servers** as type *storage*; its API key is shown once.
-  For NFS within a site, set its site and NFS IP there.
-- HTTPS to DARI, TCP 636 to the DARI LDAP server, NFS (TCP 2049) from the compute nodes of the
-  same site, UDP `WG_PORT` (default 51820) to/from servers in other sites.
+  Set its site and NFS IP there (required for NFS).
+- HTTPS to DARI, TCP 636 to the site satellite (LDAP replica) and the central DARI LDAP, NFS (TCP
+  2049) from the compute nodes' NFS IPs (same site directly, other sites via the own satellite).
 - The exported directories exist; the home root (`/dari-home` by default) is created if missing.
 - A file system with POSIX ACLs (ext4, XFS; ZFS with `acltype=posixacl`) for `nfssudo fixperm`.
 
 ## Installation
 
 ```bash
-sudo apt install ./dari-storage-node_2.1.0_amd64.deb
+sudo apt install ./dari-storage-node_2.2.0_amd64.deb
 ```
 
 debconf asks for `api_url` (e.g. `https://dari.example.com/api`) and `api_key` (stored in
@@ -35,20 +36,20 @@ debconf asks for `api_url` (e.g. `https://dari.example.com/api`) and `api_key` (
 `dari-storage-update.timer` runs `/usr/lib/dari/storage/node-sync` every minute:
 
 1. **LDAP** (`GET /api/node/config`, `POST /api/node/ldap-credential`): nslcd + libnss-ldapd with
-   the same PQ-only LDAPS setup as compute nodes (pinned CA, per-node service account,
-   `/etc/nslcd.conf` 0600); `ldap` is appended to `passwd`/`group` in `/etc/nsswitch.conf`
+   the same PQ-only LDAPS setup as compute nodes (site replica first, central as failover;
+   pinned CA bundle with the central CA as anchor; per-node service account; `/etc/nslcd.conf`
+   0600 — see the compute-node README for the pinning rule); `ldap` is appended to `passwd`/`group` in `/etc/nsswitch.conf`
    (original saved as `/etc/nsswitch.conf.dari-backup`). Storage nodes see all DARI users and
    groups (uid/gid ≥ 70000). Re-pin the CA or rotate the LDAP password with
    `/usr/lib/dari/storage/node-sync --repin-ca` / `--rotate-ldap-credential`.
 2. **mountd**: `/etc/nfs.conf.d/dari.conf` sets `[mountd] manage-gids=y`, so the server resolves
    the groups of a client's user itself (sec=sys carries at most 16 groups).
-3. **WireGuard** (`POST /api/node/wireguard`): registers the node's public key; DARI returns
-   peers only for servers in **other sites** (compute and storage), each with its own
-   pre-shared key, and the MTU (`wg_mtu`, default 1420). `/etc/wireguard/dari.conf` (0600) is
-   applied with `wg syncconf` / `wg-quick@dari`; without peers the interface is removed.
-   `/etc/dari/guard.nft` (loaded at boot by `dari-storage-guard.service`) drops packets with an
-   overlay source address that did not come through the tunnel — essential because NFS `sec=sys`
-   trusts the client address.
+3. **Routes** (`routes` in the node config): the other sites' subnets via this building's
+   satellite, applied with `ip route replace … proto 222`; stale DARI routes are deleted, no
+   other route is touched, entries whose gateway is not directly connected (or whose subnet
+   overlaps a connected network or a non-DARI route) are skipped and logged. The replies to
+   remote clients take these routes. The last good list (`/var/lib/dari/routes`) is re-applied
+   when DARI is unreachable.
 4. **Exports** (`GET /api/storage/config`): writes `/etc/exports.d/dari.exports` and runs
    `exportfs -ra`:
    - each share (`exports[].path`) to its `clients` — the compute nodes whose allowed groups may
@@ -57,8 +58,10 @@ debconf asks for `api_url` (e.g. `https://dari.example.com/api`) and `api_key` (
      nodes the user may log in to (all nodes for unrestricted servers); homes that do not exist
      yet are exported on the run after `home.provision` created them. `home_root` itself and
      `<home_root>/.archive` are never exported.
-   - Client addresses: `same_site: true` → the compute node's NFS IP (must be valid IPv4);
-     otherwise the overlay address of a current WireGuard peer, else the client is dropped.
+   - Client addresses: always the compute node's NFS IP (`clients[].address`, must be valid
+     IPv4, else the client is dropped). Remote clients arrive with their real address (the
+     satellites route without NAT and forward only between site subnets), so the per-client
+     scoping holds across buildings.
    - Options: `export_options` in `/etc/dari/storage-node.conf` (default
      `rw,sync,no_subtree_check,root_squash,sec=sys,secure`); `no_root_squash`, `insecure`,
      `secure`, `root_squash` and any `sec=` are always removed and
@@ -98,8 +101,21 @@ mounts. Exports are therefore scoped per node: shares to the nodes allowed to us
 the nodes their user may log in to; root on a lab-owned node (its lab admins) only sees that
 node's mounts.
 
+## Behaviour when DARI or another building is unreachable
+
+node-sync never tears anything down because DARI cannot be reached: the exports, nslcd and the
+CA bundle stay as they are (a failed `/api/node/config` or `/api/storage/config` leaves them
+untouched) and the last good routes are re-applied. During a building partition, NFS within the
+building and LDAP lookups (replica) keep working; clients in cut-off buildings, `nfssudo` and home
+operations wait for the link.
+
 ## Upgrading
 
+From 2.1: the node-level WireGuard overlay is gone. The `postinst` disables `wg-quick@dari`,
+deletes the `dari` interface, `/etc/wireguard/dari.{conf,key}`, the nftables table
+`inet dari_guard` and `dari-storage-guard.service`; `wireguard-tools` and `nftables` are no longer
+dependencies. Set up the site satellites (see the main README) before relying on NFS between
+buildings.
 From 1.x: the `postinst` restores the original `/etc/exports` from `/etc/exports.dari-backup`,
 moves the API key out of the config file and switches to `/etc/exports.d/dari.exports`.
 From 2.0: the package now installs nslcd/libnss-ldapd (configured from DARI), mountd
@@ -111,18 +127,17 @@ From 2.0: the package now installs nslcd/libnss-ldapd (configured from DARI), mo
 ```
 /etc/dari/storage-node.conf      settings (api_url, ldap_uri, export_options, tls_groups)
 /etc/dari/api-key                API key (0600)
-/etc/dari/ldap-ca.crt            pinned LDAP CA
+/etc/dari/ldap-ca.crt            pinned LDAP CA bundle (central CA + site replica CA)
+/etc/dari/ldap-ca.anchor         SHA-256 fingerprint of the pinned central CA
 /etc/dari/ldap-bind              per-node LDAP bind DN + password (0600)
-/etc/dari/guard.nft              nftables anti-spoofing table
 /etc/exports.d/dari.exports      generated exports
 /etc/nfs.conf.d/dari.conf        mountd manage-gids
 /etc/nslcd.conf                  generated (0600)
-/etc/wireguard/dari.{key,conf}   WireGuard key and configuration (0600; conf only with peers)
+/var/lib/dari/routes             last good list of routes to the other sites ("subnet via")
 /var/lib/dari/home-root          home root of this node (when it hosts the DARI homes)
 /usr/lib/dari/storage/node-sync  synchronisation script (+ common.sh, shared with compute-node)
 /usr/lib/dari/dari-node          node ops executor (static binary)
-/usr/lib/systemd/system/dari-storage-update.{service,timer}, dari-storage-guard.service,
-    dari-node-ops.service
+/usr/lib/systemd/system/dari-storage-update.{service,timer}, dari-node-ops.service
 ```
 
 ## Building

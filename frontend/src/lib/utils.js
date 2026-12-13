@@ -108,3 +108,43 @@ export function validScratchDir(path) {
 /** Debian package names accepted in package requests (1–20 per request). */
 export const PACKAGE_RE = /^[a-z0-9][a-z0-9+.-]{0,62}$/;
 export const MAX_PACKAGES = 20;
+
+/**
+ * A satellite's public WireGuard endpoint `host:port`: host = DNS name, IPv4 or `[IPv6]`,
+ * port 1–65535 (the server checks it as well).
+ * @param {string} endpoint @returns {boolean}
+ */
+export function validEndpoint(endpoint) {
+    const m = /^(\[[0-9A-Fa-f:]+\]|[^:\s[\]]+):(\d{1,5})$/.exec(endpoint ?? '');
+    if (!m) return false;
+    const port = Number(m[2]);
+    if (port < 1 || port > 65535) return false;
+    const host = m[1];
+    if (host.startsWith('[')) return validIp(host.slice(1, -1)) && host.includes(':');
+    if (/^[\d.]+$/.test(host)) return ipv4ToInt(host) !== null;
+    const name = host.replace(/\.$/, '');
+    return name.length <= 253
+        && name.split('.').every(label => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label));
+}
+
+/** Extra TCP ports forwarded between sites: at most 20, 1–65535, never 2049 (NFS is always allowed). */
+export const MAX_FORWARD_PORTS = 20;
+
+/**
+ * Normalized comma list of `site_forward_ports` ("" stays ""), or `null` when it is invalid.
+ * Spaces are ignored and duplicates dropped.
+ * @param {string} text @returns {string | null}
+ */
+export function normalizeForwardPorts(text) {
+    const items = String(text ?? '').split(',').map(s => s.trim()).filter(s => s !== '');
+    /** @type {number[]} */
+    const ports = [];
+    for (const item of items) {
+        if (!/^\d{1,5}$/.test(item)) return null;
+        const port = Number(item);
+        if (port < 1 || port > 65535 || port === 2049) return null;
+        if (!ports.includes(port)) ports.push(port);
+    }
+    if (ports.length > MAX_FORWARD_PORTS) return null;
+    return ports.join(',');
+}

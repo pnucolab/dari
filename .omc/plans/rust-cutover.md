@@ -602,3 +602,18 @@ container gets routes to all site subnets via its building's satellite).
   is already enforced by the vpn container's ipset); optional global setting `site_forward_ports` (e.g. "22,8888") for
   extra site↔site TCP ports. The DARI host must therefore have an nfs_ip in its building's site (setting
   `central_nfs_ip`).
+
+## Phase 4 — API shapes (shared by server + SPA + nodes)
+- `GET /api/sites` items gain `endpoint, wg_address, last_seen, has_key, ldap_ca_fingerprint (sha256 hex or null),
+  replica_uri`. `POST /api/site` on create returns `{success, pk, api_key}` (shown once). `POST /api/site/rotate-key
+  {pk}` → `{api_key}` (also rotates the site's LDAP replication password on next config fetch). `POST /api/site`
+  accepts `endpoint` ("host:port", public address of the satellite's WireGuard; validated host + port).
+- Settings via `POST /api/defaults` / `GET /api/defaults`: `central_nfs_ip` (must lie in some site's subnet, "" clears),
+  `site_forward_ports` ("" or comma list of TCP ports 1–65535 except 2049, ≤ 20), `wg_mtu` (existing).
+- Satellite API (bearer site key): `GET /api/site/config` (shape in Phase 4 "Central side"), `POST /api/site/register
+  {wg_public_key, ldap_ca_pem, endpoint?}`, `POST /api/site/heartbeat {replica_csn?, tunnel:[{public_key,
+  latest_handshake}]}` (updates last_seen; optional, config fetch also updates last_seen).
+- Node config: `ldap_uris: [..]` (replica first when the node's site has a registered satellite CA, then central
+  `ldap_uri`), `ldap_ca_pem` = central CA + site CA (PEM bundle), `routes: [{subnet, via}]`, `site_forward_ports` not
+  needed on nodes. `ldap_uri` kept = central for one release. `nfs_shares[].address` / `home_server_address` = nfs_ip
+  always; `same_site` kept (false → mount with nconnect=4). `wg_*` removed; `/api/node/wireguard` → 410 `gone`.

@@ -1,16 +1,17 @@
 Package: dari-compute-node
-Version: 2.1.0
+Version: 2.2.0
 Architecture: amd64
 Maintainer: DARI Admin <admin@dari.com>
 Pre-Depends: debconf
-Depends: nslcd, libnss-ldapd, libpam-ldapd, libldap2 (>= 2.6.10), libssl3t64 (>= 3.5) | libssl3 (>= 3.5), openssl (>= 3.5), autofs, nfs-common, wireguard-tools, nftables, iproute2, curl, jq, sudo, acl, ca-certificates
+Depends: nslcd, libnss-ldapd, libpam-ldapd, libldap2 (>= 2.6.10), libssl3t64 (>= 3.5) | libssl3 (>= 3.5), openssl (>= 3.5), autofs, nfs-common, iproute2, curl, jq, sudo, acl, ca-certificates
 Recommends: all-smi
 Section: admin
 Priority: optional
 Description: DARI compute node provisioning package
  Connects a compute node to DARI: LDAP logins over post-quantum LDAPS (nslcd with a pinned
- ML-DSA CA and a per-node service account), NFS home directories and shares (autofs; over the
- site's private NFS network, or a WireGuard overlay with per-peer pre-shared keys between
- sites), nfssudo for lab admins, sudo for the admins of the server's owner lab, approved
- package requests, a local scratch directory and GPU monitoring (all-smi).
+ ML-DSA CA bundle and a per-node service account; the building's LDAP replica first, then the
+ central DARI LDAP), NFS home directories and shares (autofs over the site's NFS network; other
+ buildings are reached through the site satellites with static routes), nfssudo for lab admins,
+ sudo for the admins of the server's owner lab, approved package requests, a local scratch
+ directory and GPU monitoring (all-smi).
  Requires Debian 13 / Ubuntu 26.04 or newer (OpenSSL >= 3.5).

@@ -1,10 +1,15 @@
 #!/bin/bash
 # dari-storage-node: synchronise this storage node with DARI (run by dari-storage-update.timer
 # every minute and by the package's postinst).
-#  - LDAP (nslcd + libnss-ldapd): users and groups for mountd --manage-gids and nfssudo/ownership
-#  - WireGuard overlay to nodes in other sites (none needed within a site)
+#  - LDAP (nslcd + libnss-ldapd): users and groups for mountd --manage-gids and nfssudo/ownership;
+#    this site's replica first, then central (failover), pinned CA bundle
+#  - static routes to the other sites' NFS subnets via this building's satellite (proto 222)
 #  - NFS exports: each share to exactly the compute nodes that may mount it, each DARI home to
-#    exactly the compute nodes its user may log in to; sec=sys, root_squash, secure
+#    exactly the compute nodes its user may log in to (always their nfs_ip; clients in other
+#    sites reach this server routed, without NAT, through the satellites); sec=sys, root_squash,
+#    secure
+# When DARI is unreachable nothing is torn down: nslcd and the exports stay as they are, and the
+# last good routes are re-applied.
 # Options: --repin-ca (replace the pinned LDAP CA with the one from DARI),
 #          --rotate-ldap-credential (request a new per-node LDAP password)
 set -euo pipefail
@@ -36,15 +41,20 @@ flock -n 9 || exit 0
 load_api || exit 0          # not configured yet
 
 # --- LDAP (all DARI users and groups >= 70000 are visible to storage nodes) --------------------
-if NODE_CFG=$(api_json GET /node/config); then
-    ldap_sync "$NODE_CFG" "$repin_ca" "$rotate"
-    cfg_mtu=$(jq -r '.wg_mtu // empty | tostring' <<< "$NODE_CFG")
+rc=0
+if NODE_CFG=$(node_config); then
+    ldap_sync "$NODE_CFG" "$repin_ca" "$rotate" || rc=1
+    routes_apply "$NODE_CFG"
 else
-    log "node config unavailable; LDAP configuration unchanged"
-    cfg_mtu=""
+    log "node config unavailable; LDAP configuration unchanged, last good routes kept"
+    routes_apply ""
+    rc=1
 fi
 
-CFG=$(api_json GET /storage/config) || exit 1
+if ! CFG=$(api_json GET /storage/config) || ! jq -e '(.exports | type) == "array"' >/dev/null 2>&1 <<< "$CFG"; then
+    log "storage config unavailable; exports unchanged"
+    exit 1
+fi
 
 # --- mountd: resolve the client users' groups on the server (sec=sys carries at most 16) --------
 mkdir -p /etc/nfs.conf.d
@@ -55,8 +65,6 @@ manage-gids=y"; then
     log "mountd: manage-gids enabled"
 fi
 
-wg_sync "$cfg_mtu" || { log "WireGuard sync failed; keeping the current exports"; exit 1; }
-
 options=$(conf_get export_options "$DEFAULT_EXPORT_OPTIONS")
 [[ "$options" =~ ^[A-Za-z0-9=,_-]+$ ]] || die "invalid export_options in $CONF"
 # never without root squashing, from unprivileged ports or with another security flavour
@@ -64,7 +72,7 @@ options=$(tr ',' '\n' <<< "$options" | grep -vxE 'no_root_squash|insecure|secure
 options="${options:+$options,}$FORCED_EXPORT_OPTIONS"
 
 # export_line <path> <address:same_site>... -> "<path> <ip>(<options>) ..." (empty if no valid
-# client). same_site is true/false, or empty for a DARI that does not send it yet.
+# client). The address is the client's nfs_ip; same_site (true/false/empty) is only checked.
 export_line() {
     local path=$1 line="" c ip same addr
     shift
@@ -72,7 +80,7 @@ export_line() {
         ip=${c%%:*}
         same=${c#*:}
         [ -z "$same" ] || valid_bool "$same" || { log "export $path: invalid client entry, skipped"; continue; }
-        addr=$(nfs_address "$ip" "$same") || { log "export $path: $ip is not reachable for NFS (no WireGuard peer), skipped"; continue; }
+        addr=$(nfs_address "$ip") || { log "export $path: invalid client address, skipped"; continue; }
         [[ " $line " == *" $addr("* ]] && continue
         line+=" $addr($options)"
     done
@@ -129,3 +137,4 @@ if write_if_changed "$EXPORTS" 644 "$content"; then
     exportfs -ra || log "exportfs -ra failed"
     log "NFS exports updated ($count export(s))"
 fi
+exit "$rc"

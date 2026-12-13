@@ -17,4 +17,9 @@ case "$1" in
         fi
         ;;
 esac
+# 2.1.x enabled an nftables guard for its node-level WireGuard overlay; disable it while its unit
+# file still exists (the interface and files are removed by the postinst)
+if [ "$1" = upgrade ] && [ -n "${2:-}" ] && dpkg --compare-versions "$2" lt 2.2.0~; then
+    systemctl disable dari-compute-guard.service >/dev/null 2>&1 || true
+fi
 exit 0

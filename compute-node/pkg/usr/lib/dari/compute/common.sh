@@ -1,23 +1,22 @@
 # shellcheck shell=bash
 # Shared helpers of the DARI node packages (dari-compute-node, dari-storage-node):
 # configuration, DARI API access, strict validation of every value received from the API,
-# LDAP (nslcd) and the WireGuard overlay that carries NFS traffic between sites (per-peer
-# pre-shared keys make the tunnel quantum-resistant; the keys arrive over ML-KEM TLS from the
-# DARI API). NFS between servers of the same site uses the site's private NFS network directly.
+# LDAP (nslcd with replica/central failover and a pinned CA bundle) and the static routes to the
+# other sites' NFS subnets (via this building's DARI site satellite; nodes run no WireGuard).
 # Sourced by the role scripts; expects ROLE (compute|storage) and CONF to be set.
 # shellcheck disable=SC2153
 
 DARI_DIR=/etc/dari
+STATE_DIR=/var/lib/dari
 API_KEY_FILE=$DARI_DIR/api-key
-WG_IF=dari
-WG_CONF=/etc/wireguard/$WG_IF.conf
-WG_KEY=/etc/wireguard/$WG_IF.key
-WG_DEFAULT_MTU=1420
-GUARD_NFT=$DARI_DIR/guard.nft
-PEERS_FILE=/run/dari/wg-peers           # "<overlay ip> <endpoint host>" per peer
-LDAP_CA=$DARI_DIR/ldap-ca.crt
+LDAP_CA=$DARI_DIR/ldap-ca.crt            # pinned CA bundle (central CA + this site's replica CA)
+LDAP_CA_ANCHOR=$DARI_DIR/ldap-ca.anchor  # SHA-256 fingerprint of the pinned central CA
 LDAP_BIND=$DARI_DIR/ldap-bind            # line 1: bind DN, line 2: password (0600)
 NSLCD_CONF=/etc/nslcd.conf
+ROUTES_STATE=$STATE_DIR/routes           # last good "subnet via" list from DARI
+# routes installed by DARI carry this routing protocol number; no other route is ever touched
+ROUTE_PROTO=222
+LDAP_CA_MAX=8
 # DARI API transport: TLS 1.3 with hybrid ML-KEM key exchange only (override with tls_groups)
 DEFAULT_TLS_GROUPS=X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024
 
@@ -65,21 +64,51 @@ valid_mount_point() {
     return 0
 }
 valid_dn() { [[ "$1" =~ ^[A-Za-z]+=[A-Za-z0-9._-]+(,[A-Za-z]+=[A-Za-z0-9._-]+)*$ && ${#1} -le 512 ]]; }
+# ldaps://host[:port] with a DNS name, an IPv4 address or a bracketed IPv6 address; no path
+# (one trailing "/" is tolerated in the local configuration and stripped by norm_ldap_uri)
 valid_ldap_uri() {
-    [[ "$1" =~ ^ldaps://([^/:]+)(:([0-9]{1,5}))?/?$ ]] || return 1
-    local host=${BASH_REMATCH[1]} port=${BASH_REMATCH[3]}
-    valid_host "$host" && { [ -z "$port" ] || valid_port "$port"; }
+    local hp=${1#ldaps://} host port
+    [ "$hp" != "$1" ] || return 1
+    if [[ "$hp" =~ ^\[([0-9A-Fa-f:.]{2,45})\](:([0-9]{1,5}))?$ ]]; then
+        host=${BASH_REMATCH[1]} port=${BASH_REMATCH[3]}
+        [[ "$host" == *:* ]] || return 1
+    elif [[ "$hp" =~ ^([A-Za-z0-9.-]+)(:([0-9]{1,5}))?$ ]]; then
+        host=${BASH_REMATCH[1]} port=${BASH_REMATCH[3]}
+        valid_host "$host" || return 1
+    else
+        return 1
+    fi
+    [ -z "$port" ] || valid_port "$port"
 }
+norm_ldap_uri() { local u=$1; u=${u%/}; valid_ldap_uri "$u" && printf '%s' "$u"; }
 valid_api_url() {
     [[ "$1" =~ ^https://([^/:]+)(:([0-9]{1,5}))?(/[A-Za-z0-9._~/-]*)?$ ]] || return 1
     local host=${BASH_REMATCH[1]} port=${BASH_REMATCH[3]}
     valid_host "$host" && { [ -z "$port" ] || valid_port "$port"; }
 }
 valid_api_key() { [[ "$1" =~ ^[A-Za-z0-9._~+/=-]{16,256}$ ]]; }
-# WireGuard keys: 32 bytes, base64
-valid_wg_key() { [[ "$1" =~ ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=$ ]]; }
 valid_tls_groups() { [[ "$1" =~ ^[A-Za-z0-9:_-]{1,256}$ ]]; }
-valid_mtu() { [[ "$1" =~ ^[0-9]{4}$ ]] && [ "$1" -ge 1280 ] && [ "$1" -le 8920 ]; }
+
+# --- IPv4 arithmetic ------------------------------------------------------------------------
+ip2int() { local a b c d; IFS=. read -r a b c d <<< "$1"; printf '%s' $(( (a << 24) | (b << 16) | (c << 8) | d )); }
+prefix_mask() { printf '%s' $(( (0xFFFFFFFF << (32 - $1)) & 0xFFFFFFFF )); }
+# strict IPv4 network in CIDR notation: host bits zero, prefix 8..32 (never a default route)
+valid_cidr4() {
+    [[ "$1" =~ ^([0-9.]+)/([0-9]{1,2})$ ]] || return 1
+    local ip=${BASH_REMATCH[1]} p=${BASH_REMATCH[2]}
+    valid_ipv4 "$ip" && [ "$p" -ge 8 ] && [ "$p" -le 32 ] || return 1
+    [ $(( $(ip2int "$ip") & $(prefix_mask "$p") )) -eq "$(ip2int "$ip")" ]
+}
+cidr_contains() { # <a.b.c.d/p (host bits may be set)> <ip>
+    local m
+    m=$(prefix_mask "${1#*/}")
+    [ $(( $(ip2int "${1%/*}") & m )) -eq $(( $(ip2int "$2") & m )) ]
+}
+cidr_overlap() { # <cidr> <cidr>: one contains the other
+    local pa=${1#*/} pb=${2#*/} m
+    [ "$pa" -le "$pb" ] && m=$(prefix_mask "$pa") || m=$(prefix_mask "$pb")
+    [ $(( $(ip2int "${1%/*}") & m )) -eq $(( $(ip2int "${2%/*}") & m )) ]
+}
 
 # --- DARI API -------------------------------------------------------------------------------
 load_api() {
@@ -112,6 +141,16 @@ api_json() { # like api, but the response must be a JSON object
     printf '%s' "$out"
 }
 
+# node_config -> the node config from DARI; fails (and nothing may be torn down) when DARI is
+# unreachable or the answer does not look like a node config
+node_config() {
+    local cfg
+    cfg=$(api_json GET /node/config) || return 1
+    jq -e '(.ldap_base_dn | type) == "string"' >/dev/null 2>&1 <<< "$cfg" \
+        || { log "node config from DARI lacks ldap_base_dn; ignored"; return 1; }
+    printf '%s' "$cfg"
+}
+
 # write_if_changed <file> <mode> <content> -> returns 0 if the file was (re)written
 write_if_changed() {
     local file=$1 mode=$2 content=$3 tmp
@@ -126,54 +165,130 @@ write_if_changed() {
     return 0
 }
 
-# --- LDAP (nslcd) ---------------------------------------------------------------------------
-check_ca() { # <pem file>: exactly one CA certificate
-    [ "$(grep -c -- '-----BEGIN CERTIFICATE-----' "$1")" = 1 ] || return 1
-    openssl x509 -in "$1" -noout 2>/dev/null || return 1
-    grep -q 'CA:TRUE' <<< "$(openssl x509 -in "$1" -noout -ext basicConstraints 2>/dev/null)"
+# --- LDAP CA bundle -------------------------------------------------------------------------
+# Pinning rule (2.2.0):
+#  - The bundle in $LDAP_CA holds the CAs nslcd trusts: the central DARI LDAP CA and, once the
+#    node's site has a satellite, the satellite replica's CA. Every certificate must be a CA
+#    (basicConstraints CA:TRUE), at most $LDAP_CA_MAX of them.
+#  - The trust anchor is the central CA, recorded by its SHA-256 fingerprint in $LDAP_CA_ANCHOR.
+#    It is set on first install and on --repin-ca (the FIRST certificate of DARI's bundle, which
+#    by API contract is the central CA). Upgrades from 2.1.x take the single CA pinned by 2.1.x.
+#  - Afterwards a bundle announced by DARI replaces the pinned one automatically only if it still
+#    contains the anchor; site CAs may thus be added, renewed or removed. A bundle without the
+#    anchor (the central CA changed) is refused with a warning until the admin re-pins.
+
+# ca_split <pem> <dir>: every certificate of the PEM text into <dir>/<n>.pem (normalised by
+# openssl); prints the count; fails if a block is not a CA certificate or there are too many
+ca_split() {
+    local pem=$1 dir=$2 f n=0
+    awk -v d="$dir" '/-----BEGIN CERTIFICATE-----/ { n++; f = sprintf("%s/raw.%d", d, n) }
+        f { print > f } /-----END CERTIFICATE-----/ { if (f) close(f); f = "" }' <<< "$pem"
+    while f="$dir/raw.$((n + 1))" && [ -e "$f" ]; do
+        n=$((n + 1))
+        [ "$n" -le "$LDAP_CA_MAX" ] || return 1
+        openssl x509 -in "$f" -out "$dir/$n.pem" 2>/dev/null || return 1
+        grep -q 'CA:TRUE' <<< "$(openssl x509 -in "$dir/$n.pem" -noout -ext basicConstraints 2>/dev/null)" || return 1
+    done
+    [ "$n" -ge 1 ] || return 1
+    printf '%s' "$n"
+}
+
+ca_fp() { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2; }
+
+# ca_sync <api pem bundle> <repin 0|1>: sets CA_CHANGED=1 when $LDAP_CA was rewritten.
+# Fails only when there is no usable pinned CA at all.
+ca_sync() {
+    local api_ca=$1 repin=$2 dir n i anchor bundle="" found=0
+    CA_CHANGED=0
+    # 2.1.x pinned exactly one CA (the central one) and had no anchor file
+    if [ -s "$LDAP_CA" ] && [ ! -s "$LDAP_CA_ANCHOR" ]; then
+        anchor=$(ca_fp "$LDAP_CA")
+        [ -n "$anchor" ] && write_if_changed "$LDAP_CA_ANCHOR" 644 "$anchor" && log "LDAP CA anchor recorded: $anchor"
+    fi
+    if [ -z "$api_ca" ]; then
+        [ "$repin" = 1 ] && log "DARI announces no LDAP CA; nothing to re-pin"
+        [ -s "$LDAP_CA" ] && return 0
+        log "DARI announces no LDAP CA; nothing pinned yet"; return 1
+    fi
+    dir=$(mktemp -d)
+    if ! n=$(ca_split "$api_ca" "$dir"); then
+        rm -rf "$dir"
+        log "ldap_ca_pem from DARI is not a bundle of 1-$LDAP_CA_MAX CA certificates; pinned CA unchanged"
+        [ -s "$LDAP_CA" ]; return
+    fi
+    for ((i = 1; i <= n; i++)); do bundle+=$(cat "$dir/$i.pem")$'\n'; done
+    bundle=${bundle%$'\n'}
+    if [ ! -s "$LDAP_CA" ] || [ ! -s "$LDAP_CA_ANCHOR" ] || [ "$repin" = 1 ]; then
+        anchor=$(ca_fp "$dir/1.pem")
+        write_if_changed "$LDAP_CA" 644 "$bundle" && CA_CHANGED=1
+        write_if_changed "$LDAP_CA_ANCHOR" 644 "$anchor" || true
+        log "pinned LDAP CA bundle ($n certificate(s)), anchor (central CA) $anchor"
+    else
+        anchor=$(head -n 1 "$LDAP_CA_ANCHOR")
+        for ((i = 1; i <= n; i++)); do [ "$(ca_fp "$dir/$i.pem")" = "$anchor" ] && found=1; done
+        if [ "$found" = 1 ]; then
+            if write_if_changed "$LDAP_CA" 644 "$bundle"; then
+                CA_CHANGED=1
+                log "LDAP CA bundle updated ($n certificate(s), central CA $anchor unchanged)"
+            fi
+        else
+            log "warning: DARI announces an LDAP CA bundle without the pinned central CA $anchor; keeping the pinned bundle. Re-pin with 'dpkg-reconfigure dari-$ROLE-node' or '$0 --repin-ca'"
+        fi
+    fi
+    rm -rf "$dir"
+    return 0
+}
+
+# ldap_uris <node config json> -> validated ldaps:// URIs, one per line, in failover order:
+# the local ldap_uri setting (space-separated list) if set, else DARI's ldap_uris (site replica
+# first, then central), else DARI's ldap_uri, else ldaps://<API host>.
+ldap_uris() {
+    local cfg=$1 raw u list=() out=()
+    raw=$(conf_get ldap_uri)
+    if [ -n "$raw" ]; then
+        read -r -a list <<< "$raw"
+    else
+        mapfile -t list < <(jq -r '(.ldap_uris // []) | if type == "array" then .[] | strings else empty end' <<< "$cfg")
+        [ "${#list[@]}" -gt 0 ] || mapfile -t list < <(jq -r '.ldap_uri // empty | strings' <<< "$cfg")
+        if [ "${#list[@]}" = 0 ]; then
+            u=${API_URL#https://}; u=${u%%/*}; u=${u%%:*}
+            list=("ldaps://$u")
+        fi
+    fi
+    for raw in "${list[@]}"; do
+        u=$(norm_ldap_uri "$raw") || { log "ignoring invalid LDAP URI (only ldaps://host[:port] is allowed)"; continue; }
+        [[ " ${out[*]} " == *" $u "* ]] || out+=("$u")
+    done
+    [ "${#out[@]}" -gt 0 ] || return 1
+    printf '%s\n' "${out[@]}"
 }
 
 # ldap_sync <node config json> <repin 0|1> <rotate 0|1>
-# PQ-only LDAPS, CA pinned on first install, per-node bind DN + password.
+# PQ-only LDAPS, pinned CA bundle, per-node bind DN + password, replica/central failover.
+# Fails (leaving the current nslcd configuration in place) on invalid data from DARI.
 ldap_sync() {
-    local cfg=$1 repin_ca=$2 rotate=$3 base_dn ldap_uri host api_ca tmp cred bind_dn bind_pw nslcd
+    local cfg=$1 repin_ca=$2 rotate=$3 base_dn cred bind_dn bind_pw nslcd uris u
     base_dn=$(jq -r '.ldap_base_dn // empty' <<< "$cfg")
-    valid_dn "$base_dn" || die "invalid ldap_base_dn from API"
-    ldap_uri=$(conf_get ldap_uri)
-    [ -n "$ldap_uri" ] || ldap_uri=$(jq -r '.ldap_uri // empty' <<< "$cfg")
-    if [ -z "$ldap_uri" ]; then
-        host=${API_URL#https://}; host=${host%%/*}; host=${host%%:*}
-        ldap_uri="ldaps://$host"
-    fi
-    valid_ldap_uri "$ldap_uri" || die "invalid LDAP URI $ldap_uri (only ldaps:// is allowed)"
-
-    # CA: pinned on first install; replaced only on explicit request
-    api_ca=$(jq -r '.ldap_ca_pem // empty' <<< "$cfg")
-    if [ ! -s "$LDAP_CA" ] || [ "$repin_ca" = 1 ]; then
-        tmp=$(mktemp)
-        printf '%s\n' "$api_ca" > "$tmp"
-        if check_ca "$tmp"; then
-            install -m 644 "$tmp" "$LDAP_CA"
-            log "pinned LDAP CA $(openssl x509 -in "$LDAP_CA" -noout -fingerprint -sha256 | cut -d= -f2)"
-            rm -f "$tmp"
-        else
-            rm -f "$tmp"
-            die "ldap_ca_pem from API is not a single CA certificate"
-        fi
-    elif [ -n "$api_ca" ] && [ "$(printf '%s\n' "$api_ca" | openssl x509 -noout -fingerprint -sha256 2>/dev/null)" \
-            != "$(openssl x509 -in "$LDAP_CA" -noout -fingerprint -sha256)" ]; then
-        log "warning: DARI announces a different LDAP CA than the pinned one; re-pin with 'dpkg-reconfigure dari-$ROLE-node' or '$0 --repin-ca'"
-    fi
+    valid_dn "$base_dn" || { log "invalid ldap_base_dn from DARI; LDAP configuration unchanged"; return 1; }
+    uris=$(ldap_uris "$cfg") || { log "no valid LDAP URI; LDAP configuration unchanged"; return 1; }
+    ca_sync "$(jq -r '.ldap_ca_pem // empty' <<< "$cfg")" "$repin_ca" || return 1
 
     # Per-node service account (password delivered once, stored 0600)
     if [ ! -s "$LDAP_BIND" ] || [ "$rotate" = 1 ]; then
-        cred=$(api_json POST /node/ldap-credential '{}') || die "could not obtain the LDAP credential"
-        bind_dn=$(jq -r '.bind_dn // empty' <<< "$cred")
-        bind_pw=$(jq -r '.password // empty' <<< "$cred")
-        valid_dn "$bind_dn" && [[ "$bind_dn" == *",ou=nodes,$base_dn" ]] || die "invalid bind_dn from API"
-        [[ "$bind_pw" =~ ^[!-~]{16,256}$ ]] || die "invalid LDAP password from API"
-        (umask 077 && printf '%s\n%s\n' "$bind_dn" "$bind_pw" > "$LDAP_BIND.tmp" && mv "$LDAP_BIND.tmp" "$LDAP_BIND")
-        log "stored LDAP credential for $bind_dn"
+        if ! cred=$(api_json POST /node/ldap-credential '{}'); then
+            log "could not obtain the LDAP credential"
+            [ -s "$LDAP_BIND" ] || return 1
+        else
+            bind_dn=$(jq -r '.bind_dn // empty' <<< "$cred")
+            bind_pw=$(jq -r '.password // empty' <<< "$cred")
+            if ! valid_dn "$bind_dn" || [[ "$bind_dn" != *",ou=nodes,$base_dn" ]] || ! [[ "$bind_pw" =~ ^[!-~]{16,256}$ ]]; then
+                log "invalid LDAP credential from DARI"
+                [ -s "$LDAP_BIND" ] || return 1
+            else
+                (umask 077 && printf '%s\n%s\n' "$bind_dn" "$bind_pw" > "$LDAP_BIND.tmp" && mv "$LDAP_BIND.tmp" "$LDAP_BIND")
+                log "stored LDAP credential for $bind_dn"
+            fi
+        fi
     fi
     chmod 600 "$LDAP_BIND"
     bind_dn=$(sed -n 1p "$LDAP_BIND")
@@ -183,7 +298,11 @@ ldap_sync() {
 uid nslcd
 gid nslcd
 
-uri $ldap_uri
+# tried in order: this site's LDAP replica (satellite) first, then the central DARI LDAP
+"
+    while read -r u; do nslcd+="uri $u
+"; done <<< "$uris"
+    nslcd+="bind_timelimit 5
 base $base_dn
 base passwd ou=users,$base_dn
 base shadow ou=users,$base_dn
@@ -191,7 +310,8 @@ base group ou=groups,$base_dn
 binddn $bind_dn
 bindpw $bind_pw
 
-# post-quantum LDAPS only (the server offers ML-KEM key exchange and an ML-DSA-65 certificate)
+# post-quantum LDAPS only (the servers offer ML-KEM key exchange and ML-DSA-65 certificates);
+# the CA bundle is pinned (central CA + site replica CA)
 ssl on
 tls_reqcert demand
 tls_cacertfile $LDAP_CA
@@ -206,165 +326,90 @@ pam_authc_ppolicy yes"
     if write_if_changed "$NSLCD_CONF" 600 "$nslcd"; then
         chown root:root "$NSLCD_CONF"
         systemctl restart nslcd 2>/dev/null || true
-        log "nslcd configuration updated"
-    fi
-}
-
-# --- WireGuard overlay (cross-site pairs only) ------------------------------------------------
-wg_down() {
-    rm -f "$WG_CONF"
-    if ip link show "$WG_IF" >/dev/null 2>&1; then
-        systemctl disable --now "wg-quick@$WG_IF" >/dev/null 2>&1 || true
-        ip link delete "$WG_IF" 2>/dev/null || true
-        log "WireGuard: no cross-site peers; interface $WG_IF removed"
-    fi
-}
-
-# Registers this node's public key with DARI and (re)writes /etc/wireguard/dari.conf from the
-# returned address, port, MTU and peers (public key, pre-shared key, endpoint, /32 overlay
-# address). DARI returns peers only for pairs of servers in different sites; without peers the
-# interface is removed. Optional argument: MTU from the node config (used when the WireGuard
-# response carries none).
-wg_sync() {
-    local cfg_mtu=${1:-} pub resp address port mtu n i conf iface_part pk psk ep allowed host valid=0
-    mkdir -p /etc/wireguard /run/dari
-    chmod 700 /etc/wireguard
-    if [ ! -s "$WG_KEY" ]; then
-        (umask 077 && wg genkey > "$WG_KEY.tmp" && mv "$WG_KEY.tmp" "$WG_KEY")
-        log "generated WireGuard key"
-    fi
-    chmod 600 "$WG_KEY"
-    pub=$(wg pubkey < "$WG_KEY")
-    resp=$(api_json POST /node/wireguard "$(jq -cn --arg k "$pub" '{public_key: $k}')") || return 1
-
-    address=$(jq -r '.address // empty | tostring' <<< "$resp")
-    port=$(jq -r '.listen_port // empty | tostring' <<< "$resp")
-    mtu=$(jq -r '.wg_mtu // empty | tostring' <<< "$resp")
-    [ -n "$mtu" ] || mtu=$cfg_mtu
-    if [ -n "$mtu" ] && ! valid_mtu "$mtu"; then
-        log "WireGuard: ignoring invalid MTU $mtu from API"; mtu=""
-    fi
-    mtu=${mtu:-$WG_DEFAULT_MTU}
-    [[ "$address" == */* ]] || address="$address/32"
-    if ! valid_ipv4 "${address%/*}" || ! [[ "${address#*/}" =~ ^([8-9]|[12][0-9]|3[0-2])$ ]]; then
-        log "WireGuard: invalid address from API"; return 1
-    fi
-    valid_port "$port" || { log "WireGuard: invalid listen_port from API"; return 1; }
-    WG_ADDRESS=${address%/*}
-    WG_PREFIX=${address#*/}
-
-    iface_part="[Interface]
-Address = $address
-ListenPort = $port
-MTU = $mtu
-PrivateKey = $(cat "$WG_KEY")
-PostUp = nft -f $GUARD_NFT"
-    conf="$iface_part"
-    : > "$PEERS_FILE.tmp"
-    n=$(jq -r '(.peers // []) | if type == "array" then length else 0 end' <<< "$resp")
-    for ((i = 0; i < n; i++)); do
-        pk=$(jq -r ".peers[$i].public_key // empty" <<< "$resp")
-        psk=$(jq -r ".peers[$i].preshared_key // empty" <<< "$resp")
-        ep=$(jq -r ".peers[$i].endpoint // empty" <<< "$resp")
-        allowed=$(jq -r ".peers[$i].allowed_ips // [] | if type == \"array\" then join(\",\") else tostring end" <<< "$resp")
-        allowed=${allowed// /}
-        if ! valid_wg_key "$pk" || ! valid_wg_key "$psk"; then
-            log "WireGuard: skipping peer $i (invalid key)"; continue
-        fi
-        # only single overlay addresses: a peer must never capture other routes
-        [[ "$allowed" != *,* ]] || { log "WireGuard: skipping peer $i (more than one allowed IP)"; continue; }
-        [[ "$allowed" == */* ]] || allowed="$allowed/32"
-        if [[ "${allowed#*/}" != 32 ]] || ! valid_ipv4 "${allowed%/*}"; then
-            log "WireGuard: skipping peer $i (allowed_ips must be one /32)"; continue
-        fi
-        host=""
-        if [ -n "$ep" ]; then
-            local ep_port=""
-            [[ "$ep" =~ ^([^:]+):([0-9]{1,5})$ ]] && host=${BASH_REMATCH[1]} ep_port=${BASH_REMATCH[2]}
-            if [ -z "$ep_port" ] || ! valid_host "$host" || ! valid_port "$ep_port"; then
-                log "WireGuard: skipping peer $i (invalid endpoint)"; continue
-            fi
-        fi
-        conf+="
-
-[Peer]
-PublicKey = $pk
-PresharedKey = $psk
-AllowedIPs = $allowed
-PersistentKeepalive = 25"
-        [ -n "$ep" ] && conf+="
-Endpoint = $ep"
-        printf '%s %s\n' "${allowed%/*}" "$host" >> "$PEERS_FILE.tmp"
-        valid=$((valid + 1))
-    done
-    mv "$PEERS_FILE.tmp" "$PEERS_FILE"
-
-    # the guard stays even without peers: overlay source addresses are never accepted from
-    # outside the tunnel
-    write_guard
-    if [ "$valid" = 0 ]; then
-        wg_down
-        return 0
-    fi
-    local old_iface=""
-    [ -f "$WG_CONF" ] && old_iface=$(sed '/^\[Peer\]/,$d' "$WG_CONF")
-    if write_if_changed "$WG_CONF" 600 "$conf"; then
-        if ip link show "$WG_IF" >/dev/null 2>&1 && [ "$(printf '%s\n' "$iface_part" | sed '/^$/d')" == "$(printf '%s\n' "$old_iface" | sed '/^$/d')" ]; then
-            wg syncconf "$WG_IF" <(wg-quick strip "$WG_IF") && log "WireGuard peers updated ($valid)"
-        else
-            systemctl enable "wg-quick@$WG_IF" >/dev/null 2>&1 || true
-            systemctl restart "wg-quick@$WG_IF" && log "WireGuard interface $WG_IF up ($address, MTU $mtu, $valid peers)"
-        fi
-    elif ! ip link show "$WG_IF" >/dev/null 2>&1; then
-        systemctl enable "wg-quick@$WG_IF" >/dev/null 2>&1 || true
-        systemctl restart "wg-quick@$WG_IF" || log "WireGuard: could not start wg-quick@$WG_IF"
+        log "nslcd configuration updated (${uris//$'\n'/ })"
+    elif [ "$CA_CHANGED" = 1 ]; then
+        systemctl restart nslcd 2>/dev/null || true
     fi
     return 0
 }
 
-# Drop packets that claim an overlay source address but did not come through the tunnel
-# (NFS uses sec=sys, so the source address is what grants access).
-write_guard() {
-    local net mask_int a b c d ip_int
-    IFS=. read -r a b c d <<< "$WG_ADDRESS"
-    ip_int=$(( (a << 24) | (b << 16) | (c << 8) | d ))
-    mask_int=$(( (0xFFFFFFFF << (32 - WG_PREFIX)) & 0xFFFFFFFF ))
-    net=$(( ip_int & mask_int ))
-    net="$(( (net >> 24) & 255 )).$(( (net >> 16) & 255 )).$(( (net >> 8) & 255 )).$(( net & 255 ))/$WG_PREFIX"
-    if write_if_changed "$GUARD_NFT" 644 "table inet dari_guard
-delete table inet dari_guard
-table inet dari_guard {
-	chain input {
-		type filter hook input priority filter - 10; policy accept;
-		iifname != \"$WG_IF\" ip saddr $net drop
-	}
-}"; then
-        nft -f "$GUARD_NFT" || log "could not load nftables guard $GUARD_NFT"
+# --- static routes to the other sites (via this building's satellite) -----------------------
+# routes_from_config <node config json> -> "subnet via" lines (shape-checked; validated again
+# by routes_sync)
+routes_from_config() {
+    jq -r '(.routes // []) | if type == "array" then .[] else empty end
+        | select(type == "object" and (.subnet | type) == "string" and (.via | type) == "string"
+                 and (.subnet | test("^[0-9./]{9,18}$")) and (.via | test("^[0-9.]{7,15}$")))
+        | "\(.subnet) \(.via)"' <<< "$1"
+}
+
+# routes_sync <"subnet via" lines>: install each route with `ip route replace ... proto 222` and
+# delete DARI routes (proto 222) that are no longer listed. Never touches other routes: skips a
+# subnet that overlaps a directly connected network or already has a non-DARI route, and a
+# gateway that is not on a directly connected network.
+routes_sync() {
+    local lines=$1 subnet via net ok conflict dst
+    local -a nets=()
+    local -A want=()
+    mapfile -t nets < <(ip -o -4 addr show scope global 2>/dev/null | awk '$4 ~ /\// { print $4 }')
+    while read -r subnet via; do
+        [ -n "$subnet" ] || continue
+        if ! valid_cidr4 "$subnet" || ! valid_ipv4 "$via"; then
+            log "route: skipping invalid entry from DARI"; continue
+        fi
+        [ -z "${want[$subnet]:-}" ] || { log "route $subnet: duplicate, skipped"; continue; }
+        # shellcheck disable=SC2034  # read below as ${want[$dst]}
+        want[$subnet]=$via
+        ok=0 conflict=0
+        for net in "${nets[@]}"; do
+            valid_ipv4 "${net%/*}" && [[ "${net#*/}" =~ ^[0-9]{1,2}$ ]] && [ "${net#*/}" -le 32 ] || continue
+            cidr_overlap "$net" "$subnet" && conflict=1
+            [ "$via" != "${net%/*}" ] && cidr_contains "$net" "$via" && ok=1
+        done
+        if [ "$conflict" = 1 ]; then
+            log "route $subnet: overlaps a directly connected network of this node, skipped"; continue
+        fi
+        if [ "$ok" = 0 ]; then
+            log "route $subnet via $via: gateway is not on a directly connected network, skipped"; continue
+        fi
+        # routes for exactly this prefix that do not carry DARI's protocol number
+        if [ "$(grep -c . <<< "$(ip -4 route show exact "$subnet" table main 2>/dev/null)")" -gt \
+             "$(grep -c . <<< "$(ip -4 route show exact "$subnet" table main proto "$ROUTE_PROTO" 2>/dev/null)")" ]; then
+            log "route $subnet: a route not managed by DARI exists, skipped"; continue
+        fi
+        if [ "$(ip -4 route show exact "$subnet" table main proto "$ROUTE_PROTO" 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "via") print $(i + 1) }')" != "$via" ]; then
+            if ip -4 route replace "$subnet" via "$via" proto "$ROUTE_PROTO" table main 2>/dev/null; then
+                log "route $subnet via $via installed"
+            else
+                log "route $subnet via $via: ip route replace failed"
+            fi
+        fi
+    done <<< "$lines"
+    while read -r dst _; do
+        [ -n "$dst" ] || continue
+        valid_cidr4 "$dst" || { valid_ipv4 "$dst" && dst="$dst/32"; } || continue
+        [ -n "${want[$dst]:-}" ] && continue
+        ip -4 route del "$dst" proto "$ROUTE_PROTO" table main 2>/dev/null && log "route $dst removed (no longer announced by DARI)"
+    done <<< "$(ip -4 route show table main proto "$ROUTE_PROTO" 2>/dev/null)"
+    return 0
+}
+
+# routes_apply <node config json | "">: with a config, apply its routes and remember them as the
+# last good list; without one (DARI unreachable), re-apply the last good list (e.g. after a
+# reboot during a partition): an unreachable DARI never removes a route.
+routes_apply() {
+    local lines
+    if [ -n "$1" ]; then
+        lines=$(routes_from_config "$1")
+        mkdir -p "$STATE_DIR"
+        write_if_changed "$ROUTES_STATE" 644 "$lines" || true
+    elif [ -f "$ROUTES_STATE" ]; then
+        lines=$(cat "$ROUTES_STATE")
+    else
+        return 0
     fi
+    routes_sync "$lines"
 }
 
-# is_wg_peer <ip>: the ip is the overlay address of a current WireGuard peer
-is_wg_peer() {
-    valid_ipv4 "$1" && [ -f "$PEERS_FILE" ] && awk -v ip="$1" '$1 == ip { f = 1 } END { exit !f }' "$PEERS_FILE"
-}
-
-# to_overlay <ip> -> overlay address of a WireGuard peer: the ip itself if it is a peer's overlay
-# address, or the overlay address of the peer whose endpoint is that ip. Fails otherwise.
-# Only for DARI servers that do not send "address"/"same_site" yet.
-to_overlay() {
-    valid_ipv4 "$1" || return 1
-    [ -f "$PEERS_FILE" ] || return 1
-    awk -v ip="$1" '$1 == ip { print $1; found = 1; exit } $2 == ip && !m { m = $1 } END { if (!found && m) print m; else if (!found) exit 1 }' "$PEERS_FILE"
-}
-
-# nfs_address <address> <same_site true|false|""> -> address to use for NFS, or failure.
-# Same site: the peer's address on the site's private NFS network. Other sites: must be the
-# overlay address of a WireGuard peer, so cross-site NFS never leaves the tunnel. Without a
-# same_site flag (older DARI) the legacy overlay mapping applies.
-nfs_address() {
-    case "$2" in
-        true) valid_ipv4 "$1" && printf '%s' "$1" ;;
-        false) is_wg_peer "$1" && printf '%s' "$1" ;;
-        *) to_overlay "$1" ;;
-    esac
-}
+# nfs_address <address> -> the address to use for NFS (always the peer's nfs_ip, as sent by DARI)
+nfs_address() { valid_ipv4 "$1" && printf '%s' "$1"; }

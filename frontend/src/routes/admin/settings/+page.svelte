@@ -3,6 +3,7 @@
     import { get } from '#lib/translations.js';
     import { post, toObject } from '#lib/api.js';
     import { errorText } from '#lib/errors.js';
+    import { validIp, normalizeForwardPorts } from '#lib/utils.js';
     import {
         Card,
         Label,
@@ -60,6 +61,22 @@
             return;
         }
         body.wg_mtu = mtu;
+
+        // the DARI host's address in its building's NFS network: empty clears it
+        const nfsIp = String(body.central_nfs_ip ?? '').trim();
+        if (nfsIp !== '' && !validIp(nfsIp)) {
+            error = i18n.t('common.error.invalid_central_nfs_ip');
+            return;
+        }
+        body.central_nfs_ip = nfsIp;
+
+        // extra TCP ports between sites: "" or a comma list (sent normalized)
+        const ports = normalizeForwardPorts(String(body.site_forward_ports ?? ''));
+        if (ports === null) {
+            error = i18n.t('common.error.invalid_forward_ports');
+            return;
+        }
+        body.site_forward_ports = ports;
 
         // the logo is sent as a data URL only when a new file was chosen
         const logo = formdata.get('logo');
@@ -136,6 +153,16 @@
                 <Label>{i18n.t('admin.settings.wg_mtu')}</Label>
                 <Input type="number" name="wg_mtu" min="1280" max="8920" step="1" placeholder="1420" value={defaults.wg_mtu ?? ''} class="max-w-48" />
                 <p class="text-sm text-gray-500">{i18n.t('admin.settings.wg_mtu_hint')}</p>
+            </div>
+            <div class="grid gap-2 mb-5">
+                <Label for="central_nfs_ip">{i18n.t('admin.settings.central_nfs_ip')}</Label>
+                <Input type="text" id="central_nfs_ip" name="central_nfs_ip" placeholder="192.168.10.5" value={defaults.central_nfs_ip ?? ''} class="max-w-64" autocomplete="off" />
+                <p class="text-sm text-gray-500">{i18n.t('admin.settings.central_nfs_ip_hint')}</p>
+            </div>
+            <div class="grid gap-2 mb-5">
+                <Label for="site_forward_ports">{i18n.t('admin.settings.site_forward_ports')}</Label>
+                <Input type="text" id="site_forward_ports" name="site_forward_ports" placeholder="22,8888" value={defaults.site_forward_ports ?? ''} class="max-w-64" autocomplete="off" />
+                <p class="text-sm text-gray-500">{i18n.t('admin.settings.site_forward_ports_hint')}</p>
             </div>
             {#if success}
             <Alert class="mb-4" color="green" dismissable onclose={() => success = false}>{i18n.t('admin.settings.saved')}</Alert>

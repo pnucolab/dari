@@ -15,10 +15,8 @@ case "$1" in
         exportfs -ra 2>/dev/null || true
         systemctl restart nfs-mountd.service 2>/dev/null || true
 
-        systemctl stop wg-quick@dari 2>/dev/null || true
-        systemctl disable wg-quick@dari 2>/dev/null || true
-        systemctl disable dari-storage-guard.service 2>/dev/null || true
-        nft delete table inet dari_guard 2>/dev/null || true
+        # static routes to the other sites installed by node-sync (protocol 222)
+        ip -4 route flush table main proto 222 2>/dev/null || true
 
         if [ -f "$NSSWITCH_BACKUP" ]; then
             cp "$NSSWITCH_BACKUP" /etc/nsswitch.conf

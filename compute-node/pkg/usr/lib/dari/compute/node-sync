@@ -1,11 +1,14 @@
 #!/bin/bash
 # dari-compute-node: synchronise this compute node with DARI (run by dari-update.timer every
 # minute and by the package's postinst).
-#  - LDAP (nslcd): PQ-only LDAPS, CA pinned on first install, per-node bind DN + password
+#  - LDAP (nslcd): PQ-only LDAPS, this site's replica first then central (failover), pinned CA
+#    bundle, per-node bind DN + password
 #  - owner lab: sudo for the lab's admins (/etc/sudoers.d/dari-lab)
 #  - local scratch directory (root:root 1777) and its purge settings
-#  - WireGuard overlay to storage nodes in other sites (none needed within a site)
-#  - autofs maps for /home and the NFS shares assigned to this node's groups
+#  - static routes to the other sites' NFS subnets via this building's satellite (proto 222)
+#  - autofs maps for /home and the NFS shares assigned to this node's groups (always nfs_ip)
+# When DARI is unreachable nothing is torn down: nslcd, sudo, scratch and the autofs maps stay as
+# they are, and the last good routes are re-applied.
 # Options: --repin-ca (replace the pinned LDAP CA with the one from DARI),
 #          --rotate-ldap-credential (request a new per-node LDAP password)
 set -euo pipefail
@@ -34,10 +37,18 @@ exec 9>/run/dari-compute-sync.lock
 flock -n 9 || exit 0
 
 load_api || exit 0          # not configured yet
-CFG=$(api_json GET /node/config) || exit 1
+if ! CFG=$(node_config); then
+    log "DARI unreachable; keeping the current configuration"
+    routes_apply ""
+    exit 1
+fi
+rc=0
 
 # --- LDAP ---------------------------------------------------------------------------------------
-ldap_sync "$CFG" "$repin_ca" "$rotate"
+ldap_sync "$CFG" "$repin_ca" "$rotate" || rc=1
+
+# --- routes to the other sites ------------------------------------------------------------------
+routes_apply "$CFG"
 
 # --- owner lab: its admins (LDAP group labadm-<lab>) get sudo -----------------------------------
 sudo_sync() {
@@ -119,18 +130,13 @@ scratch_sync() {
 }
 scratch_sync
 
-# --- WireGuard ----------------------------------------------------------------------------------
-cfg_mtu=$(jq -r '.wg_mtu // empty | tostring' <<< "$CFG")
-wg_ok=1
-wg_sync "$cfg_mtu" || { wg_ok=0; log "WireGuard sync failed; keeping the current NFS maps"; }
-
 # --- autofs -------------------------------------------------------------------------------------
-[ "$wg_ok" = 1 ] || exit 1
 mount_options=$(conf_get mount_options "rw,hard,timeo=600,retrans=2")
 [[ "$mount_options" =~ ^[A-Za-z0-9=,._-]+$ ]] || die "invalid mount_options in $CONF"
 changed=0
 
-# mount_opts <same_site>: cross-site mounts spread over several TCP connections
+# mount_opts <same_site>: mounts from another site (through the satellites) spread over several
+# TCP connections
 mount_opts() {
     if [ "$1" = true ]; then
         printf '%s' "$mount_options"
@@ -147,17 +153,13 @@ if [ -n "$home_addr" ]; then
     if ! valid_path "$home_root"; then
         log "invalid home_root from API; /home not mounted"
     else
-        if [ -z "$home_same" ] && jq -e 'has("home_server_address")' >/dev/null <<< "$CFG"; then
-            # DARI without the flag: an overlay peer address means another site
-            if is_wg_peer "$home_addr"; then home_same=false; else home_same=true; fi
-        fi
         valid_bool "$home_same" || home_same=""
-        if addr=$(nfs_address "$home_addr" "$home_same"); then
+        if addr=$(nfs_address "$home_addr"); then
             write_if_changed "$AUTO_HOME" 644 "* -fstype=nfs4,$(mount_opts "${home_same:-false}") $addr:${home_root%/}/&" && changed=1
             master+="
 /home $AUTO_HOME --timeout=600"
         else
-            log "home server $home_addr is not reachable for NFS (no WireGuard peer for another site yet); /home not mounted"
+            log "invalid home server address from DARI; /home not mounted"
         fi
     fi
 fi
@@ -173,7 +175,7 @@ for ((i = 0; i < n; i++)); do
         log "skipping NFS share $i: invalid export_path or mount_point"; continue
     fi
     [ -z "$same" ] || valid_bool "$same" || { log "skipping NFS share $mount_point: invalid same_site"; continue; }
-    addr=$(nfs_address "$ip" "$same") || { log "skipping NFS share $mount_point: $ip is not reachable for NFS (no WireGuard peer)"; continue; }
+    addr=$(nfs_address "$ip") || { log "skipping NFS share $mount_point: invalid address"; continue; }
     [ -z "${wanted[$mount_point]:-}" ] || { log "skipping duplicate mount point $mount_point"; continue; }
     map="$DARI_DIR/auto.dari.$(printf '%s' "$mount_point" | sha256sum | cut -c1-16)"
     wanted[$mount_point]=$map
@@ -196,3 +198,4 @@ if [ "$changed" = 1 ]; then
     systemctl reload autofs 2>/dev/null || systemctl restart autofs 2>/dev/null || true
     log "autofs maps updated (${#wanted[@]} NFS share(s))"
 fi
+exit "$rc"

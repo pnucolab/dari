@@ -11,8 +11,9 @@ Description: API key for this compute node
 
 Template: dari-compute-node/ldap_uri
 Type: string
-Description: LDAP server URI (optional)
- ldaps:// URI of the DARI LDAP server. Leave empty to use the URI announced by DARI.
+Description: LDAP server URIs (optional)
+ ldaps:// URI(s) of the LDAP servers, space-separated, tried in order. Leave empty to use the
+ URIs announced by DARI (the building's satellite LDAP replica first, then the central DARI LDAP).
 
 Template: dari-compute-node/allsmi_port
 Type: string
@@ -23,9 +24,10 @@ Description: all-smi API port
 Template: dari-compute-node/repin_ldap_ca
 Type: boolean
 Default: false
-Description: Replace the pinned LDAP CA certificate?
- The LDAP CA certificate was pinned when the package was first configured. Replace it with the
- CA certificate DARI announces now (only needed after the DARI LDAP CA was regenerated)?
+Description: Replace the pinned LDAP CA certificates?
+ The central DARI LDAP CA was pinned when the package was first configured; site replica CAs are
+ accepted as long as DARI's bundle still contains it. Replace the pinned bundle with the one DARI
+ announces now (only needed after the central DARI LDAP CA was regenerated)?
 
 Template: dari-compute-node/rotate_ldap_credential
 Type: boolean

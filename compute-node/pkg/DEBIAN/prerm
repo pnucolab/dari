@@ -20,10 +20,8 @@ case "$1" in
         systemctl stop autofs 2>/dev/null || true
         rm -f /etc/auto.master.d/dari.autofs /etc/dari/auto.home /etc/dari/auto.dari.*
 
-        systemctl stop wg-quick@dari 2>/dev/null || true
-        systemctl disable wg-quick@dari 2>/dev/null || true
-        systemctl disable dari-compute-guard.service 2>/dev/null || true
-        nft delete table inet dari_guard 2>/dev/null || true
+        # static routes to the other sites installed by node-sync (protocol 222)
+        ip -4 route flush table main proto 222 2>/dev/null || true
 
         if [ -f "$NSSWITCH_BACKUP" ]; then
             cp "$NSSWITCH_BACKUP" /etc/nsswitch.conf

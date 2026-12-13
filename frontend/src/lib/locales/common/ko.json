@@ -94,5 +94,9 @@
     "error.invalid_status": "상태 값이 올바르지 않습니다.",
     "error.labadm_gid_exhausted": "연구실 관리자 그룹 ID(90000–99999)가 모두 사용되어 관리자 그룹을 만들 수 없습니다.",
     "error.invalid_wg_mtu": "WireGuard MTU는 1280~8920 사이의 정수여야 합니다 (비워 두면 1420).",
-    "error.subnet_overlap": "이 서브넷이 다른 사이트의 NFS 서브넷과 겹칩니다. 사이트마다 서로 겹치지 않는 대역을 사용하세요."
+    "error.subnet_overlap": "이 서브넷이 다른 사이트의 NFS 서브넷과 겹칩니다. 사이트마다 서로 겹치지 않는 대역을 사용하세요.",
+    "error.invalid_endpoint": "엔드포인트가 올바르지 않습니다. \"호스트:포트\" 형식이어야 합니다 (예: site1.example.org:51820, IPv6는 [주소]:포트, 포트 1~65535).",
+    "error.invalid_central_nfs_ip": "DARI 호스트 NFS IP가 올바르지 않습니다. 어느 사이트의 NFS 서브넷 안에 있는 IP 주소여야 합니다 (비워 두면 해제).",
+    "error.invalid_forward_ports": "추가 허용 포트가 올바르지 않습니다. 쉼표로 구분한 TCP 포트(1~65535, 2049 제외) 최대 20개를 입력하세요.",
+    "error.gone": "더 이상 지원하지 않는 기능입니다."
 }

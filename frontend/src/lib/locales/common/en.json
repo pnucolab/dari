@@ -94,5 +94,9 @@
     "error.invalid_status": "Invalid status.",
     "error.labadm_gid_exhausted": "No free lab admin group ID (90000–99999) is left to create the admin group.",
     "error.invalid_wg_mtu": "The WireGuard MTU must be an integer from 1280 to 8920 (empty = 1420).",
-    "error.subnet_overlap": "This subnet overlaps another site's NFS subnet. Each site needs its own, non-overlapping range."
+    "error.subnet_overlap": "This subnet overlaps another site's NFS subnet. Each site needs its own, non-overlapping range.",
+    "error.invalid_endpoint": "Invalid endpoint: use \"host:port\" (e.g. site1.example.org:51820, [address]:port for IPv6, port 1–65535).",
+    "error.invalid_central_nfs_ip": "Invalid DARI host NFS IP: it must be an IP address inside one site's NFS subnet (empty clears it).",
+    "error.invalid_forward_ports": "Invalid extra ports: enter up to 20 comma-separated TCP ports (1–65535, not 2049).",
+    "error.gone": "This feature is no longer supported."
 }

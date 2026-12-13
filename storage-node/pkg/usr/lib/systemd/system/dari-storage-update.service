@@ -1,5 +1,5 @@
 [Unit]
-Description=DARI storage node synchronisation (WireGuard, NFS exports)
+Description=DARI storage node synchronisation (LDAP, routes, NFS exports)
 After=network-online.target nfs-server.service
 Wants=network-online.target
 

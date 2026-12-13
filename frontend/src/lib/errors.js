@@ -41,6 +41,10 @@ const KNOWN = [
     'labadm_gid_exhausted',
     'invalid_wg_mtu',
     'subnet_overlap',
+    'invalid_endpoint',
+    'invalid_central_nfs_ip',
+    'invalid_forward_ports',
+    'gone',
 ];
 
 /**

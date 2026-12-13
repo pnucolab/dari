@@ -1,5 +1,5 @@
 [Unit]
-Description=DARI compute node synchronisation (LDAP, WireGuard, NFS maps)
+Description=DARI compute node synchronisation (LDAP, routes, NFS maps)
 After=network-online.target
 Wants=network-online.target
 

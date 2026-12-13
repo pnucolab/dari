@@ -2,9 +2,11 @@
 
 Debian package that connects a compute node to DARI:
 
-1. **LDAP logins** (nslcd + pam_ldap) over post-quantum LDAPS
-2. **NFS home directories and shares** (autofs): within a site over the site's private NFS
-   network, between sites over a **WireGuard overlay** with per-peer pre-shared keys
+1. **LDAP logins** (nslcd + pam_ldap) over post-quantum LDAPS — the building's **LDAP replica**
+   (site satellite) first, the central DARI LDAP as failover
+2. **NFS home directories and shares** (autofs), always by the servers' NFS IPs: within a site
+   directly on the site's NFS network, to other buildings through the **site satellites**
+   (static routes; the satellites run the site-to-site WireGuard tunnels, the node runs none)
 3. **Lab admin tooling**: `nfssudo` (fixed file operations as root on the NFS server, only on the
    lab admin's own labs' entries), `sudo` for the admins of the server's **owner lab**, approved
    **package requests** on shared servers
@@ -22,14 +24,16 @@ Storage servers use the companion package [`dari-storage-node`](../storage-node/
   release and `openssl version`, `postinst` checks that `libldap.so.2` links `libssl.so.3`).
 - The node is registered in the DARI admin panel (**Admin > Servers**, type *compute*). Creating
   the server (or **Rotate key**) shows its API key **once**.
-- Network: HTTPS to the DARI portal (`/api/node/*`), TCP 636 to the DARI LDAP server, NFS (TCP
-  2049) to the storage servers of the same site on the site's NFS network, UDP `WG_PORT`
-  (default 51820) to storage servers in other sites.
+- The node has an NFS IP in its site (**Admin > Servers**; the site's subnet in **Admin >
+  Sites**). Every server that mounts or exports NFS must belong to a site.
+- Network: HTTPS to the DARI portal (`/api/node/*`), TCP 636 to the site satellite's NFS IP
+  (LDAP replica) and to the central DARI LDAP, NFS (TCP 2049) to the storage servers' NFS IPs —
+  same site directly, other sites via the own satellite (routes installed by node-sync).
 
 ## Installation
 
 ```bash
-sudo apt install ./dari-compute-node_2.1.0_amd64.deb
+sudo apt install ./dari-compute-node_2.2.0_amd64.deb
 ```
 
 debconf asks for:
@@ -38,15 +42,15 @@ debconf asks for:
 |---|---|
 | `api_url` | DARI API URL, e.g. `https://dari.example.com/api` (HTTPS only) |
 | `api_key` | the node's API key (stored in `/etc/dari/api-key`, mode 0600; not kept in debconf) |
-| `ldap_uri` | optional override of the `ldaps://` URI announced by DARI |
+| `ldap_uri` | optional override: space-separated `ldaps://host[:port]` URIs, tried in order (default: the URIs announced by DARI) |
 | `allsmi_port` | all-smi API port (default 9100) |
 
 Unattended installs can preseed `dari-compute-node/api_url` (string) and
 `dari-compute-node/api_key` (password) with `debconf-set-selections`.
 
 Reconfigure with `sudo dpkg-reconfigure dari-compute-node` (or `dari-compute-setup`). On
-reconfigure two more questions appear: **re-pin the LDAP CA** (only after the DARI LDAP CA was
-regenerated) and **rotate the LDAP service password**. An empty API key keeps the installed key.
+reconfigure two more questions appear: **re-pin the LDAP CAs** (only after the central DARI LDAP
+CA was regenerated) and **rotate the LDAP service password**. An empty API key keeps the installed key.
 
 ## What it configures
 
@@ -62,27 +66,44 @@ curl --proto =https --tlsv1.3 --curves X25519MLKEM768:SecP256r1MLKEM768:SecP384r
 
 with the bearer header passed to curl on stdin, so the key never appears in a URL or in the
 process list. `tls_groups` in `/etc/dari/compute-node.conf` overrides the group list (only needed
-if a front proxy without ML-KEM terminates TLS — this weakens the protection of the WireGuard
-pre-shared keys delivered over this channel).
+if the DARI API sits behind a proxy with a different ML-KEM group set; classical groups are
+refused by DARI anyway).
 
-Every value received from the API is validated before it is written anywhere: DNs, URIs, IPv4
-addresses (strict), WireGuard keys (32-byte base64), endpoints (`host:port`), allowed IPs (exactly
-one `/32`), export paths and mount points (`^/[A-Za-z0-9._/-]+$`, no `..`, not `/`; mount points
+Every value received from the API is validated before it is written anywhere: DNs, LDAP URIs
+(`ldaps://` + DNS name / IPv4 / bracketed IPv6 + optional port, nothing else), IPv4 addresses
+(strict), route subnets (IPv4 network address with host bits zero, prefix 8–32), CA certificates
+(CA:TRUE, at most 8), export paths and mount points (`^/[A-Za-z0-9._/-]+$`, no `..`, not `/`; mount points
 must not be under `/bin /boot /dev /etc /home /lib* /proc /root /run /sbin /sys /usr /var /tmp`).
 Invalid entries are skipped and logged (`journalctl -t dari-compute`).
 
-API endpoints used: `GET /api/node/config`, `POST /api/node/ldap-credential`,
-`POST /api/node/wireguard`; by `dari-node`: `/api/node/nfssudo/*`, `/api/node/ops/*`,
+API endpoints used: `GET /api/node/config`, `POST /api/node/ldap-credential`; by `dari-node`: `/api/node/nfssudo/*`, `/api/node/ops/*`,
 `POST /api/node/audit`.
 
 ### LDAP (nslcd)
 
 `/etc/nslcd.conf` (mode 0600, regenerated by the sync):
 
-- `uri ldaps://…`, `ssl on`, **`tls_reqcert demand`**, `tls_cacertfile /etc/dari/ldap-ca.crt`
-- **CA pinning:** the LDAP CA certificate (`ldap_ca_pem` from the node config API) is stored on
-  first configuration and only replaced on an explicit re-pin (`dpkg-reconfigure`). If DARI later
-  announces a different CA, the sync logs a warning and keeps the pinned one.
+- One `uri ldaps://…` line per entry of `ldap_uris` from the node config, in order: the
+  building's satellite replica (`ldaps://<satellite NFS IP>`, once the site's satellite is
+  registered) first, then the central DARI LDAP. nslcd fails over to the next URI
+  (`bind_timelimit 5`). Fallbacks: `ldap_uri` from the API, then `ldaps://<API host>`. A local
+  `ldap_uri` setting replaces the list.
+- `ssl on`, **`tls_reqcert demand`**, `tls_cacertfile /etc/dari/ldap-ca.crt`
+- **CA pinning:** `ldap_ca_pem` is a PEM bundle — the central DARI LDAP CA first, then the site
+  replica's CA. The rule:
+  - first configuration (or re-pin via `dpkg-reconfigure` / `node-sync --repin-ca`): the whole
+    bundle is pinned and the **first certificate (the central CA) becomes the trust anchor**; its
+    SHA-256 fingerprint is stored in `/etc/dari/ldap-ca.anchor`. Upgrades from 2.1.x take the
+    single CA pinned by 2.1.x as the anchor.
+  - later bundles are taken over automatically **only while they still contain the anchor**: site
+    CAs may be added (satellite registered), renewed or removed, but a bundle without the pinned
+    central CA is refused with a warning (`journalctl -t dari-compute`) and the pinned bundle is
+    kept until an admin re-pins.
+  - every certificate must be a CA certificate (`CA:TRUE`), at most 8; anything else in the PEM
+    is dropped, an invalid bundle is ignored.
+  - Note: nslcd trusts each pinned CA for any host name, so the satellite's CA could vouch for a
+    certificate of the central LDAP host name. A satellite holds a full replica (incl. password
+    hashes) anyway; protect it like the central DARI host.
 - **Per-node service account:** `binddn cn=node-<server id>,ou=nodes,<base>` with a random
   password from `POST /api/node/ldap-credential` (delivered once, stored in `/etc/dari/ldap-bind`,
   0600). The LDAP ACLs maintained by DARI let this DN (from this node's IP only) read just the
@@ -96,26 +117,36 @@ API endpoints used: `GET /api/node/config`, `POST /api/node/ldap-credential`,
   `/etc/nsswitch.conf.dari-backup`). PAM uses `libpam-ldapd` (no `pam_mkhomedir`: homes come
   from NFS).
 
-### Sites and WireGuard overlay
+### Sites, satellites and routes
 
-Servers are grouped into **sites** (Admin > Sites, each with a private NFS subnet; a server has
-an NFS IP in its site's subnet). DARI computes the address to use for every storage server:
-same site → the storage server's NFS IP (no encryption, private network); other site (or no
-site) → its WireGuard overlay address.
+Servers are grouped into **sites** (Admin > Sites, one per building, each with its own
+non-overlapping NFS subnet); every NFS participant has an NFS IP in its site's subnet, and every
+building runs a **site satellite** (the `site/` stack: LDAP replica + site-to-site WireGuard
+tunnels). NFS between buildings is routed, without NAT: node → own satellite → WireGuard →
+remote satellite → storage server, so exports stay scoped to the clients' real NFS IPs.
 
-- Key pair in `/etc/wireguard/dari.key` (0600, `wg genkey`); the public key is registered with
-  `POST /api/node/wireguard`, which returns the node's overlay address (`WG_SUBNET` + server id),
-  listen port, MTU (`wg_mtu`, default 1420) and the peers — **only storage servers in other
-  sites** — with their **per-pair 256-bit pre-shared keys**.
-- `/etc/wireguard/dari.conf` (0600) is regenerated; peer changes are applied with
-  `wg syncconf`, interface changes restart `wg-quick@dari`. Without cross-site peers the
-  interface is removed.
-- `/etc/dari/guard.nft` (nftables table `inet dari_guard`, loaded at boot by
-  `dari-compute-guard.service` and by `PostUp`) drops packets that carry an overlay source address
-  but did not arrive through the tunnel.
+The node config carries `routes: [{subnet, via}]` — each other site's subnet via the own
+satellite's NFS IP. node-sync applies them every run:
 
-Why WireGuard: NFS-over-TLS (`tlshd`) uses GnuTLS, which has no ML-KEM, so it cannot be
-post-quantum. WireGuard with a pre-shared key is quantum-resistant for confidentiality.
+- `ip route replace <subnet> via <via> proto 222` (table `main`); routes with protocol 222 that
+  DARI no longer lists are deleted. **No other route is ever touched.**
+- An entry is skipped (and logged) if the subnet is invalid, overlaps a network directly
+  connected to this node, already has a route that is not DARI's, or if `via` is not on a
+  directly connected network (or is the node's own address).
+- The last good list is kept in `/var/lib/dari/routes` and re-applied when DARI is unreachable
+  (e.g. after a reboot during a partition).
+
+### When DARI or another building is unreachable
+
+node-sync never tears anything down because DARI cannot be reached: nslcd configuration, CA
+bundle, sudo rule, scratch settings and autofs maps stay as they are, and the routes are
+re-applied from the last good list. During a building partition:
+
+- keep working: logins and sudo (LDAP replica in the building), NFS within the building, and NFS
+  to other buildings still reachable through their satellites;
+- wait for the link: NFS to cut-off buildings, `nfssudo`, package requests, password changes,
+  new users and deactivations. A user deactivated during the outage can still log in in the
+  cut-off building until replication resumes.
 
 ### NFS (autofs)
 
@@ -126,13 +157,11 @@ post-quantum. WireGuard with a pre-shared key is quantum-resistant for confident
   At first install existing local homes move from `/home/<user>` to `/home.local/<user>`
   (`/etc/passwd` updated); removal moves them back.
 - Shares (**Admin > NFS shares**) are mounted at their mount point when this node's allowed groups
-  include the share's groups. The address comes from DARI (`address` + `same_site`): a same-site
-  address must be a valid IPv4 address; a cross-site address must be the overlay address of a
-  current WireGuard peer, otherwise the share is skipped, so cross-site NFS never leaves the
-  tunnel.
+  include the share's groups. The address comes from DARI (`address`, always the storage
+  server's NFS IP; must be a valid IPv4 address, otherwise the share is skipped).
 - Mount options: `mount_options` in the config file (default `rw,hard,timeo=600,retrans=2`,
-  always `nfs4`); cross-site mounts additionally get `nconnect=4` (several TCP flows through the
-  tunnel).
+  always `nfs4`); mounts with `same_site: false` additionally get `nconnect=4` (several TCP
+  flows through the satellites' tunnel).
 
 Security note: exports use `sec=sys` with `root_squash`, so root on a compute node can act as
 any uid whose files that node mounts. Exports are therefore scoped per node (shares to the nodes
@@ -219,25 +248,35 @@ these, classical names are ignored — there is no classical fallback).
 ```
 /etc/dari/compute-node.conf      settings (api_url, ldap_uri, mount_options, allsmi_port, tls_groups)
 /etc/dari/api-key                API key (0600)
-/etc/dari/ldap-ca.crt            pinned LDAP CA
+/etc/dari/ldap-ca.crt            pinned LDAP CA bundle (central CA + site replica CA)
+/etc/dari/ldap-ca.anchor         SHA-256 fingerprint of the pinned central CA
 /etc/dari/ldap-bind              per-node LDAP bind DN + password (0600)
-/etc/dari/guard.nft              nftables anti-spoofing table for the overlay
 /etc/dari/auto.home, auto.dari.* generated autofs maps
 /etc/auto.master.d/dari.autofs   generated autofs master map
 /etc/dari/scratch                scratch dir + purge days (for dari-scratch-purge)
 /etc/sudoers.d/dari-lab          owner-lab sudo rule (0440), only with an owner lab
 /etc/nslcd.conf                  generated (0600)
-/etc/wireguard/dari.{key,conf}   WireGuard key and configuration (0600; conf only with peers)
+/var/lib/dari/routes             last good list of routes to the other sites ("subnet via")
 /var/lib/dari/requested-packages packages installed through DARI package requests
 /var/lib/dari/sudo-forward.cursor journal cursor of the sudo audit forwarder
 /usr/lib/dari/compute/node-sync  synchronisation script (+ common.sh)
 /usr/lib/dari/dari-node          nfssudo / labd / ops / sudo-forward / scratch-purge
 /usr/bin/nfssudo                 -> /usr/lib/dari/dari-node
-/usr/lib/systemd/system/dari-update.{service,timer}, dari-compute-guard.service,
+/usr/lib/systemd/system/dari-update.{service,timer},
     dari-node-ops.service, dari-nfssudo.{socket,service}, dari-sudo-forward.{service,timer},
     dari-scratch-purge.{service,timer}
 /usr/bin/dari-compute-setup      = dpkg-reconfigure dari-compute-node
 ```
+
+## Upgrading from 2.1
+
+2.1 ran a node-level WireGuard overlay. 2.2.0 drops it: the `postinst` disables
+`wg-quick@dari`, deletes the `dari` WireGuard interface, `/etc/wireguard/dari.{conf,key}`, the
+nftables table `inet dari_guard` and `dari-compute-guard.service`; `wireguard-tools` and
+`nftables` are no longer dependencies (remove them with `apt autoremove` if nothing else needs
+them). Upgrade the DARI server first and set up the site satellites; until a site's satellite is
+registered, DARI sends no routes and no replica URI for it (same-site NFS and central LDAP keep
+working).
 
 ## Upgrading from 1.x
 
@@ -246,10 +285,10 @@ NFS over the physical network. After the DARI server has been upgraded:
 
 1. In **Admin > Servers**, rotate the node's API key if you want a new one (the old key keeps
    working).
-2. `sudo apt install ./dari-compute-node_2.1.0_amd64.deb` — the API key moves from the config file
-   to `/etc/dari/api-key`, the old bundled CA is removed and the new ML-DSA CA is pinned from the
-   API, the node gets its LDAP service account and WireGuard key, and the maps switch to overlay
-   addresses. Upgrade the storage nodes too, otherwise the WireGuard peers are missing.
+2. `sudo apt install ./dari-compute-node_2.2.0_amd64.deb` — the API key moves from the config file
+   to `/etc/dari/api-key`, the new ML-DSA CA bundle is pinned from the API, the node gets its LDAP
+   service account, and the maps switch to the NFS IPs from DARI (assign the node to a site with
+   an NFS IP first).
 
 ## Building
 
@@ -264,6 +303,6 @@ binary.
 
 ## Removal
 
-`sudo apt remove dari-compute-node` stops the timers and services and WireGuard, removes the
-owner-lab sudo rule, unmounts the automounts, restores `nsswitch.conf` and `/home`. `purge` also deletes the API key, LDAP credential, pinned CA
-and WireGuard key.
+`sudo apt remove dari-compute-node` stops the timers and services, removes the owner-lab sudo
+rule and the DARI routes (protocol 222), unmounts the automounts, restores `nsswitch.conf` and
+`/home`. `purge` also deletes the API key, LDAP credential, pinned CA bundle and route list.

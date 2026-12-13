@@ -2,9 +2,10 @@
 set -e
 case "$1" in
     purge)
-        # credentials, pinned CA, WireGuard key and configuration
+        # credentials, pinned CA bundle, configuration (and leftovers of the 2.1.x WireGuard overlay)
         rm -f /etc/dari/storage-node.conf /etc/dari/api-key /etc/dari/ldap-bind /etc/dari/ldap-ca.crt \
-              /etc/dari/guard.nft /etc/wireguard/dari.conf /etc/wireguard/dari.key /var/lib/dari/home-root
+              /etc/dari/ldap-ca.anchor /etc/dari/guard.nft /etc/wireguard/dari.conf /etc/wireguard/dari.key \
+              /var/lib/dari/home-root /var/lib/dari/routes
         rmdir /etc/dari /var/lib/dari 2>/dev/null || true
         if [ -e /usr/share/debconf/confmodule ]; then
             . /usr/share/debconf/confmodule

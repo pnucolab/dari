@@ -34,6 +34,20 @@ case "$1" in
         mkdir -p /etc/dari
         chmod 755 /etc/dari
 
+        # 2.1.x ran a node-level WireGuard overlay (interface "dari", wg-quick@dari) with an
+        # nftables guard; since 2.2.0 the site satellites carry NFS between buildings
+        if [ -e /etc/wireguard/dari.conf ] || [ -e /etc/wireguard/dari.key ] || [ -e /etc/dari/guard.nft ] \
+                || grep -q wireguard <<< "$(ip -d link show dari 2>/dev/null)"; then
+            systemctl disable --now wg-quick@dari.service >/dev/null 2>&1 || true
+            if grep -q wireguard <<< "$(ip -d link show dari 2>/dev/null)"; then
+                ip link delete dari 2>/dev/null || true
+            fi
+            rm -f /etc/wireguard/dari.conf /etc/wireguard/dari.key /etc/dari/guard.nft /run/dari/wg-peers
+            echo "dari-compute-node: removed the node-level WireGuard interface of 2.1.x (NFS between buildings now goes through the site satellites)"
+        fi
+        if command -v nft >/dev/null 2>&1; then nft delete table inet dari_guard 2>/dev/null || true; fi
+        rm -f /etc/systemd/system/sysinit.target.wants/dari-compute-guard.service
+
         # 1.x kept the API key in the (world-readable) config file
         if [ -z "$API_KEY" ] && [ ! -s "$KEY_FILE" ]; then
             API_KEY=$(confval api_key)
@@ -61,7 +75,8 @@ case "$1" in
 api_url = ${API_URL}
 ${TLS_GROUPS:+tls_groups = ${TLS_GROUPS}}
 
-# ldaps:// URI of the DARI LDAP server; empty = the URI announced by DARI
+# ldaps:// URI(s) of the LDAP servers, space-separated, tried in order; empty = the URIs announced
+# by DARI (this building's satellite replica first, then the central DARI LDAP)
 ldap_uri = ${LDAP_URI}
 
 # autofs options for NFS mounts (always NFSv4; mounts from another site also get nconnect=4)
@@ -97,7 +112,7 @@ CONF
         chmod 755 /var/lib/dari
 
         systemctl daemon-reload 2>/dev/null || true
-        systemctl enable dari-update.timer dari-compute-guard.service dari-node-ops.service \
+        systemctl enable dari-update.timer dari-node-ops.service \
             dari-nfssudo.socket dari-sudo-forward.timer dari-scratch-purge.timer >/dev/null 2>&1 || true
         systemctl start dari-update.timer dari-nfssudo.socket dari-sudo-forward.timer dari-scratch-purge.timer 2>/dev/null || true
 
