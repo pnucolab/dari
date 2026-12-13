@@ -1,14 +1,14 @@
 //! Servers, sites, NFS shares, dari-home server, and the node API (bearer API key).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::http::header::AUTHORIZATION;
-use base64::Engine;
-use ipnet::{IpNet, Ipv4Net};
+
+use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection};
@@ -20,13 +20,12 @@ use crate::jobs;
 use crate::state::Shared;
 use crate::topology::{self, SRV_COLS, Srv, Topology, address_for, same_site};
 use crate::validate::{
-    is_valid_abs_path, is_valid_hostname, is_valid_scratch_dir, is_valid_share_name, is_valid_site_name, is_valid_wg_key,
+    is_valid_abs_path, is_valid_hostname, is_valid_scratch_dir, is_valid_share_name,
     labadm_name, parse_ip,
 };
 use crate::web::params::{Params, lenient};
 use crate::web::session::{Admin, Authed};
 
-const AAD_PSK: &[u8] = b"dari:wg_psk";
 
 async fn group_names_by_server(conn: &mut PgConnection) -> sqlx::Result<HashMap<i64, Vec<String>>> {
     let rows: Vec<(i64, String)> = sqlx::query_as(
@@ -42,126 +41,6 @@ async fn group_names_by_server(conn: &mut PgConnection) -> sqlx::Result<HashMap<
 }
 
 // ---------------------------------------------------------------------------------------------
-// admin: sites
-
-#[derive(Serialize, FromRow)]
-pub struct SiteOut {
-    pk: i64,
-    name: String,
-    nfs_subnet: String,
-    server_count: i64,
-}
-
-pub async fn sites(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Vec<SiteOut>>> {
-    let rows: Vec<SiteOut> = sqlx::query_as(
-        "SELECT s.id AS pk, s.name, s.nfs_subnet::text AS nfs_subnet,
-                (SELECT count(*) FROM servers v WHERE v.site_id = s.id) AS server_count
-         FROM sites s ORDER BY s.name, s.id",
-    )
-    .fetch_all(&st.pool)
-    .await?;
-    Ok(Json(rows))
-}
-
-#[derive(Deserialize)]
-pub struct SiteP {
-    #[serde(default, deserialize_with = "lenient::opt_i64")]
-    pk: Option<i64>,
-    #[serde(default, deserialize_with = "lenient::opt_string")]
-    name: Option<String>,
-    #[serde(default, deserialize_with = "lenient::opt_string")]
-    nfs_subnet: Option<String>,
-}
-
-/// Private NFS subnet of a site: a CIDR (host bits dropped) that does not overlap the WireGuard
-/// overlay and is not a host route.
-pub fn parse_site_subnet(s: &str, wg: &Ipv4Net) -> Option<IpNet> {
-    let net: IpNet = s.trim().parse().ok()?;
-    let net = net.trunc();
-    let too_small = match net {
-        IpNet::V4(n) => n.prefix_len() > 30,
-        IpNet::V6(n) => n.prefix_len() > 126,
-    };
-    let wg = IpNet::V4(*wg);
-    if too_small || net.contains(&wg) || wg.contains(&net) || net.addr().is_unspecified() {
-        return None;
-    }
-    Some(net)
-}
-
-pub async fn save_site(State(st): State<Shared>, _a: Admin, Params(p): Params<SiteP>) -> ApiResult<Json<Value>> {
-    let name = p.name.unwrap_or_default().trim().to_string();
-    if !is_valid_site_name(&name) {
-        return Err(ApiError::bad("invalid_name"));
-    }
-    let subnet = parse_site_subnet(p.nfs_subnet.as_deref().unwrap_or_default(), &st.cfg.wg_subnet)
-        .ok_or_else(|| ApiError::bad("invalid_subnet"))?;
-    let mut tx = st.pool.begin().await?;
-    let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sites WHERE name = $1 AND id IS DISTINCT FROM $2)")
-        .bind(&name)
-        .bind(p.pk)
-        .fetch_one(&mut *tx)
-        .await?;
-    if taken {
-        return Err(ApiError::conflict("name_taken"));
-    }
-    // sites are routed between buildings: their NFS subnets must not overlap
-    let overlap: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM sites WHERE nfs_subnet && $1::cidr AND id IS DISTINCT FROM $2)",
-    )
-    .bind(subnet.to_string())
-    .bind(p.pk)
-    .fetch_one(&mut *tx)
-    .await?;
-    if overlap {
-        return Err(ApiError::conflict("subnet_overlap"));
-    }
-    let id = match p.pk {
-        Some(pk) => {
-            let n = sqlx::query("UPDATE sites SET name = $2, nfs_subnet = $3::cidr WHERE id = $1")
-                .bind(pk)
-                .bind(&name)
-                .bind(subnet.to_string())
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-            if n == 0 {
-                return Err(ApiError::not_found());
-            }
-            // the servers' NFS addresses must stay inside the (new) subnet
-            let outside: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM servers v JOIN sites s ON s.id = v.site_id
-                                WHERE s.id = $1 AND v.nfs_ip IS NOT NULL AND NOT (v.nfs_ip <<= s.nfs_subnet))",
-            )
-            .bind(pk)
-            .fetch_one(&mut *tx)
-            .await?;
-            if outside {
-                return Err(ApiError::bad("nfs_ip_not_in_site"));
-            }
-            pk
-        }
-        None => sqlx::query_scalar("INSERT INTO sites (name, nfs_subnet) VALUES ($1, $2::cidr) RETURNING id")
-            .bind(&name)
-            .bind(subnet.to_string())
-            .fetch_one(&mut *tx)
-            .await?,
-    };
-    tx.commit().await?;
-    Ok(Json(json!({ "success": true, "pk": id })))
-}
-
-pub async fn delete_site(State(st): State<Shared>, _a: Admin, Params(p): Params<PkP>) -> ApiResult<Json<Value>> {
-    let pk = p.pk.ok_or_else(|| ApiError::bad("missing_fields"))?;
-    // servers fall back to "no site" (and lose their NFS address: trigger servers_site_cleared)
-    let n = sqlx::query("DELETE FROM sites WHERE id = $1").bind(pk).execute(&st.pool).await?.rows_affected();
-    if n == 0 {
-        return Err(ApiError::not_found());
-    }
-    Ok(success())
-}
-
-// ---------------------------------------------------------------------------------------------
 // admin: servers
 
 #[derive(Serialize)]
@@ -174,7 +53,6 @@ pub struct ServerOut {
     allowed_groups: Vec<String>,
     has_api_key: bool,
     server_type: String,
-    wg_address: Option<String>,
     ldap_bind_set: bool,
     site_pk: Option<i64>,
     site_name: Option<String>,
@@ -193,7 +71,6 @@ struct AdminServerRow {
     port: Option<i32>,
     visible: bool,
     server_type: String,
-    wg_address: Option<IpNet>,
     ldap_bind_set: bool,
     site_id: Option<i64>,
     site_name: Option<String>,
@@ -208,7 +85,7 @@ pub async fn servers(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Vec<
     let mut conn = st.pool.acquire().await?;
     let groups = group_names_by_server(&mut conn).await?;
     let rows: Vec<AdminServerRow> = sqlx::query_as(
-        "SELECT v.id, v.domainname, v.ip, v.port, v.visible, v.server_type, v.wg_address, v.ldap_bind_set,
+        "SELECT v.id, v.domainname, v.ip, v.port, v.visible, v.server_type, v.ldap_bind_set,
                 v.site_id, s.name AS site_name, v.nfs_ip, v.lab_group_id, g.name AS lab_group, v.scratch_dir,
                 v.scratch_purge_days
          FROM servers v LEFT JOIN sites s ON s.id = v.site_id LEFT JOIN linux_groups g ON g.id = v.lab_group_id
@@ -227,7 +104,6 @@ pub async fn servers(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Vec<
                 allowed_groups: groups.get(&r.id).cloned().unwrap_or_default(),
                 has_api_key: true,
                 server_type: r.server_type,
-                wg_address: r.wg_address.map(|w| w.addr().to_string()),
                 ldap_bind_set: r.ldap_bind_set,
                 site_pk: r.site_id,
                 site_name: r.site_name,
@@ -249,12 +125,16 @@ fn host_port(ip: IpAddr, port: u16) -> String {
 }
 
 pub async fn servers_stats(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Value>> {
+    let mut conn = st.pool.acquire().await?;
+    // over the site networks when the DARI host has an address there (routed via the satellites)
+    let private = super::sites::central_nfs_ip(&mut conn).await?.is_some();
     let rows: Vec<(i64, IpNet, Option<IpNet>)> =
-        sqlx::query_as("SELECT id, ip, wg_address FROM servers ORDER BY id").fetch_all(&st.pool).await?;
+        sqlx::query_as("SELECT id, ip, nfs_ip FROM servers ORDER BY id").fetch_all(&mut *conn).await?;
+    drop(conn);
     let mut tasks = tokio::task::JoinSet::new();
-    for (id, ip, wg) in rows {
+    for (id, ip, nfs) in rows {
         let http = st.http.clone();
-        let target = wg.map(|w| w.addr()).unwrap_or(ip.addr());
+        let target = nfs.filter(|_| private).map(|n| n.addr()).unwrap_or(ip.addr());
         tasks.spawn(async move {
             let url = format!("http://{}/stats", host_port(target, 8438));
             let value = match http.get(url).send().await {
@@ -387,18 +267,6 @@ pub fn resolve_owner_lab(
         Some(None) => Ok(None),
         None => Ok(existing.filter(|l| compute && allowed.contains(l))),
     }
-}
-
-/// Delete the WireGuard PSKs of pairs that are now in the same site (no tunnel between them).
-async fn delete_same_site_psks(conn: &mut PgConnection) -> sqlx::Result<()> {
-    sqlx::query(
-        "DELETE FROM wg_psks p USING servers a, servers b
-         WHERE p.server_a = a.id AND p.server_b = b.id AND a.site_id IS NOT NULL AND a.site_id = b.site_id
-           AND a.nfs_ip IS NOT NULL AND b.nfs_ip IS NOT NULL",
-    )
-    .execute(conn)
-    .await
-    .map(|_| ())
 }
 
 pub async fn save_server(State(st): State<Shared>, Admin(me): Admin, Params(p): Params<ServerP>) -> ApiResult<Json<Value>> {
@@ -541,7 +409,6 @@ pub async fn save_server(State(st): State<Shared>, Admin(me): Admin, Params(p): 
         .bind(&gids)
         .execute(&mut *tx)
         .await?;
-    delete_same_site_psks(&mut tx).await?;
     if lab != old.lab_group_id {
         // audit for both the previous and the new owner lab
         let labs: Vec<i64> = [lab, old.lab_group_id].into_iter().flatten().collect();
@@ -567,7 +434,7 @@ pub async fn save_server(State(st): State<Shared>, Admin(me): Admin, Params(p): 
 #[derive(Deserialize)]
 pub struct PkP {
     #[serde(default, deserialize_with = "lenient::opt_i64")]
-    pk: Option<i64>,
+    pub pk: Option<i64>,
 }
 
 pub async fn delete_server(State(st): State<Shared>, _a: Admin, Params(p): Params<PkP>) -> ApiResult<Json<Value>> {
@@ -784,7 +651,7 @@ pub async fn set_home_server(State(st): State<Shared>, _a: Admin, Params(p): Par
 // ---------------------------------------------------------------------------------------------
 // node API (Authorization: Bearer <api key>)
 
-fn bearer(headers: &HeaderMap) -> Option<String> {
+pub fn bearer(headers: &HeaderMap) -> Option<String> {
     let v = headers.get(AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = v.trim().split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("bearer") {
@@ -810,22 +677,6 @@ pub async fn node_auth(st: &Shared, headers: &HeaderMap) -> ApiResult<Srv> {
         .fetch_optional(&st.pool)
         .await?
         .ok_or_else(|| ApiError::status(axum::http::StatusCode::FORBIDDEN, "invalid_api_key"))
-}
-
-/// Overlay address of server `id` inside `subnet` (network + id).
-pub fn wg_address_for(subnet: &Ipv4Net, id: i64) -> Option<Ipv4Addr> {
-    let base = u32::from(subnet.network());
-    let host_bits = 32 - u32::from(subnet.prefix_len());
-    let max_hosts: i64 = if host_bits >= 32 { i64::from(u32::MAX) } else { (1i64 << host_bits) - 2 };
-    if id < 1 || id > max_hosts {
-        return None;
-    }
-    Some(Ipv4Addr::from(base.checked_add(u32::try_from(id).ok()?)?))
-}
-
-/// Optional node WireGuard MTU (`settings.wg_mtu`, 1280–8920); `null` = node default (1420).
-async fn wg_mtu(conn: &mut PgConnection) -> sqlx::Result<Option<u16>> {
-    Ok(db::get_setting(conn, "wg_mtu").await?.as_deref().and_then(crate::validate::parse_wg_mtu))
 }
 
 /// `owner_lab` of a compute server: its lab and the lab's admin group (only when that exists).
@@ -893,22 +744,17 @@ pub async fn node_config(State(st): State<Shared>, headers: HeaderMap) -> ApiRes
         .map(|a| a.to_string())
         .unwrap_or_default();
     let home_server_same_site = topo.home_server().is_some_and(|h| same_site(h, &srv));
-    let site: Value = match (srv.site_id, srv.nfs()) {
-        (Some(site_id), nfs_ip) => {
-            let name: Option<String> =
-                sqlx::query_scalar("SELECT name FROM sites WHERE id = $1").bind(site_id).fetch_optional(&mut *conn).await?;
-            match name {
-                Some(n) => json!({ "name": n, "nfs_ip": nfs_ip.map(|a| a.to_string()) }),
-                None => Value::Null,
-            }
-        }
-        _ => Value::Null,
+    let sites = super::sites::load_sites(&mut conn).await?;
+    let site: Value = match srv.site_id.and_then(|id| sites.iter().find(|s| s.id == id)) {
+        Some(s) => json!({ "name": s.name, "nfs_ip": srv.nfs().map(|a| a.to_string()) }),
+        None => Value::Null,
     };
     let owner = owner_lab(&mut conn, &srv).await?;
     let ca = tokio::fs::read_to_string(&st.cfg.ldap_ca_file).await.unwrap_or_else(|e| {
         tracing::warn!("cannot read LDAP CA file {}: {e}", st.cfg.ldap_ca_file.display());
         String::new()
     });
+    let view = super::sites::node_site_view(&sites, &srv, &st.cfg.ldap_public_uri, &ca);
     let mut out = json!({
         "nfs_shares": nfs,
         "allowed_users": allowed_users,
@@ -919,11 +765,15 @@ pub async fn node_config(State(st): State<Shared>, headers: HeaderMap) -> ApiRes
         "home_server_same_site": home_server_same_site,
         "home_root": topo.home_root,
         "ldap_bind_dn": st.ldap.node_dn(srv.id),
+        // central, kept for one release; nodes use ldap_uris (site replica first, then central)
         "ldap_uri": st.cfg.ldap_public_uri,
-        "ldap_ca_pem": ca,
+        "ldap_uris": view.ldap_uris,
+        // central CA first, then the site replica's CA
+        "ldap_ca_pem": view.ldap_ca_pem,
+        // other sites' networks via the own satellite (applied by node-sync, proto 222)
+        "routes": view.routes,
         "site": site,
         "server_type": srv.server_type,
-        "wg_mtu": wg_mtu(&mut conn).await?,
     });
     if srv.is_compute() {
         out["owner_lab"] = owner;
@@ -947,78 +797,14 @@ pub async fn node_ldap_credential(State(st): State<Shared>, headers: HeaderMap) 
     Ok(Json(json!({ "bind_dn": dn, "password": password })))
 }
 
-#[derive(Deserialize)]
-pub struct WgP {
-    #[serde(default, deserialize_with = "lenient::opt_string")]
-    public_key: Option<String>,
-}
-
-async fn pair_psk(st: &Shared, conn: &mut PgConnection, a: i64, b: i64) -> ApiResult<String> {
-    let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-    let psk = crypto::random_bytes::<32>();
-    let enc = crypto::seal(&st.keys.secretbox, AAD_PSK, &psk)?;
-    sqlx::query("INSERT INTO wg_psks (server_a, server_b, psk_enc) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
-        .bind(lo)
-        .bind(hi)
-        .bind(enc)
-        .execute(&mut *conn)
-        .await?;
-    let stored: Vec<u8> = sqlx::query_scalar("SELECT psk_enc FROM wg_psks WHERE server_a = $1 AND server_b = $2")
-        .bind(lo)
-        .bind(hi)
-        .fetch_one(&mut *conn)
-        .await?;
-    let raw = crypto::open(&st.keys.secretbox, AAD_PSK, &stored)?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(raw))
-}
-
-/// WireGuard tunnels only between cross-site compute↔storage and storage↔storage pairs.
-pub fn wg_peer_wanted(me: &Srv, peer: &Srv) -> bool {
-    me.id != peer.id && (me.is_storage() || peer.is_storage()) && !same_site(me, peer)
-}
-
-pub async fn node_wireguard(State(st): State<Shared>, headers: HeaderMap, Params(p): Params<WgP>) -> ApiResult<Json<Value>> {
+/// `POST /api/node/wireguard`: node-level WireGuard was replaced by the site satellites (Phase 4).
+/// Kept for one release so old node packages get a clear answer (they then drop their interface).
+pub async fn node_wireguard(State(st): State<Shared>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let srv = node_auth(&st, &headers).await?;
-    let key = p.public_key.unwrap_or_default().trim().to_string();
-    if !is_valid_wg_key(&key) {
-        return Err(ApiError::bad("invalid_public_key"));
-    }
-    let subnet = st.cfg.wg_subnet;
-    let addr = wg_address_for(&subnet, srv.id).ok_or_else(|| ApiError::bad("wg_subnet_exhausted"))?;
-    let mut tx = st.pool.begin().await?;
-    sqlx::query("UPDATE servers SET wg_public_key = $2, wg_address = $3 WHERE id = $1")
-        .bind(srv.id)
-        .bind(&key)
-        .bind(IpNet::from(IpAddr::V4(addr)))
-        .execute(&mut *tx)
-        .await?;
-    delete_same_site_psks(&mut tx).await?;
-    let servers: Vec<Srv> =
-        sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {SRV_COLS} FROM servers ORDER BY id"))).fetch_all(&mut *tx).await?;
-    let mut peers = Vec::new();
-    for peer in servers.iter().filter(|s| wg_peer_wanted(&srv, s)) {
-        let (Some(pk), Some(paddr)) = (&peer.wg_public_key, peer.wg()) else { continue };
-        if !is_valid_wg_key(pk) {
-            continue;
-        }
-        let psk = pair_psk(&st, &mut tx, srv.id, peer.id).await?;
-        peers.push(json!({
-            "public_key": pk,
-            "preshared_key": psk,
-            "endpoint": host_port(peer.ip(), st.cfg.wg_port),
-            "allowed_ips": [format!("{paddr}/32")],
-            "domainname": peer.domainname,
-        }));
-    }
-    let mtu = wg_mtu(&mut tx).await?;
-    tx.commit().await?;
-    Ok(Json(json!({
-        "address": format!("{addr}/{}", subnet.prefix_len()),
-        "listen_port": st.cfg.wg_port,
-        "peers": peers,
-        "wg_mtu": mtu,
-    })))
+    tracing::info!("node {} ({}) still calls /api/node/wireguard: update its dari package", srv.id, srv.domainname);
+    Err(ApiError::status(axum::http::StatusCode::GONE, "gone"))
 }
+
 
 pub async fn storage_config(State(st): State<Shared>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let srv = node_auth(&st, &headers).await?;
@@ -1056,18 +842,7 @@ pub async fn storage_config(State(st): State<Shared>, headers: HeaderMap) -> Api
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::topology::tests::srv;
     use axum::http::HeaderValue;
-
-    #[test]
-    fn wg_addresses() {
-        let net: Ipv4Net = "10.250.0.0/16".parse().unwrap();
-        assert_eq!(wg_address_for(&net, 1), Some("10.250.0.1".parse().unwrap()));
-        assert_eq!(wg_address_for(&net, 300), Some("10.250.1.44".parse().unwrap()));
-        assert_eq!(wg_address_for(&net, 0), None);
-        assert_eq!(wg_address_for(&net, 65535), None);
-        assert_eq!(wg_address_for(&net, 65534), Some("10.250.255.254".parse().unwrap()));
-    }
 
     #[test]
     fn bearer_parsing() {
@@ -1082,22 +857,6 @@ mod tests {
     }
 
     #[test]
-    fn wireguard_peers_cross_site_only() {
-        let s1 = srv(1, "storage", Some(1), Some("192.168.1.1"));
-        let s2 = srv(2, "storage", None, None);
-        let c3 = srv(3, "compute", Some(1), Some("192.168.1.3"));
-        let c4 = srv(4, "compute", Some(2), Some("192.168.2.4"));
-        let c5 = srv(5, "compute", Some(1), None);
-        assert!(!wg_peer_wanted(&c3, &s1), "same site");
-        assert!(wg_peer_wanted(&c3, &s2));
-        assert!(wg_peer_wanted(&c4, &s1));
-        assert!(wg_peer_wanted(&c5, &s1), "no nfs ip -> own site");
-        assert!(!wg_peer_wanted(&c3, &c4), "compute <-> compute never");
-        assert!(wg_peer_wanted(&s1, &s2), "storage <-> storage across sites");
-        assert!(!wg_peer_wanted(&s1, &s1));
-    }
-
-    #[test]
     fn owner_lab_rules() {
         assert_eq!(resolve_owner_lab(Some(Some(3)), None, &[3, 4], true), Ok(Some(3)));
         assert_eq!(resolve_owner_lab(Some(Some(5)), None, &[3, 4], true), Err("lab_not_allowed_group"));
@@ -1108,17 +867,5 @@ mod tests {
         assert_eq!(resolve_owner_lab(None, Some(3), &[3, 4], true), Ok(Some(3)));
         assert_eq!(resolve_owner_lab(None, Some(3), &[4], true), Ok(None));
         assert_eq!(resolve_owner_lab(None, Some(3), &[3], false), Ok(None));
-    }
-
-    #[test]
-    fn site_subnets() {
-        let wg: Ipv4Net = "10.250.0.0/16".parse().unwrap();
-        assert_eq!(parse_site_subnet("192.168.10.7/24", &wg).unwrap().to_string(), "192.168.10.0/24");
-        assert!(parse_site_subnet("10.250.3.0/24", &wg).is_none(), "inside the overlay");
-        assert!(parse_site_subnet("10.0.0.0/8", &wg).is_none(), "contains the overlay");
-        assert!(parse_site_subnet("192.168.1.1/32", &wg).is_none());
-        assert!(parse_site_subnet("0.0.0.0/0", &wg).is_none());
-        assert!(parse_site_subnet("192.168.1.0", &wg).is_none());
-        assert!(parse_site_subnet("fd00:1::/64", &wg).is_some());
     }
 }

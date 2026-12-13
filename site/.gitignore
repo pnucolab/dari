@@ -1,0 +1,3 @@
+# satellite secrets and state (see README.md)
+.env
+data/

@@ -31,3 +31,8 @@ pwdLockoutDuration: 900
 pwdFailureCountInterval: 900
 pwdAllowUserChange: TRUE
 pwdMustChange: FALSE
+
+dn: ou=sites,${LDAP_BASE_DN}
+objectClass: organizationalUnit
+ou: sites
+description: Replication accounts (cn=site-<site id>) of the site satellites LDAP replicas

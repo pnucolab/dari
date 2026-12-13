@@ -1,11 +1,12 @@
 FROM alpine:3
 
 # slapd 2.6 with OpenSSL 3.5: ML-DSA-65 certificates and ML-KEM hybrid key exchange,
-# argon2 password hashes ({ARGON2}) and the ppolicy overlay (lockout, deactivation)
+# argon2 password hashes ({ARGON2}), the ppolicy overlay (lockout, deactivation) and syncprov (site
+# satellites replicate with syncrepl; the same image runs as their replica with LDAP_ROLE=consumer)
 RUN apk upgrade --no-cache \
     && apk add --no-cache bash openssl gettext-envsubst \
        openldap openldap-back-mdb openldap-clients \
-       openldap-overlay-ppolicy openldap-passwd-argon2 \
+       openldap-overlay-ppolicy openldap-overlay-syncprov openldap-passwd-argon2 \
     && rm -rf /etc/openldap/slapd.d/* /var/lib/openldap/openldap-data/*
 
 COPY bootstrap /etc/openldap/bootstrap

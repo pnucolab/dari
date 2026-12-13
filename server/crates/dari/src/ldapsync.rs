@@ -7,13 +7,39 @@ use std::net::IpAddr;
 use ipnet::IpNet;
 use sqlx::PgPool;
 
-use crate::acl::{AclServer, build_acls};
+use crate::acl::{AclFor, AclServer, build_acls, build_acls_for};
 use crate::ldap::{GuestSync, Ldap, LdapGuest, LdapUser, guest_ldap_hash};
 use crate::validate::{is_guest_username, is_reserved_groupname, is_valid_groupname, is_valid_shell, is_valid_username};
 
-/// Regenerate olcAccess from the servers table.
+/// Regenerate olcAccess (central directory) from the servers table.
 pub async fn regenerate_acls(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<()> {
-    let servers: Vec<(i64, IpNet)> = sqlx::query_as("SELECT id, ip FROM servers ORDER BY id").fetch_all(pool).await?;
+    let acl_servers = acl_servers(pool, None).await?;
+    let rules = build_acls(ldap.base(), &acl_servers)?;
+    let n = rules.len();
+    ldap.apply_acls(rules).await?;
+    tracing::info!("LDAP ACLs regenerated: {n} rules for {} nodes", acl_servers.len());
+    Ok(())
+}
+
+/// olcAccess list for the replica of site `site_id`: the same rules, for the nodes of that site
+/// only, identified by their NFS address (they reach the replica over the site network).
+pub async fn replica_acls(pool: &PgPool, base: &str, site_id: i64) -> anyhow::Result<Vec<String>> {
+    let servers = acl_servers(pool, Some(site_id)).await?;
+    build_acls_for(base, &servers, AclFor::Replica)
+}
+
+/// Nodes with their visibility. `site`: only the servers of that site with an NFS address, which
+/// then replaces the public address in `peername.ip`.
+pub async fn acl_servers(pool: &PgPool, site: Option<i64>) -> anyhow::Result<Vec<AclServer>> {
+    let servers: Vec<(i64, IpNet)> = match site {
+        None => sqlx::query_as("SELECT id, ip FROM servers ORDER BY id").fetch_all(pool).await?,
+        Some(s) => {
+            sqlx::query_as("SELECT id, nfs_ip FROM servers WHERE site_id = $1 AND nfs_ip IS NOT NULL ORDER BY id")
+                .bind(s)
+                .fetch_all(pool)
+                .await?
+        }
+    };
     let groups: Vec<(i64, i64, String)> = sqlx::query_as(
         "SELECT sg.server_id, g.id, g.name FROM server_allowed_groups sg JOIN linux_groups g ON g.id = sg.group_id",
     )
@@ -58,11 +84,7 @@ pub async fn regenerate_acls(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<()> {
             AclServer { id, ip, restricted }
         })
         .collect();
-    let rules = build_acls(ldap.base(), &acl_servers)?;
-    let n = rules.len();
-    ldap.apply_acls(rules).await?;
-    tracing::info!("LDAP ACLs regenerated: {n} rules for {} nodes", acl_servers.len());
-    Ok(())
+    Ok(acl_servers)
 }
 
 #[derive(Default, Debug)]
@@ -206,6 +228,20 @@ pub async fn resync(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<ResyncReport> 
             && let Some(id) = cn.strip_prefix("node-").and_then(|n| n.parse::<i64>().ok())
         {
             ldap.delete_node(id).await?;
+        }
+    }
+    // replication accounts of deleted sites
+    let site_ids: HashSet<String> = sqlx::query_scalar::<_, i64>("SELECT id FROM sites")
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|id| format!("site-{id}"))
+        .collect();
+    for cn in ldap.list_cns("sites").await? {
+        if !site_ids.contains(&cn)
+            && let Some(id) = cn.strip_prefix("site-").and_then(|n| n.parse::<i64>().ok())
+        {
+            ldap.delete_site(id).await?;
         }
     }
     tracing::info!("LDAP resync: {report:?}");

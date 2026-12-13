@@ -34,7 +34,10 @@ RUN find crates -name '*.rs' -exec touch {} + \
 
 # --- runtime ---------------------------------------------------------------------------------
 FROM alpine:3
-RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata
+# iproute2, nftables and wg: only used by `dari site` (satellite) and `dari site-routes`; always
+# run via execve, never through a shell
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates tzdata iproute2-minimal nftables wireguard-tools-wg
 COPY --from=build /dari /usr/local/bin/dari
 ENV TZ=Asia/Seoul
 # `serve` runs unprivileged; the agent service overrides the user (it needs root for chown).

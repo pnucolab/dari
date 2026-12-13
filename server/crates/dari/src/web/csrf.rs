@@ -6,9 +6,12 @@ use axum::http::{HeaderMap, Method};
 
 pub const HEADER: &str = "x-dari-csrf";
 
-/// Node endpoints authenticate with a bearer API key and are never called by browsers.
+/// Node and satellite endpoints authenticate with a bearer API key and are never called by
+/// browsers. (`/api/site` itself and `/api/site/rotate-key` are admin endpoints: not exempt.)
 fn exempt(path: &str) -> bool {
-    path.starts_with("/api/node/") || path.starts_with("/api/storage/")
+    path.starts_with("/api/node/")
+        || path.starts_with("/api/storage/")
+        || matches!(path, "/api/site/config" | "/api/site/register" | "/api/site/heartbeat")
 }
 
 pub fn csrf_ok(method: &Method, path: &str, headers: &HeaderMap, expected_origin: &str) -> bool {
@@ -51,6 +54,12 @@ mod tests {
         assert!(csrf_ok(&Method::GET, "/api/me", &HeaderMap::new(), ORIGIN));
         assert!(csrf_ok(&Method::POST, "/oauth/token", &HeaderMap::new(), ORIGIN));
         assert!(csrf_ok(&Method::POST, "/api/node/wireguard", &HeaderMap::new(), ORIGIN));
+        assert!(csrf_ok(&Method::POST, "/api/site/register", &HeaderMap::new(), ORIGIN));
+        assert!(csrf_ok(&Method::POST, "/api/site/heartbeat", &HeaderMap::new(), ORIGIN));
+        // admin site endpoints keep the CSRF check
+        assert!(!csrf_ok(&Method::POST, "/api/site", &HeaderMap::new(), ORIGIN));
+        assert!(!csrf_ok(&Method::POST, "/api/site/rotate-key", &HeaderMap::new(), ORIGIN));
+        assert!(!csrf_ok(&Method::DELETE, "/api/site", &HeaderMap::new(), ORIGIN));
     }
 
     #[test]

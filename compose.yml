@@ -59,7 +59,6 @@ services:
       # rootdn/rootpw of the directory, used only for the first bootstrap
       - LDAP_ADMIN_PASSWORD=${LDAP_ADMIN_PASSWORD}
       - LDAP_CONFIG_PASSWORD=${LDAP_ADMIN_PASSWORD}
-      - LDAP_TLS_VERIFY_CLIENT=try
       - LDAP_CERT_RENEW_DAYS=${LDAP_CERT_RENEW_DAYS:-60}
       - SITE_DOMAIN=${SITE_DOMAIN}
     volumes:
@@ -170,6 +169,32 @@ services:
     depends_on:
       ldap:
         condition: service_healthy
+    restart: always
+    logging: *logging
+
+  # Site satellites (COMPOSE_PROFILES=sites): routes of the DARI host to the other buildings' site
+  # networks via its own building's satellite (VPN clients are masqueraded to the host's site
+  # address, central_nfs_ip). The agent writes ./db/vpn_policy/routes; this keeps the host table
+  # in sync (`ip route replace … proto 222`, stale ones removed). Host network, NET_ADMIN only.
+  site-routes:
+    image: dari-server:local
+    pull_policy: never
+    profiles: ["sites"]
+    command: ["site-routes"]
+    network_mode: host
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      ROUTES_FILE: /vpn_policy/routes
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - ./db/vpn_policy:/vpn_policy:ro
+    depends_on:
+      agent:
+        condition: service_started
     restart: always
     logging: *logging
 

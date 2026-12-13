@@ -4,12 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-DARI is an IT infrastructure management system for a compute cluster: centralized user management
+DARI 2 is an IT infrastructure management system for a compute cluster: centralized user management
 and approvals, an LDAP directory for Linux logins, OpenVPN access with OTP, Linux account and home
-directory provisioning, compute/storage node integration (LDAP, NFS over WireGuard) and an
-OAuth2/OpenID Connect SSO provider.
+directory provisioning, compute/storage node integration (LDAP, NFS), site satellites per
+building (LDAP replica + site-to-site WireGuard router) and an OAuth2/OpenID Connect SSO provider.
 
-Version 2 is a single Rust binary `dari` + a static Svelte SPA served by Caddy. **No Python anywhere**
+It is a single Rust binary `dari` + a static Svelte SPA served by Caddy. **No Python anywhere**
 (not in images, not in scripts) and no Node at runtime (Node only in the SPA build stage).
 
 ## Hard rules
@@ -18,7 +18,7 @@ Version 2 is a single Rust binary `dari` + a static Svelte SPA served by Caddy. 
   ML-DSA-65 certificates. Never add classical groups/certificates or a fallback. Node packages call
   the API with `curl --curves` restricted to ML-KEM groups.
 - Never interpolate unvalidated strings into LDAP DNs/filters/ACLs, shell commands, autofs maps,
-  `/etc/exports`, WireGuard configs or iptables/ipset input. Usernames `^[a-z][a-z0-9]{0,30}$`,
+  `/etc/exports`, WireGuard configs, nftables rulesets, routes or iptables/ipset input. Usernames `^[a-z][a-z0-9]{0,30}$`,
   group names `^[a-z][a-z0-9_-]{0,30}$`, paths `^/[A-Za-z0-9._/-]+$` without `..`, IPs strict.
 - `LDAP_BASE_DN` comes from env (derived from `LDAP_DOMAIN` if empty); never hardcode it.
 - dari (uid 10001) has no privileges and no LDAP password; anything needing root goes through an
@@ -40,6 +40,11 @@ Version 2 is a single Rust binary `dari` + a static Svelte SPA served by Caddy. 
 | `agent` | same image, `dari agent` | root, caps CHOWN/DAC_OVERRIDE/FOWNER only | `/dari-home`, `/etc/skel:ro`, `/archive`, `/etc/qr`, `/vpn_policy`, `ldap_run`, `vpn_run` |
 | `vpn` | `vpn/` (alpine, OpenVPN 2.7) | drops to nobody | :1194 udp+tcp; NET_ADMIN, /dev/net/tun |
 | `caddy` | `web/Dockerfile` (context repo root) → `dari-web:local` | | SPA in `/srv/www`; proxies `/api/*`, `/oauth/*`, `/.well-known/*`, `/health` to `dari:8080` |
+| `site-routes` | same image, `dari site-routes`, profile `sites` | root, NET_ADMIN only, host network | applies `/vpn_policy/routes` (agent-written) as host routes `proto 222` |
+
+Satellites (`site/compose.yml`, one per building): `ldap` (`LDAP_ROLE=consumer`, read-only syncrepl
+replica, own ML-DSA cert for `SATELLITE_IP`) + `site` (`dari site`, host network, root with
+NET_ADMIN; image has `ip`, `wg`, `nft`).
 
 Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend (Node SSR).
 
@@ -81,13 +86,28 @@ Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend 
    guest ID (`api::common::vpn_name` / `VPN_NAME_SQL`); guests reach only servers without group
    restriction.
 6. **Nodes**: `compute-node/` and `storage-node/` Debian packages call `GET /api/node/config`,
-   `POST /api/node/ldap-credential`, `POST /api/node/wireguard`, `GET /api/storage/config`, the
-   node ops and nfssudo endpoints with `Authorization: Bearer <key>`.
-   **Sites** (`sites`, `servers.site_id/nfs_ip`): `topology::same_site` = same site and both have an
-   NFS IP → NFS over the private NFS network; otherwise over WireGuard (`WG_SUBNET`, PSK per pair).
-   WireGuard peers only for cross-site compute↔storage / storage↔storage pairs (same-site PSKs are
-   deleted). All addressing/visibility lives in `topology.rs` (one rule for node config, storage
-   exports, per-user home exports and nfssudo path mapping). NFS is `sec=sys,root_squash`.
+   `POST /api/node/ldap-credential`, `GET /api/storage/config`, the node ops and nfssudo endpoints
+   with `Authorization: Bearer <key>` (`POST /api/node/wireguard` → 410 `gone` since Phase 4).
+   Node config carries `ldap_uris` (own site's replica first, then central), `ldap_ca_pem` (central
+   CA + replica CA) and `routes` (`{subnet, via}`: other active sites via the own satellite).
+   **Sites** (`sites`, `servers.site_id/nfs_ip`): addresses are always the NFS IP; cross-site NFS is
+   routed (no NAT) through the satellites. All addressing/visibility lives in `topology.rs` (one
+   rule for node config, storage exports, per-user home exports and nfssudo path mapping). NFS is
+   `sec=sys,root_squash`.
+10. **Site satellites** (`api/sites.rs`, `site/`): admin `/api/sites`, `POST|DELETE /api/site`
+   (create returns the `api_key` once), `/api/site/rotate-key`; satellite (Bearer site key, CSRF
+   exempt) `GET /api/site/config`, `POST /api/site/register` (WireGuard key, replica CA, endpoint,
+   satellite IP), `POST /api/site/heartbeat` (contextCSN, handshakes). Replication account
+   `cn=site-<id>,ou=sites` (password issued on config fetch, encrypted in `sites.ldap_password_enc`,
+   NULL after key rotation); central ACLs (`acl::AclFor::Central`) give `ou=sites` read on
+   `ou=users|groups|nodes|policies` only; replicas get `AclFor::Replica` rules for their site's
+   nodes (peername = NFS IP). Site PSKs in `site_psks`. `dari site` (`src/site/`): polls config,
+   writes `olcSyncrepl` (PQ `tls_ecname`, `tls_reqcert=demand`, central CA) and `olcAccess` over
+   ldapi, WireGuard `dari-site` (`wg syncconf`), routes `proto 222`, nftables table
+   `inet dari_site` (2049 + ICMP + `site_forward_ports`, `central_nfs_ip` any port, MSS clamp, no
+   NAT); keeps the last good config. Provider slapd loads `syncprov`; `olcTLSVerifyClient never`
+   (consumers present their own server cert). The agent's `vpn.policy_sync` also writes
+   `/vpn_policy/routes` (`<subnet> <satellite ip>` for the central host's site).
 7. **Client IP**: Caddy sets `X-Forwarded-For` to `{client_ip}`; dari trusts it only from
    `TRUSTED_PROXIES` (default `caddy`).
 8. **CSRF**: every non-GET `/api/*` request needs header `X-DARI-CSRF: 1` and, if present, an
@@ -120,13 +140,15 @@ Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend 
 ## Code layout
 
 ### `server/` (Rust workspace; image built from `server/Dockerfile`)
-- `crates/dari/src/main.rs` — subcommands `serve`, `agent`, `migrate`, `healthcheck`
+- `crates/dari/src/main.rs` — subcommands `serve`, `agent`, `migrate`, `healthcheck`, `site`,
+  `site-routes`
 - `api/` — REST handlers (same paths/JSON shapes as the old Django API, see the plan), `web/` —
   sessions, CSRF, rate limits, client IP, param merging (query + JSON body)
 - `ldap.rs`, `ldapsync.rs`, `acl.rs` — LDAP over ldapi, resync, ACL builder
 - `topology.rs` (sites, addressing, export visibility, nfssudo path mapping), `labadm.rs`,
   `nodeops.rs` (node ops queue), `api/node.rs` (node ops, nfssudo, audit), `api/lab.rs` (lab page,
-  package requests); sites CRUD in `api/servers.rs`
+  package requests); sites + satellite API in `api/sites.rs`; satellite runtime in `site/`
+  (`config.rs` validation/rendering, `net.rs` ip/wg/nft via execve, `http.rs` PQ-only rustls)
 - `agent/` — privileged job runner (`home.rs`, `vpn.rs`); `jobs.rs` — queue
 - `legacy.rs` — one-time import of the Django tables (moved to schema `legacy` afterwards)
 - `crypto.rs`, `totp.rs`, `validate.rs`, `mail.rs`, `config.rs` (env vars)
@@ -192,28 +214,37 @@ dari reads: `DB_HOST/PORT/NAME/USER/PASSWORD`, `SECRET_KEY` (≥ 32 chars, requi
 `EMAIL_*`, `WG_SUBNET`, `WG_PORT`, `HOME_ROOT=/dari-home`, `SKEL_DIR`, `QR_DIR=/etc/qr`,
 `ARCHIVE_DIR=/archive`, `VPN_POLICY_DIR=/vpn_policy`, `VPN_MGMT_DIR=/run/openvpn`,
 `OVPN_PROFILE=/etc/ovpn/client.ovpn`, `TZ`, `RUST_LOG`.
-ldap: `LDAP_ADMIN_PASSWORD` (rootpw, first bootstrap only), `LDAP_CERT_RENEW_DAYS`.
+ldap: `LDAP_ADMIN_PASSWORD` (rootpw, first bootstrap only), `LDAP_CERT_RENEW_DAYS`,
+`LDAP_ROLE` (`provider` default | `consumer` on satellites), `LDAP_TLS_VERIFY_CLIENT` (`never`|`allow`).
+`dari site`: `DARI_URL` (https), `SITE_KEY`/`SITE_KEY_FILE`, `DARI_CA_FILE`, `SATELLITE_IP`,
+`SITE_ENDPOINT`, `STATE_DIR`, `REPLICA_DIR`, `REPLICA_CA_FILE`, `LDAP_URI`, `SITE_POLL_SECS` (60).
+`dari site-routes`: `ROUTES_FILE` (`/vpn_policy/routes`).
 vpn: `VPN_SUBNET`, `VPN_PUSH_ROUTES`, `VPN_NAT_HOSTS`, `VPN_SESSION_LIFETIME` (43200),
 `VPN_SESSION_RENEWAL` (3600), `VPN_MAX_DEVICES` (5), `VPN_CERT_RENEW_DAYS`.
 caddy: `SITE_DOMAIN`, `SITE_ALIASES`, `CADDY_GLOBAL_OPTIONS`, `CADDY_TRUSTED_PROXIES`.
 
 ### Settings keys (table `settings`)
 `dari_home_server` (storage server id), `dari_home_root` (export root of homes, default
-`/dari-home`), `wg_mtu` (optional, 1280–8920, sent to nodes), plus branding/SMTP/defaults.
+`/dari-home`), `wg_mtu` (optional, 1280–8920, MTU of the satellites' `dari-site`, default 1420),
+`central_nfs_ip` (DARI host's address on a site network; any port between sites),
+`site_forward_ports` (extra TCP ports routed between sites, e.g. `22,8888`; never 2049), plus
+branding/SMTP/defaults.
 
 ### LDAP layout
 - `ou=users` (`cn=<user>`, posixAccount + inetOrgPerson, uid/gid ≥ 70000), `ou=guests`
   (`cn=guest<N>`, inetOrgPerson only: VPN binds of guests, invisible to nodes), `ou=groups`
   (posixGroup, `memberUid`; also `labadm-<lab>` with gid 90000–99999), `ou=nodes` (`cn=node-<server id>` service accounts),
-  `ou=policies` (`cn=default` ppolicy)
-- Limits: unlimited size for the peercred identities and `ou=nodes` (frontend default 500)
-- `olcPasswordHash {ARGON2}`; modules `back_mdb`, `ppolicy`, `argon2`
+  `ou=policies` (`cn=default` ppolicy), `ou=sites` (`cn=site-<id>` replication accounts; not
+  replicated, like `ou=guests`)
+- Limits: unlimited size for the peercred identities, `ou=nodes` and `ou=sites` (frontend default 500)
+- `olcPasswordHash {ARGON2}`; modules `back_mdb`, `ppolicy`, `argon2`, `syncprov` (provider);
+  index `entryCSN`, `entryUUID`
 
 ### Volumes (`./db`, named volumes)
 `postgres_data/`, `ldap_data/`, `ldap_config/`, `ldap_certs/` (CA key never leaves the ldap
 container; only `ca.crt` is mounted into dari), `vpn_pki/` (ML-DSA PKI, tls-crypt, token key,
 `ipmap/`), `vpn_easy_rsa/` (v1 PKI, read-only, only for the one-time IP-map migration), `qr/`,
-`ovpn/`, `vpn_policy/`, `caddy_data/`, `caddy_config/`; named `ldap_run`, `vpn_run`.
+`ovpn/`, `vpn_policy/` (`servers`, `acl`, `routes`), `caddy_data/`, `caddy_config/`; named `ldap_run`, `vpn_run`.
 Homes: `/mnt/dari-home/<user>` (dev `./dari-home`), archives `/mnt/archive` (dev `./archive`).
 
 ### Client / node requirements
@@ -226,3 +257,7 @@ VPN clients: OpenVPN ≥ 2.6.14 / 2.7 with OpenSSL ≥ 3.5 (profile has no `tls-
   TOTP file format, OIDC flow).
 - Infra: build `ldap`/`vpn` images and run handshake tests (`openssl s_client`, an OpenVPN client
   container with `--tls-groups X25519` must be refused); shellcheck all scripts.
+- Satellites: docker e2e with the central stack + two satellites (privileged containers on
+  separate bridges). On Docker ≥ 28 with `br_netfilter`, raw `PREROUTING` "direct access" drops
+  hit routed traffic to Docker-assigned container IPs: test site-to-site traffic between addresses
+  Docker does not manage.

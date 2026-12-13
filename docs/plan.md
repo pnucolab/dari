@@ -1,4 +1,4 @@
-# DARI v2 — Rust / Python-free / Post-Quantum cutover (single cutover, branch `rust-cutover`)
+# DARI 2 — Rust / Python-free / Post-Quantum cutover (single cutover, branch `rust-cutover`)
 
 Decisions (made by the user):
 - Single Rust binary `dari` (axum) replaces Django + Ninja + allauth + Celery + RabbitMQ + Node SSR.

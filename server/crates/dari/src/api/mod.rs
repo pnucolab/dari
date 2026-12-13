@@ -7,6 +7,7 @@ pub mod lab;
 pub mod node;
 pub mod servers;
 pub mod settings;
+pub mod sites;
 pub mod users;
 pub mod vpn;
 
@@ -71,8 +72,12 @@ pub fn router(state: Shared) -> Router {
         .route("/node/ldap-credential", post(servers::node_ldap_credential))
         .route("/node/wireguard", post(servers::node_wireguard))
         .route("/storage/config", get(servers::storage_config))
-        .route("/sites", get(servers::sites))
-        .route("/site", post(servers::save_site).delete(servers::delete_site))
+        .route("/sites", get(sites::sites))
+        .route("/site", post(sites::save_site).delete(sites::delete_site))
+        .route("/site/rotate-key", post(sites::rotate_site_key))
+        .route("/site/config", get(sites::site_config))
+        .route("/site/register", post(sites::site_register))
+        .route("/site/heartbeat", post(sites::site_heartbeat))
         .route("/lab/mine", get(lab::mine))
         .route("/lab/activity", get(lab::activity))
         .route("/package-requests", get(lab::list).post(lab::create).delete(lab::delete))

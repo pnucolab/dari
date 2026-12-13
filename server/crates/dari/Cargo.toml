@@ -38,10 +38,12 @@ hkdf.workspace = true
 chacha20poly1305.workspace = true
 sha1.workspace = true
 hex.workspace = true
-ipnet.workspace = true
+ipnet = { workspace = true, features = ["serde"] }
 ldap3.workspace = true
 lettre.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
+rustls.workspace = true
+rustls-native-certs.workspace = true
 tar.workspace = true
 flate2.workspace = true
 rustix.workspace = true

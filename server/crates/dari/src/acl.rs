@@ -20,6 +20,23 @@ pub fn node_dn(id: i64, base: &str) -> String {
     format!("cn=node-{id},ou=nodes,{base}")
 }
 
+/// Replication account of a site satellite (syncrepl consumer bind DN).
+pub fn site_dn(id: i64, base: &str) -> String {
+    format!("cn=site-{id},ou=sites,{base}")
+}
+
+/// Subtrees a satellite replicates (everything except `ou=guests` and `ou=sites`).
+pub const REPLICATED_OUS: [&str; 4] = ["users", "groups", "nodes", "policies"];
+
+/// Which directory the rules are for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AclFor {
+    /// The central provider: also grants the site replication accounts read access.
+    Central,
+    /// A satellite replica: only the nodes of that site (identified by their NFS address).
+    Replica,
+}
+
 fn peer(ip: &IpAddr) -> String {
     match ip {
         IpAddr::V4(v4) => format!("peername.ip={v4}"),
@@ -27,20 +44,38 @@ fn peer(ip: &IpAddr) -> String {
     }
 }
 
-/// Build the numbered olcAccess values.
+/// Build the numbered olcAccess values of the central directory.
 pub fn build_acls(base: &str, servers: &[AclServer]) -> anyhow::Result<Vec<String>> {
+    build_acls_for(base, servers, AclFor::Central)
+}
+
+/// Build the numbered olcAccess values for the central directory or a satellite replica.
+pub fn build_acls_for(base: &str, servers: &[AclServer], target: AclFor) -> anyhow::Result<Vec<String>> {
     if !is_valid_base_dn(base) {
         anyhow::bail!("invalid base DN");
     }
-    let mut rules: Vec<String> = vec![
-        format!("to * by dn.exact=\"{PEERCRED_ROOT}\" manage by dn.exact=\"{PEERCRED_DARI}\" manage by * break"),
+    let mut rules: Vec<String> =
+        vec![format!("to * by dn.exact=\"{PEERCRED_ROOT}\" manage by dn.exact=\"{PEERCRED_DARI}\" manage by * break")];
+    if target == AclFor::Central {
+        // Site satellites (cn=site-<id>,ou=sites) replicate everything nodes and logins need,
+        // userPassword included (binds are checked on the replica): high value, the replica's data
+        // directory is root-only on the satellite. ou=guests and ou=sites are never replicated.
+        let sites = format!("by dn.onelevel=\"ou=sites,{base}\" read by * break");
+        rules.push(format!("to dn.base=\"{base}\" {sites}"));
+        for ou in REPLICATED_OUS {
+            rules.push(format!("to dn.subtree=\"ou={ou},{base}\" {sites}"));
+        }
+        // replication passwords: bind only
+        rules.push(format!("to dn.subtree=\"ou=sites,{base}\" attrs=userPassword by anonymous auth by * none"));
+    }
+    rules.extend([
         // Guests: bind only. Their password is owned by the DB (users.password_hash, mirrored here by
         // dari), so no self-write; guest entries are not readable by anyone else (default deny below).
         format!(
             "to dn.subtree=\"ou=guests,{base}\" attrs=userPassword,shadowLastChange,pwdAccountLockedTime by anonymous auth by * none"
         ),
         "to attrs=userPassword,shadowLastChange,pwdAccountLockedTime by self =w by anonymous auth by * none".to_string(),
-    ];
+    ]);
 
     let mut unrestricted: Vec<&AclServer> = Vec::new();
     // restricted nodes search below ou=users / ou=groups (nslcd bases): they need `search` on the
@@ -128,6 +163,7 @@ mod tests {
     use super::*;
 
     const BASE: &str = "dc=example,dc=org";
+    const PEER: &str = "{0}to * by dn.exact=\"gidNumber=0+uidNumber=0,cn=peercred,cn=external,cn=auth\" manage by dn.exact=\"gidNumber=10001+uidNumber=10001,cn=peercred,cn=external,cn=auth\" manage by * break";
 
     #[test]
     fn no_servers() {
@@ -135,19 +171,26 @@ mod tests {
         assert_eq!(
             acls,
             vec![
-                "{0}to * by dn.exact=\"gidNumber=0+uidNumber=0,cn=peercred,cn=external,cn=auth\" manage by dn.exact=\"gidNumber=10001+uidNumber=10001,cn=peercred,cn=external,cn=auth\" manage by * break",
-                "{1}to dn.subtree=\"ou=guests,dc=example,dc=org\" attrs=userPassword,shadowLastChange,pwdAccountLockedTime by anonymous auth by * none",
-                "{2}to attrs=userPassword,shadowLastChange,pwdAccountLockedTime by self =w by anonymous auth by * none",
-                "{3}to dn.subtree=\"ou=users,dc=example,dc=org\" by self read by * break",
-                "{4}to dn.base=\"dc=example,dc=org\" by users search by * none",
-                "{5}to * by * none",
+                PEER,
+                "{1}to dn.base=\"dc=example,dc=org\" by dn.onelevel=\"ou=sites,dc=example,dc=org\" read by * break",
+                "{2}to dn.subtree=\"ou=users,dc=example,dc=org\" by dn.onelevel=\"ou=sites,dc=example,dc=org\" read by * break",
+                "{3}to dn.subtree=\"ou=groups,dc=example,dc=org\" by dn.onelevel=\"ou=sites,dc=example,dc=org\" read by * break",
+                "{4}to dn.subtree=\"ou=nodes,dc=example,dc=org\" by dn.onelevel=\"ou=sites,dc=example,dc=org\" read by * break",
+                "{5}to dn.subtree=\"ou=policies,dc=example,dc=org\" by dn.onelevel=\"ou=sites,dc=example,dc=org\" read by * break",
+                "{6}to dn.subtree=\"ou=sites,dc=example,dc=org\" attrs=userPassword by anonymous auth by * none",
+                "{7}to dn.subtree=\"ou=guests,dc=example,dc=org\" attrs=userPassword,shadowLastChange,pwdAccountLockedTime by anonymous auth by * none",
+                "{8}to attrs=userPassword,shadowLastChange,pwdAccountLockedTime by self =w by anonymous auth by * none",
+                "{9}to dn.subtree=\"ou=users,dc=example,dc=org\" by self read by * break",
+                "{10}to dn.base=\"dc=example,dc=org\" by users search by * none",
+                "{11}to * by * none",
             ]
         );
+        // sites never get anything below ou=guests / ou=sites except binding
+        assert!(!acls.iter().any(|a| a.contains("ou=guests") && a.contains("dn.onelevel")));
     }
 
-    #[test]
-    fn restricted_and_unrestricted() {
-        let servers = vec![
+    fn servers() -> Vec<AclServer> {
+        vec![
             AclServer {
                 id: 3,
                 ip: "10.0.0.3".parse().unwrap(),
@@ -159,27 +202,54 @@ mod tests {
             AclServer { id: 1, ip: "10.0.0.1".parse().unwrap(), restricted: None },
             AclServer { id: 2, ip: "fd00::2".parse().unwrap(), restricted: None },
             AclServer { id: 4, ip: "10.0.0.4".parse().unwrap(), restricted: Some((vec![], vec![])) },
-        ];
-        let acls = build_acls(BASE, &servers).unwrap();
-        assert_eq!(acls[3], "{3}to dn.subtree=\"ou=users,dc=example,dc=org\" filter=(|(uid=alice)(uid=bob)) by dn.exact=\"cn=node-3,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.3 read by * break");
-        assert_eq!(acls[4], "{4}to dn.subtree=\"ou=groups,dc=example,dc=org\" filter=(|(cn=lab-a)(cn=labadm-lab-a)) by dn.exact=\"cn=node-3,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.3 read by * break");
-        assert_eq!(acls[5], "{5}to dn.subtree=\"ou=users,dc=example,dc=org\" by dn.exact=\"cn=node-1,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.1 read by dn.exact=\"cn=node-2,ou=nodes,dc=example,dc=org\" peername.ipv6=fd00::2 read by * break");
-        assert_eq!(acls[6], "{6}to dn.subtree=\"ou=groups,dc=example,dc=org\" by dn.exact=\"cn=node-1,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.1 read by dn.exact=\"cn=node-2,ou=nodes,dc=example,dc=org\" peername.ipv6=fd00::2 read by * break");
+        ]
+    }
+
+    /// The node part (after the fixed head) is identical for central and replica.
+    fn node_rules(acls: &[String], head: usize) -> Vec<String> {
+        acls[head..].iter().map(|a| a.split_once('}').unwrap().1.to_string()).collect()
+    }
+
+    #[test]
+    fn restricted_and_unrestricted() {
+        let acls = build_acls(BASE, &servers()).unwrap();
+        let r = node_rules(&acls, 9);
+        assert_eq!(r[0], "to dn.subtree=\"ou=users,dc=example,dc=org\" filter=(|(uid=alice)(uid=bob)) by dn.exact=\"cn=node-3,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.3 read by * break");
+        assert_eq!(r[1], "to dn.subtree=\"ou=groups,dc=example,dc=org\" filter=(|(cn=lab-a)(cn=labadm-lab-a)) by dn.exact=\"cn=node-3,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.3 read by * break");
+        assert_eq!(r[2], "to dn.subtree=\"ou=users,dc=example,dc=org\" by dn.exact=\"cn=node-1,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.1 read by dn.exact=\"cn=node-2,ou=nodes,dc=example,dc=org\" peername.ipv6=fd00::2 read by * break");
+        assert_eq!(r[3], "to dn.subtree=\"ou=groups,dc=example,dc=org\" by dn.exact=\"cn=node-1,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.1 read by dn.exact=\"cn=node-2,ou=nodes,dc=example,dc=org\" peername.ipv6=fd00::2 read by * break");
         // restricted nodes may search the containers (nslcd search bases), nothing more
         let c = "by dn.exact=\"cn=node-3,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.3 search by dn.exact=\"cn=node-4,ou=nodes,dc=example,dc=org\" peername.ip=10.0.0.4 search by * break";
-        assert_eq!(acls[7], format!("{{7}}to dn.base=\"ou=users,dc=example,dc=org\" {c}"));
-        assert_eq!(acls[8], format!("{{8}}to dn.base=\"ou=groups,dc=example,dc=org\" {c}"));
-        assert_eq!(acls[9], "{9}to dn.subtree=\"ou=users,dc=example,dc=org\" by self read by * break");
-        assert_eq!(acls[10], "{10}to dn.base=\"dc=example,dc=org\" by users search by * none");
-        assert_eq!(acls[11], "{11}to * by * none");
-        assert_eq!(acls.len(), 12);
+        assert_eq!(r[4], format!("to dn.base=\"ou=users,dc=example,dc=org\" {c}"));
+        assert_eq!(r[5], format!("to dn.base=\"ou=groups,dc=example,dc=org\" {c}"));
+        assert_eq!(r[6], "to dn.subtree=\"ou=users,dc=example,dc=org\" by self read by * break");
+        assert_eq!(r[7], "to dn.base=\"dc=example,dc=org\" by users search by * none");
+        assert_eq!(r[8], "to * by * none");
+        assert_eq!(acls.len(), 18);
+        assert_eq!(acls[17], "{17}to * by * none");
         // node rules never cover ou=guests
         assert!(!acls.iter().any(|a| a.contains("node-") && a.contains("ou=guests")));
         assert!(!acls.iter().any(|a| a.contains("evil") || a.contains("Bad")));
     }
 
     #[test]
+    fn replica_rules() {
+        let central = build_acls(BASE, &servers()).unwrap();
+        let replica = build_acls_for(BASE, &servers(), AclFor::Replica).unwrap();
+        assert_eq!(replica[0], PEER);
+        assert!(replica[1].starts_with("{1}to dn.subtree=\"ou=guests,"));
+        assert!(!replica.iter().any(|a| a.contains("ou=sites")), "no site rules on a replica");
+        assert_eq!(node_rules(&replica, 3), node_rules(&central, 9));
+        assert_eq!(replica.len(), central.len() - 6);
+        for (i, r) in replica.iter().enumerate() {
+            assert!(r.starts_with(&format!("{{{i}}}")));
+        }
+        assert_eq!(site_dn(7, BASE), "cn=site-7,ou=sites,dc=example,dc=org");
+    }
+
+    #[test]
     fn rejects_bad_base() {
         assert!(build_acls("dc=x) by * write", &[]).is_err());
+        assert!(build_acls_for("dc=x) by * write", &[], AclFor::Replica).is_err());
     }
 }

@@ -145,13 +145,23 @@ impl Agent {
         .fetch_all(&self.pool)
         .await?;
         let (servers_txt, acl_txt) = vpn::policy_content(&servers, &acl);
+        // Phase 4: the central host reaches the other buildings' site networks through its own
+        // building's satellite (applied on the host by `dari site-routes`)
+        let routes = {
+            let mut conn = self.pool.acquire().await?;
+            let sites = crate::api::sites::load_sites(&mut conn).await?;
+            crate::api::sites::central_routes(&sites, crate::api::sites::central_nfs_ip(&mut conn).await?)
+        };
+        let routes_txt = vpn::routes_content(&routes);
+        let n_routes = routes.len();
         self.blocking(move |a| {
             std::fs::create_dir_all(&a.cfg.vpn_policy_dir)?;
             vpn::atomic_write(&a.cfg.vpn_policy_dir, "servers", servers_txt.as_bytes(), 0o644)?;
-            vpn::atomic_write(&a.cfg.vpn_policy_dir, "acl", acl_txt.as_bytes(), 0o644)
+            vpn::atomic_write(&a.cfg.vpn_policy_dir, "acl", acl_txt.as_bytes(), 0o644)?;
+            vpn::atomic_write(&a.cfg.vpn_policy_dir, "routes", routes_txt.as_bytes(), 0o644)
         })
         .await?;
-        tracing::info!("VPN policy written: {} servers, {} acl entries", servers.len(), acl.len());
+        tracing::info!("VPN policy written: {} servers, {} acl entries, {n_routes} site routes", servers.len(), acl.len());
         Ok(())
     }
 

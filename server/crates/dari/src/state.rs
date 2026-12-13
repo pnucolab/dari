@@ -32,6 +32,7 @@ impl AppState {
         let keys = Keys::derive(&cfg.secret_key);
         let ldap = Ldap::new(&cfg.ldap_uri, &cfg.ldap_base_dn);
         let http = reqwest::Client::builder()
+            .tls_backend_preconfigured(crate::site::http::tls_config(&[])?)
             .timeout(Duration::from_secs(3))
             .connect_timeout(Duration::from_secs(2))
             .redirect(reqwest::redirect::Policy::none())

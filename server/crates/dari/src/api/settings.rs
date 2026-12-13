@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::common;
+use super::{common, sites};
 use crate::db;
 use crate::error::{ApiError, ApiResult, success};
 use crate::mail::{self, SMTP_KEYS};
@@ -116,6 +116,29 @@ pub async fn set_defaults(State(st): State<Shared>, _a: Admin, Params(m): Params
             }
         }
     };
+    // Phase 4 (site satellites): missing = unchanged, "" / null = clear
+    let central_nfs_ip: Option<Option<std::net::IpAddr>> = match m.get(sites::SETTING_CENTRAL_NFS_IP) {
+        None => None,
+        Some(_) => match str_of(&m, sites::SETTING_CENTRAL_NFS_IP).as_str() {
+            "" => Some(None),
+            v => {
+                let ip = crate::validate::parse_ip(v).ok_or_else(|| ApiError::bad("invalid_central_nfs_ip"))?;
+                // the DARI host must have an address in one of the site networks
+                let mut conn = st.pool.acquire().await?;
+                if sites::site_of(&sites::load_sites(&mut conn).await?, ip).is_none() {
+                    return Err(ApiError::bad("invalid_central_nfs_ip"));
+                }
+                Some(Some(ip))
+            }
+        },
+    };
+    let forward_ports: Option<Vec<u16>> = match m.get(sites::SETTING_FORWARD_PORTS) {
+        None => None,
+        Some(_) => Some(
+            sites::parse_forward_ports(&str_of(&m, sites::SETTING_FORWARD_PORTS))
+                .ok_or_else(|| ApiError::bad("invalid_forward_ports"))?,
+        ),
+    };
     let group_exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM linux_groups WHERE name = $1)")
         .bind(&gid)
         .fetch_one(&st.pool)
@@ -145,6 +168,18 @@ pub async fn set_defaults(State(st): State<Shared>, _a: Admin, Params(m): Params
         }
         Some(Some(mtu)) => db::set_setting(&mut *tx, "wg_mtu", &mtu.to_string()).await?,
     }
+    match central_nfs_ip {
+        None => {}
+        Some(None) => {
+            sqlx::query("DELETE FROM settings WHERE key = $1").bind(sites::SETTING_CENTRAL_NFS_IP).execute(&mut *tx).await?;
+        }
+        Some(Some(ip)) => db::set_setting(&mut *tx, sites::SETTING_CENTRAL_NFS_IP, &ip.to_string()).await?,
+    }
+    if let Some(ports) = forward_ports {
+        db::set_setting(&mut *tx, sites::SETTING_FORWARD_PORTS, &sites::format_ports(&ports)).await?;
+    }
+    // the central host's routes to the other sites (VPN) depend on central_nfs_ip
+    crate::jobs::policy_sync(&mut *tx).await?;
     tx.commit().await?;
     Ok(success())
 }

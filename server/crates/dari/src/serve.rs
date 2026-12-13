@@ -70,6 +70,9 @@ async fn ldap_bootstrap(st: Shared) {
     if let Err(e) = ldapsync::sync_guests(&st.pool, &st.ldap).await {
         tracing::warn!("LDAP guest sync failed: {e:#}");
     }
+    if let Err(e) = crate::api::sites::sync_site_accounts(&st).await {
+        tracing::warn!("LDAP site account sync failed: {e:#}");
+    }
     match crate::labadm::resync(&st.pool, &st.ldap).await {
         Ok((n, d)) => tracing::info!("labadm groups synced: {n} labs, {d} stale groups deleted"),
         Err(e) => tracing::warn!("labadm group sync failed: {e:#}"),

@@ -122,6 +122,17 @@ pub fn policy_content(servers: &[String], acl: &[(String, String)]) -> (String, 
     (s, a)
 }
 
+/// `routes`: `<subnet> <gateway>` per line (IPv4 only, re-validated), for `dari site-routes`.
+pub fn routes_content(routes: &[crate::api::sites::Route]) -> String {
+    let mut s = String::new();
+    for r in routes {
+        if let (Ok(net), Ok(via)) = (r.subnet.parse::<ipnet::Ipv4Net>(), r.via.parse::<std::net::Ipv4Addr>()) {
+            s.push_str(&format!("{} {via}\n", net.trunc()));
+        }
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

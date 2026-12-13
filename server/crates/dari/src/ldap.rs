@@ -12,6 +12,9 @@ use crate::validate::{
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The main (mdb) database in cn=config, on the central directory and on replicas.
+pub const MDB_CONFIG_DN: &str = "olcDatabase={1}mdb,cn=config";
+
 pub const LOCKED_TIME: &str = "000001010000Z";
 
 const RC_SUCCESS: u32 = 0;
@@ -152,6 +155,10 @@ impl Ldap {
         crate::acl::node_dn(id, &self.base)
     }
 
+    pub fn site_dn(&self, id: i64) -> String {
+        crate::acl::site_dn(id, &self.base)
+    }
+
     async fn connect(&self) -> LResult<ldap3::Ldap> {
         let settings = LdapConnSettings::new().set_conn_timeout(TIMEOUT);
         let (conn, ldap) = LdapConnAsync::with_settings(settings, &self.uri).await?;
@@ -213,7 +220,7 @@ impl Ldap {
     /// Make sure the OUs and the default password policy exist.
     pub async fn ensure_base(&self) -> LResult<()> {
         let mut ldap = self.admin().await?;
-        for ou in ["users", "guests", "groups", "nodes", "policies"] {
+        for ou in ["users", "guests", "groups", "nodes", "policies", "sites"] {
             let dn = format!("ou={ou},{}", self.base);
             Self::ensure_entry(
                 &mut ldap,
@@ -532,8 +539,23 @@ impl Ldap {
 
     /// Create or update the node service account with a new `{ARGON2}` password.
     pub async fn set_node_password(&self, id: i64, hash: &str) -> LResult<String> {
-        let dn = self.node_dn(id);
-        let cn = format!("node-{id}");
+        self.set_service_password(self.node_dn(id), format!("node-{id}"), hash).await
+    }
+
+    /// Create or update the replication account of a site satellite with a new `{ARGON2}` password.
+    pub async fn set_site_password(&self, id: i64, hash: &str) -> LResult<String> {
+        self.set_service_password(self.site_dn(id), format!("site-{id}"), hash).await
+    }
+
+    pub async fn delete_site(&self, id: i64) -> LResult<()> {
+        let dn = self.site_dn(id);
+        self.delete_entry(&dn).await
+    }
+
+    async fn set_service_password(&self, dn: String, cn: String, hash: &str) -> LResult<String> {
+        if !hash.starts_with("{ARGON2}") {
+            return Err(LdapErr::Invalid("service password hash"));
+        }
         let mut ldap = self.admin().await?;
         if Self::exists(&mut ldap, &dn).await? {
             let res = ldap
@@ -588,21 +610,59 @@ impl Ldap {
 
     /// Replace olcAccess of the main database.
     pub async fn apply_acls(&self, rules: Vec<String>) -> LResult<()> {
-        // olcAccess is X-ORDERED; ldap3 takes a HashSet per modification, so send one value per
-        // modification (replace with the first, then add the rest in order) in a single atomic modify.
-        let mut mods: Vec<Mod<String>> = Vec::with_capacity(rules.len());
-        for (i, rule) in rules.into_iter().enumerate() {
+        self.replace_ordered(MDB_CONFIG_DN, "olcAccess", rules).await
+    }
+
+    /// Replace an (X-ORDERED) attribute of a cn=config entry with `values`, in order; an empty list
+    /// deletes the attribute.
+    pub async fn replace_ordered(&self, dn: &str, attr: &str, values: Vec<String>) -> LResult<()> {
+        // ldap3 takes a HashSet per modification, so send one value per modification (replace with
+        // the first, then add the rest in order) in a single atomic modify.
+        let mut mods: Vec<Mod<String>> = Vec::with_capacity(values.len().max(1));
+        if values.is_empty() {
+            mods.push(Mod::Replace(attr.to_string(), HashSet::new()));
+        }
+        for (i, v) in values.into_iter().enumerate() {
             if i == 0 {
-                mods.push(Mod::Replace("olcAccess".to_string(), set(vec![rule])));
+                mods.push(Mod::Replace(attr.to_string(), set(vec![v])));
             } else {
-                mods.push(Mod::Add("olcAccess".to_string(), set(vec![rule])));
+                mods.push(Mod::Add(attr.to_string(), set(vec![v])));
             }
         }
         let mut ldap = self.admin().await?;
-        let res = ldap.with_timeout(TIMEOUT).modify("olcDatabase={1}mdb,cn=config", mods).await?;
+        let res = ldap.with_timeout(TIMEOUT).modify(dn, mods).await?;
         let _ = ldap.unbind().await;
-        check("modify olcAccess", res, &[])?;
+        check("modify config", res, &[])?;
         Ok(())
+    }
+
+    /// Values of `attr` of the entry `dn` (base search with manage rights), as returned by slapd
+    /// (X-ORDERED values keep their `{n}` prefix). Missing entry = empty.
+    pub async fn read_values(&self, dn: &str, attr: &str) -> LResult<Vec<String>> {
+        let mut ldap = self.admin().await?;
+        let res = ldap.with_timeout(TIMEOUT).search(dn, Scope::Base, "(objectClass=*)", vec![attr]).await?;
+        let _ = ldap.unbind().await;
+        if res.1.rc == RC_NO_SUCH_OBJECT {
+            return Ok(vec![]);
+        }
+        let (entries, _) = res.success()?;
+        let Some(entry) = entries.into_iter().next() else { return Ok(vec![]) };
+        let entry = SearchEntry::construct(entry);
+        let mut out = entry.attrs.get(attr).cloned().unwrap_or_default();
+        if let Some(bin) = entry.bin_attrs.get(attr) {
+            out.extend(bin.iter().filter_map(|b| String::from_utf8(b.clone()).ok()));
+        }
+        Ok(out)
+    }
+
+    /// `contextCSN` of the base entry (replication progress of a replica), first value.
+    pub async fn context_csn(&self) -> LResult<Option<String>> {
+        if !is_valid_base_dn(&self.base) {
+            return Err(LdapErr::Invalid("base dn"));
+        }
+        let mut v = self.read_values(&self.base.clone(), "contextCSN").await?;
+        v.sort();
+        Ok(v.pop())
     }
 }
 

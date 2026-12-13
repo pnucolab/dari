@@ -1,4 +1,5 @@
-//! DARI: portal API + OIDC provider (`serve`), privileged worker (`agent`), `migrate`, `healthcheck`.
+//! DARI: portal API + OIDC provider (`serve`), privileged worker (`agent`), `migrate`, `healthcheck`,
+//! site satellite agent (`site`) and the central host's site routes (`site-routes`).
 
 mod acl;
 mod agent;
@@ -16,6 +17,7 @@ mod mail;
 mod nodeops;
 mod oidc_glue;
 mod serve;
+mod site;
 mod state;
 mod topology;
 mod totp;
@@ -47,6 +49,10 @@ enum Cmd {
     Migrate,
     /// GET /health on LISTEN; exit code 0 if healthy
     Healthcheck,
+    /// Site satellite agent: LDAP replica config, site-to-site WireGuard, routes, forwarding policy
+    Site,
+    /// Central host: keep the routes to the other sites (written by the agent) in the host table
+    SiteRoutes,
 }
 
 /// Asia/Seoul (UTC+9, no DST).
@@ -124,6 +130,12 @@ fn main() -> ExitCode {
         }
     };
     let result = rt.block_on(async {
+        // satellite subcommands need neither the database nor SECRET_KEY
+        match cli.cmd {
+            Cmd::Site => return site::run().await,
+            Cmd::SiteRoutes => return site::run_routes().await,
+            _ => {}
+        }
         let cfg = config::Config::from_env()?;
         match cli.cmd {
             Cmd::Serve => serve::run(cfg).await,
@@ -136,7 +148,7 @@ fn main() -> ExitCode {
                 tracing::info!("migrations done");
                 Ok(())
             }
-            Cmd::Healthcheck => Ok(()),
+            Cmd::Healthcheck | Cmd::Site | Cmd::SiteRoutes => Ok(()),
         }
     });
     match result {

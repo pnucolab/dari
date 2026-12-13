@@ -1,0 +1,78 @@
+# DARI site satellite: one per building (plan Phase 4, see README.md here).
+#  - ldap: read-only replica of the central directory (syncrepl over post-quantum LDAPS), serving
+#    the building's nodes on SATELLITE_IP:636 (own ML-DSA-65 certificate); keeps logins working
+#    when the link to the central DARI is down.
+#  - site: `dari site` (host network, NET_ADMIN only): replica config, site-to-site WireGuard
+#    `dari-site`, routes to the other buildings' site networks, nftables forwarding policy (NFS,
+#    ICMP, configured extra ports; no NAT). Keeps the last good config when central is unreachable.
+# Host prerequisites: net.ipv4.ip_forward=1 (sysctl.d, before Docker starts), wireguard kernel
+# module, UDP SITE_WG_PORT reachable from the other satellites.
+#   cp .env.example .env   # fill in DARI_URL, SITE_KEY, SATELLITE_IP, …
+#   docker compose up -d --build
+x-logging: &logging
+  driver: "json-file"
+  options:
+    max-size: "20m"
+    max-file: "4"
+
+services:
+  ldap:
+    build: ../ldap
+    image: dari-ldap:local
+    environment:
+      LDAP_ROLE: consumer
+      LDAP_DOMAIN: ${LDAP_DOMAIN}
+      LDAP_BASE_DN: ${LDAP_BASE_DN:-}
+      # the replica's certificate is issued for the satellite's site address (nodes connect to it)
+      SITE_DOMAIN: ${SATELLITE_IP:?SATELLITE_IP must be set}
+      LDAP_CERT_RENEW_DAYS: ${LDAP_CERT_RENEW_DAYS:-60}
+    ports:
+      - "${SATELLITE_IP}:636:636"
+    volumes:
+      # replicated directory incl. password hashes: root/ldap-only (mode 0700)
+      - ./data/ldap_data:/var/lib/openldap/openldap-data
+      - ./data/ldap_config:/etc/openldap/slapd.d
+      - ./data/ldap_certs:/etc/openldap/certs
+      # central CA (written by `dari site`) used to verify the central LDAPS server
+      - ./data/replica:/etc/openldap/replica:ro
+      - ldap_run:/var/lib/openldap/run
+    restart: always
+    logging: *logging
+
+  site:
+    build: ../server
+    image: dari-server:local
+    command: ["site"]
+    network_mode: host
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp, /run]
+    environment:
+      DARI_URL: ${DARI_URL:?DARI_URL must be set (https://<central DARI>)}
+      SITE_KEY: ${SITE_KEY:?SITE_KEY must be set (shown once when the site is created)}
+      SATELLITE_IP: ${SATELLITE_IP}
+      SITE_ENDPOINT: ${SITE_ENDPOINT:-}
+      DARI_CA_FILE: ${DARI_CA_FILE:-}
+      STATE_DIR: /var/lib/dari-site
+      REPLICA_DIR: /etc/openldap/replica
+      REPLICA_CA_FILE: /etc/openldap/certs/ca.crt
+      TZ: ${TZ:-Asia/Seoul}
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      # WireGuard private key + last good config (secrets): root-only
+      - ./data/site:/var/lib/dari-site
+      - ./data/replica:/etc/openldap/replica
+      - ./data/ldap_certs/ca.crt:/etc/openldap/certs/ca.crt:ro
+      - ldap_run:/var/lib/openldap/run
+    depends_on:
+      ldap:
+        condition: service_healthy
+    restart: always
+    logging: *logging
+
+volumes:
+  # ldapi socket of the replica (`dari site` configures it with SASL EXTERNAL as root)
+  ldap_run:

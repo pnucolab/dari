@@ -6,15 +6,33 @@
 #  2. First start: builds cn=config and the base entry.
 #  3. Every start: brings cn=config and the tree up to date (idempotent, also upgrades existing
 #     installs in place): argon2 + ppolicy modules, {ARGON2} hashing, PQ-only TLS 1.3, peercred
-#     ACLs for root (uid 0) and dari (uid 10001), size limits, ppolicy overlay, ou=users/guests/
-#     groups/nodes/policies and the default password policy. This runs against a private ldapi socket so
+#     ACLs for root (uid 0) and dari (uid 10001), size limits, ppolicy + syncprov overlays, ou=users/guests/
+#     groups/nodes/policies/sites and the default password policy. This runs against a private ldapi socket so
 #     nobody can connect before the directory is upgraded.
 #  4. Runs slapd in the foreground: LDAPS on 636 and ldapi in the shared ldap_run volume.
+#
+# LDAP_ROLE=provider (default, the central DARI): also loads syncprov so the site satellites can
+# replicate, and creates the tree (structure.ldif).
+# LDAP_ROLE=consumer (a site satellite, site/compose.yml): read-only syncrepl replica. The database
+# starts empty (no base entry, no OUs: everything arrives by replication); `dari site` writes the
+# syncrepl directive (PQ-only LDAPS to central, central CA pinned) and the site's node ACLs over
+# ldapi. Own ML-DSA-65 CA + certificate (SITE_DOMAIN = the satellite's site address). ppolicy runs
+# locally (failures/lockouts are recorded on the replica, not forwarded); central locks replicate.
 set -euo pipefail
 
 LDAP_BASE_DN=${LDAP_BASE_DN:-dc=${LDAP_DOMAIN//./,dc=}}
+LDAP_ROLE=${LDAP_ROLE:-provider}
+case "$LDAP_ROLE" in provider|consumer) ;; *) echo "ldap: LDAP_ROLE must be provider or consumer" >&2; exit 1 ;; esac
 LDAP_ORGANISATION=${LDAP_ORGANISATION:-$LDAP_DOMAIN}
-LDAP_TLS_VERIFY_CLIENT=${LDAP_TLS_VERIFY_CLIENT:-try}
+# Client certificates are not used (dari/agent: ldapi peercred; nodes, VPN, sites: simple binds). Do
+# not request them: a syncrepl consumer presents its own server certificate (another CA), which a
+# "try"/"demand" provider rejects.
+LDAP_TLS_VERIFY_CLIENT=${LDAP_TLS_VERIFY_CLIENT:-never}
+case "$LDAP_TLS_VERIFY_CLIENT" in
+    never|allow) ;;
+    *) echo "ldap: LDAP_TLS_VERIFY_CLIENT=$LDAP_TLS_VERIFY_CLIENT would break site replicas; using never" >&2
+       LDAP_TLS_VERIFY_CLIENT=never ;;
+esac
 RENEW_DAYS=${LDAP_CERT_RENEW_DAYS:-60}
 CERTS=/etc/openldap/certs
 CONFIG=/etc/openldap/slapd.d
@@ -113,8 +131,11 @@ bootstrap() {
         echo
         echo "$config" | sed '1,/^#SCHEMAS$/d'
     } | slapadd -n0 -F "$CONFIG"
-    envsubst '${LDAP_BASE_DN} ${LDAP_ORGANISATION} ${LDAP_DC}' < "$BOOT/base.ldif.in" \
-        | slapadd -n1 -F "$CONFIG"
+    # a replica starts empty: the base entry arrives by replication (with the provider's entryUUID)
+    if [ "$LDAP_ROLE" = provider ]; then
+        envsubst '${LDAP_BASE_DN} ${LDAP_ORGANISATION} ${LDAP_DC}' < "$BOOT/base.ldif.in" \
+            | slapadd -n1 -F "$CONFIG"
+    fi
 }
 
 # --- 3. idempotent upgrade -------------------------------------------------------------------
@@ -176,6 +197,10 @@ upgrade() {
         log "loading argon2 module"
         printf 'dn: cn=module{0},cn=config\nchangetype: modify\nadd: olcModuleLoad\nolcModuleLoad: argon2.so m=19456 t=2 p=1\n' | lmodify
     fi
+    if [ "$LDAP_ROLE" = provider ] && ! grep -q 'syncprov\.so' <<< "$modules"; then
+        log "loading syncprov module (site replicas)"
+        printf 'dn: cn=module{0},cn=config\nchangetype: modify\nadd: olcModuleLoad\nolcModuleLoad: syncprov.so\n' | lmodify
+    fi
 
     lmodify <<EOF
 dn: olcDatabase={-1}frontend,cn=config
@@ -199,6 +224,9 @@ olcTLSProtocolMin: 3.4
 -
 replace: olcTLSECName
 olcTLSECName: $TLS_GROUPS
+-
+replace: olcTLSVerifyClient
+olcTLSVerifyClient: $LDAP_TLS_VERIFY_CLIENT
 EOF
 
     mdb=$(lsearch "cn=config" one "(olcSuffix=$LDAP_BASE_DN)" dn | sed -n 's/^dn: //p')
@@ -237,8 +265,9 @@ EOF
     fi
 
     limits=$(lsearch "$mdb" base "(objectClass=*)" olcLimits)
-    if ! grep -q "uidNumber=10001" <<< "$limits" || ! grep -q "ou=nodes" <<< "$limits"; then
-        log "setting size limits for peercred and node identities"
+    if ! grep -q "uidNumber=10001" <<< "$limits" || ! grep -q "ou=nodes" <<< "$limits" \
+        || ! grep -q "ou=sites" <<< "$limits"; then
+        log "setting size limits for peercred, node and site identities"
         lmodify <<EOF
 dn: $mdb
 changetype: modify
@@ -246,7 +275,14 @@ replace: olcLimits
 olcLimits: {0}dn.exact="$PEER_ROOT" size=unlimited time=unlimited
 olcLimits: {1}dn.exact="$PEER_DARI" size=unlimited time=unlimited
 olcLimits: {2}dn.onelevel="ou=nodes,$LDAP_BASE_DN" size=unlimited time=unlimited
+olcLimits: {3}dn.onelevel="ou=sites,$LDAP_BASE_DN" size=unlimited time=unlimited
 EOF
+    fi
+
+    # replication bookkeeping (provider and consumer)
+    if ! grep -q '^olcDbIndex: entryCSN' <<< "$(lsearch "$mdb" base "(objectClass=*)" olcDbIndex)"; then
+        log "indexing entryCSN, entryUUID"
+        printf 'dn: %s\nchangetype: modify\nadd: olcDbIndex\nolcDbIndex: entryCSN eq\nolcDbIndex: entryUUID eq\n' "$mdb" | lmodify
     fi
 
     if [ -z "$(lsearch "$mdb" one "(objectClass=olcPPolicyConfig)" dn)" ]; then
@@ -259,6 +295,21 @@ olcOverlay: ppolicy
 olcPPolicyDefault: cn=default,ou=policies,$LDAP_BASE_DN
 EOF
     fi
+
+    if [ "$LDAP_ROLE" = provider ] && [ -z "$(lsearch "$mdb" one "(objectClass=olcSyncProvConfig)" dn)" ]; then
+        log "adding syncprov overlay (site replicas)"
+        ladd <<EOF
+dn: olcOverlay=syncprov,$mdb
+objectClass: olcOverlayConfig
+objectClass: olcSyncProvConfig
+olcOverlay: syncprov
+olcSpCheckpoint: 100 10
+olcSpSessionlog: 10000
+EOF
+    fi
+
+    # A replica gets its tree (and its password policy) by replication only.
+    [ "$LDAP_ROLE" = provider ] || return 0
 
     # Directory structure: add every entry of structure.ldif that does not exist yet
     local entry dn rc
@@ -284,10 +335,18 @@ setup_tls
 
 mkdir -p "$CONFIG" "$DATA" /run/openldap "$RUN_DIR"
 if [ -z "$(ls -A "$CONFIG")" ]; then
+    if [ "$LDAP_ROLE" = consumer ] && [ -z "${LDAP_ADMIN_PASSWORD:-}" ]; then
+        # never used: a replica is administered over ldapi (peercred) only
+        LDAP_ADMIN_PASSWORD=$(openssl rand -base64 33)
+    fi
     : "${LDAP_ADMIN_PASSWORD:?LDAP_ADMIN_PASSWORD is required for the first start}"
     bootstrap
 fi
 chown -R ldap:ldap "$CONFIG" "$DATA" /run/openldap
+# a replica's data (password hashes) is ldap-only on the satellite
+if [ "$LDAP_ROLE" = consumer ]; then
+    chmod 700 "$DATA" "$CONFIG"
+fi
 chown ldap:ldap "$RUN_DIR"
 chmod 755 "$RUN_DIR"            # dari (uid 10001) must reach the socket
 
@@ -298,5 +357,5 @@ upgrade
 stop_setup_slapd
 
 rm -f "$RUN_DIR/ldapi"
-log "starting slapd (ldaps:// and $PUBLIC_URI)"
+log "starting slapd as $LDAP_ROLE (ldaps:// and $PUBLIC_URI)"
 exec slapd -d stats -u ldap -g ldap -F "$CONFIG" -h "ldaps:/// $PUBLIC_URI"

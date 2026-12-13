@@ -4,7 +4,7 @@
 //! and the `/oauth/*`, `/.well-known/openid-configuration`, `/api/oauth/*` routes.
 //! It knows nothing about DARI users directly: the host binary supplies an [`IdentityProvider`].
 //!
-//! Spec: `.omc/plans/rust-cutover.md` ("OIDC provider").
+//! Spec: `docs/plan.md` ("OIDC provider").
 //!
 //! Requirements on the host:
 //! - serve the router with `into_make_service_with_connect_info::<SocketAddr>()` (the peer address

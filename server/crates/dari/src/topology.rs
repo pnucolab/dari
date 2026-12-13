@@ -1,5 +1,5 @@
-//! Sites, addressing and NFS visibility (plan Phase 3 §2, §3, §5): one model shared by
-//! `/api/node/config`, `/api/storage/config`, `/api/node/wireguard` and the nfssudo path mapping,
+//! Sites, addressing and NFS visibility (plan Phase 3 §2, §3, §5, Phase 4): one model shared by
+//! `/api/node/config`, `/api/storage/config` and the nfssudo path mapping,
 //! so a compute node mounts exactly what its storage servers export to it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -22,8 +22,6 @@ pub struct Srv {
     #[sqlx(try_from = "IpNet")]
     pub ip: Addr,
     pub server_type: String,
-    pub wg_public_key: Option<String>,
-    pub wg_address: Option<IpNet>,
     pub site_id: Option<i64>,
     pub nfs_ip: Option<IpNet>,
     pub lab_group_id: Option<i64>,
@@ -40,15 +38,12 @@ impl From<IpNet> for Addr {
     }
 }
 
-pub const SRV_COLS: &str = "id, domainname, ip, server_type, wg_public_key, wg_address, site_id, nfs_ip, lab_group_id,
+pub const SRV_COLS: &str = "id, domainname, ip, server_type, site_id, nfs_ip, lab_group_id,
     scratch_dir, scratch_purge_days";
 
 impl Srv {
     pub fn ip(&self) -> IpAddr {
         self.ip.0
-    }
-    pub fn wg(&self) -> Option<IpAddr> {
-        self.wg_address.map(|n| n.addr())
     }
     pub fn nfs(&self) -> Option<IpAddr> {
         self.nfs_ip.map(|n| n.addr())
@@ -67,10 +62,10 @@ pub fn same_site(a: &Srv, b: &Srv) -> bool {
     a.site_id.is_some() && a.site_id == b.site_id && a.nfs_ip.is_some() && b.nfs_ip.is_some()
 }
 
-/// Address `viewer` uses to reach `target`: the private NFS address within a site, the WireGuard
-/// overlay address otherwise. `None` while the needed address is not known yet.
-pub fn address_for(target: &Srv, viewer: &Srv) -> Option<IpAddr> {
-    if same_site(target, viewer) { target.nfs() } else { target.wg() }
+/// Address `viewer` uses to reach `target`: always the private NFS address (Phase 4: other sites
+/// are reached through the site satellites, routed without NAT). `None` while it is not set.
+pub fn address_for(target: &Srv, _viewer: &Srv) -> Option<IpAddr> {
+    target.nfs()
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -342,8 +337,6 @@ pub mod tests {
             domainname: format!("s{id}"),
             ip: Addr(format!("192.0.2.{id}").parse().unwrap()),
             server_type: kind.into(),
-            wg_public_key: None,
-            wg_address: Some(IpNet::from(format!("10.250.0.{id}").parse::<IpAddr>().unwrap())),
             site_id: site,
             nfs_ip: nfs.map(|n| IpNet::from(n.parse::<IpAddr>().unwrap())),
             lab_group_id: None,
@@ -352,12 +345,12 @@ pub mod tests {
         }
     }
 
-    /// storage 1 (site 1), storage 2 (no site), compute 3 (site 1, restricted to group 10),
+    /// storage 1 (site 1), storage 2 (site 2), compute 3 (site 1, restricted to group 10),
     /// compute 4 (site 2), compute 5 (site 1 but no nfs ip, unrestricted)
     pub fn sample() -> Topology {
         let servers = vec![
             srv(1, "storage", Some(1), Some("192.168.1.1")),
-            srv(2, "storage", None, None),
+            srv(2, "storage", Some(2), Some("192.168.2.2")),
             srv(3, "compute", Some(1), Some("192.168.1.3")),
             srv(4, "compute", Some(2), Some("192.168.2.4")),
             srv(5, "compute", Some(1), None),
@@ -399,14 +392,16 @@ pub mod tests {
         assert!(same_site(s1, c3));
         assert!(!same_site(s1, c4));
         assert!(!same_site(s1, c5), "no nfs ip -> own site");
-        assert!(!same_site(s2, c3), "no site -> own site");
+        assert!(!same_site(s2, c3), "other site");
+        assert!(same_site(s2, c4));
+        let lone = srv(6, "compute", None, Some("192.168.9.6"));
+        assert!(!same_site(&lone, s1), "no site -> own site");
+        // always the private NFS address: other sites are routed through the satellites
         assert_eq!(address_for(s1, c3).unwrap().to_string(), "192.168.1.1");
         assert_eq!(address_for(c3, s1).unwrap().to_string(), "192.168.1.3");
-        assert_eq!(address_for(s1, c4).unwrap().to_string(), "10.250.0.1");
-        assert_eq!(address_for(s1, c5).unwrap().to_string(), "10.250.0.1");
-        let mut no_wg = srv(6, "compute", None, None);
-        no_wg.wg_address = None;
-        assert_eq!(address_for(&no_wg, s1), None);
+        assert_eq!(address_for(s1, c4).unwrap().to_string(), "192.168.1.1");
+        assert_eq!(address_for(c4, s1).unwrap().to_string(), "192.168.2.4");
+        assert_eq!(address_for(c5, s1), None, "no nfs ip -> no NFS address");
     }
 
     #[test]
@@ -416,25 +411,24 @@ pub mod tests {
         let s2 = t.server(2).unwrap();
         let ex1 = t.share_exports(s1);
         assert_eq!(ex1.len(), 2);
-        // lab-a: restricted node 3 (group 10, same site) + unrestricted 4 and 5 (overlay)
+        // lab-a: restricted node 3 (group 10, same site) + unrestricted 4 (other site); 5 has no nfs ip
         assert_eq!(ex1[0].0, "/export/lab-a");
         assert_eq!(
             ex1[0].1,
             vec![
-                Client { address: "10.250.0.4".into(), same_site: false },
-                Client { address: "10.250.0.5".into(), same_site: false },
                 Client { address: "192.168.1.3".into(), same_site: true },
+                Client { address: "192.168.2.4".into(), same_site: false },
             ]
         );
         // lab-b: not visible to node 3 (allowed group 10 only)
         assert!(!ex1[1].1.iter().any(|c| c.address == "192.168.1.3"));
         let ex2 = t.share_exports(s2);
         assert_eq!(ex2[1].0, "/srv/only4");
-        assert_eq!(ex2[1].1, vec![Client { address: "10.250.0.4".into(), same_site: false }]);
+        assert_eq!(ex2[1].1, vec![Client { address: "192.168.2.4".into(), same_site: true }]);
         // every export client sees the share in its own node config
         for storage in [s1, s2] {
             for (path, clients) in t.share_exports(storage) {
-                for node in t.servers.iter().filter(|s| s.is_compute()) {
+                for node in t.servers.iter().filter(|s| s.is_compute() && s.nfs().is_some()) {
                     let exported = clients.iter().any(|c| Some(c.address.parse().unwrap()) == address_for(node, storage));
                     let mounted = t.node_shares(node).iter().any(|(sh, st, _)| st.id == storage.id && clean_root(&sh.export_path) == path);
                     assert_eq!(exported, mounted, "{path} node {}", node.id);
@@ -452,9 +446,9 @@ pub mod tests {
         let names: Vec<&str> = homes.iter().map(|(a, _)| a.username.as_str()).collect();
         assert_eq!(names, vec!["alice", "bob", "carol"], "no primary group -> no export");
         let of = |n: &str| homes.iter().find(|(a, _)| a.username == n).unwrap().1.iter().map(|c| c.address.clone()).collect::<Vec<_>>();
-        assert_eq!(of("alice"), vec!["10.250.0.4", "10.250.0.5", "192.168.1.3"]);
-        assert_eq!(of("bob"), vec!["10.250.0.4", "10.250.0.5"]);
-        assert_eq!(of("carol"), vec!["10.250.0.4", "10.250.0.5", "192.168.1.3"], "secondary member of group 10");
+        assert_eq!(of("alice"), vec!["192.168.1.3", "192.168.2.4"]);
+        assert_eq!(of("bob"), vec!["192.168.2.4"]);
+        assert_eq!(of("carol"), vec!["192.168.1.3", "192.168.2.4"], "secondary member of group 10");
     }
 
     #[test]

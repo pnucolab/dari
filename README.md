@@ -1,10 +1,10 @@
-# DARI - IT Infrastructure Management System
+# DARI 2 - IT Infrastructure Management System
 
-DARI manages the users of a compute cluster in one place: a web portal for accounts and
+DARI 2 manages the users of a compute cluster in one place: a web portal for accounts and
 approvals, an LDAP directory for Linux logins, an OpenVPN server with OTP, home directories and
 NFS shares on compute/storage nodes, and an OAuth2/OpenID Connect provider for single sign-on.
 
-Version 2 is a single Rust binary (`dari`) plus a static web UI, without Python or Node at
+It is a single Rust binary (`dari`) plus a static web UI, without Python or Node at
 runtime, and uses **post-quantum cryptography only** for the VPN and LDAPS.
 
 ## Features
@@ -16,7 +16,10 @@ runtime, and uses **post-quantum cryptography only** for the VPN and LDAPS.
 - **VPN**: OpenVPN with LDAP password + TOTP, session tokens for reconnects, fixed per-device IPs,
   per-user forwarding policy (users reach only the servers their groups allow)
 - **Compute/storage nodes**: Debian packages that configure LDAP logins, NFS homes/shares (private
-  NFS network within a site, WireGuard overlay between sites), local scratch and GPU monitoring
+  NFS network per building), local scratch and GPU monitoring
+- **Site satellites**: one small host per building with a read-only LDAP replica (logins keep
+  working when the central DARI is unreachable) and a site-to-site WireGuard router that routes
+  the buildings' NFS networks without NAT ([site/README.md](site/README.md))
 - **Lab admins**: `nfssudo` (fixed root file operations on their lab's NFS data), `sudo` on
   lab-owned servers, package requests for shared servers
 - **SSO**: DARI is an OAuth2 / OpenID Connect provider (authorization code + PKCE, refresh token
@@ -33,6 +36,11 @@ runtime, and uses **post-quantum cryptography only** for the VPN and LDAPS.
 | `agent` | same image → `dari agent` | root with CHOWN, DAC_OVERRIDE, FOWNER only | privileged jobs: home directories, archives, VPN OTP files, VPN session kills, VPN policy files |
 | `vpn` | `./vpn` (Alpine, OpenVPN 2.7) | OpenVPN drops to nobody | VPN :1194 udp + tcp |
 | `caddy` | `./web` (SPA build + `caddy:2-alpine`) | | HTTPS :443/:80, serves the SPA, proxies `/api/*`, `/oauth/*`, `/.well-known/*`, `/health` to `dari` |
+| `site-routes` | same image → `dari site-routes` (profile `sites`) | root with NET_ADMIN only, host network | routes of the DARI host to the other buildings' site networks via its building's satellite |
+
+Each building with site satellites runs [site/compose.yml](site/compose.yml): `ldap`
+(`LDAP_ROLE=consumer`, syncrepl replica) and `site` (`dari site`: replica configuration,
+WireGuard `dari-site`, routes, nftables forwarding policy).
 
 - `dari` talks to LDAP over the **ldapi** socket with **SASL EXTERNAL** (peer credentials): uid
   10001 (`dari`) and uid 0 (`agent`) are granted `manage` by the directory ACLs. dari holds no LDAP
@@ -51,7 +59,9 @@ runtime, and uses **post-quantum cryptography only** for the VPN and LDAPS.
 | VPN (OpenVPN) | TLS 1.3, groups `X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024` only, ML-DSA-65 CA and server certificate, tls-crypt, AES-256-GCM / ChaCha20-Poly1305 |
 | LDAPS (:636) | TLS 1.3, same ML-KEM groups only, ML-DSA-65 CA and server certificate |
 | node ↔ DARI API | HTTPS; the node packages require ML-KEM key exchange (`curl --curves X25519MLKEM768:…`) |
-| NFS between sites | inside WireGuard with a 256-bit pre-shared key per node pair (keys delivered over the ML-KEM API) |
+| NFS between buildings | routed through the satellites' site-to-site WireGuard tunnel with a 256-bit pre-shared key per site pair (keys delivered over the ML-KEM API) |
+| LDAP replication (satellite ↔ central) | syncrepl over LDAPS: TLS 1.3, ML-KEM groups only, central CA pinned; per-site replication account |
+| satellite ↔ DARI API | HTTPS with ML-KEM key exchange only (rustls, `X25519MLKEM768`/`SecP256r1MLKEM768`/`SecP384r1MLKEM1024`) |
 | NFS within a site | plain NFS on the site's private NFS network (no encryption; keep that network physically private) |
 | web portal | Caddy negotiates X25519MLKEM768 with current browsers; the public certificate stays ECDSA (browsers do not support ML-DSA yet) |
 | OIDC ID tokens | RS256 (no relying party supports ML-DSA JOSE yet); transport is PQ |
@@ -102,7 +112,7 @@ See [.env.example](.env.example). Main variables:
 
 | variable | purpose |
 |---|---|
-| `SECRET_KEY` | master key (≥ 32 chars); encrypts OTP secrets, WireGuard PSKs, OIDC signing keys — never change it later |
+| `SECRET_KEY` | master key (≥ 32 chars); encrypts OTP secrets, site WireGuard PSKs, replication passwords, OIDC signing keys — never change it later |
 | `DB_NAME`, `DB_USER`, `DB_PASSWORD` | PostgreSQL |
 | `SITE_DOMAIN`, `SITE_ALIASES` | host names served by Caddy; `SITE_DOMAIN` is also the VPN and LDAP host name |
 | `PUBLIC_URL` | portal origin and OIDC issuer (default `https://$SITE_DOMAIN`) |
@@ -115,7 +125,8 @@ See [.env.example](.env.example). Main variables:
 | `VPN_SUBNET`, `VPN_PUSH_ROUTES`, `VPN_NAT_HOSTS` | client subnet (first half UDP, second half TCP), pushed routes, hosts reachable on 80/443 via NAT |
 | `VPN_SESSION_LIFETIME`, `VPN_SESSION_RENEWAL` | session token lifetime (default 12 h) and renewal (default 1 h) |
 | `VPN_MAX_DEVICES` | devices per user with a fixed VPN IP (default 5) |
-| `WG_SUBNET`, `WG_PORT` | node overlay subnet (default `10.250.0.0/16`) and port (51820) |
+| `WG_SUBNET`, `WG_PORT` | site-to-site overlay (one address per satellite, default `10.250.0.0/16`) and the default WireGuard port (51820) |
+| `COMPOSE_PROFILES` | `sites` starts `site-routes` (when the DARI host is on a building's site network) |
 | `EMAIL_*` | SMTP defaults (can be changed in Admin > Email) |
 | `LDAP_CERT_RENEW_DAYS`, `VPN_CERT_RENEW_DAYS` | certificate renewal margin |
 | `AUTO_UPDATE_SCHEDULE`, `AUTO_UPDATE_REBUILD_DAYS` | security updates |
@@ -191,9 +202,13 @@ Details:
 Register the server in **Admin > Servers** (the API key is shown once), then install the package:
 
 - [compute-node/README.md](compute-node/README.md) — nslcd (PQ LDAPS, pinned CA, per-node bind
-  DN, `nss_min_uid 70000`), autofs homes/shares, WireGuard, all-smi
-- [storage-node/README.md](storage-node/README.md) — NFS exports to WireGuard overlay addresses
+  DN, `nss_min_uid 70000`, the building's replica first), autofs homes/shares, routes to the
+  other buildings, all-smi
+- [storage-node/README.md](storage-node/README.md) — NFS exports to the clients' NFS addresses
   only, `root_squash`
+
+Nodes no longer run WireGuard themselves (packages ≥ 2.2.0); `POST /api/node/wireguard` answers
+`410 Gone`.
 
 Build the packages with `compute-node/build.sh` / `storage-node/build.sh`. Both ship the
 `dari-node` helper (node ops executor, `nfssudo`, sudo audit forwarder).
@@ -206,9 +221,22 @@ when both have the same site and an NFS IP; a server without a site (or without 
 of its own.
 
 - Same site: NFS goes over the private network to the storage server's NFS IP, unencrypted.
-- Different sites: NFS goes over the WireGuard overlay (`WG_SUBNET`) with a PSK per pair. Tunnels
-  exist only for cross-site compute↔storage and storage↔storage pairs; a node with no cross-site
-  peer has no WireGuard interface.
+- Different sites: NFS is routed (no NAT) via the buildings' **site satellites**
+  ([site/README.md](site/README.md)), which link every pair of buildings with a WireGuard tunnel
+  (overlay `WG_SUBNET`, PSK per site pair). The node packages get routes
+  `<other site subnet> via <own satellite>`, and storage servers see the clients' real NFS
+  addresses. The satellites forward only NFS (TCP 2049), ICMP and the **site forward ports**
+  (Admin > Settings); the central DARI host's address on a site network (**central NFS IP**) may
+  reach every port.
+- Each satellite runs a read-only LDAP replica. Nodes of its building get `ldap_uris` with the
+  replica first and the central LDAPS second, and a CA bundle with both CAs.
+- Satellite API (`Authorization: Bearer <site key>`): `GET /api/site/config`,
+  `POST /api/site/register`, `POST /api/site/heartbeat`. Each site has an LDAP replication
+  account `cn=site-<id>,ou=sites` (read access to `ou=users`, `ou=groups`, `ou=nodes`,
+  `ou=policies` only).
+- Central routes: the agent writes `db/vpn_policy/routes` (`<subnet> <satellite IP>` for every
+  other active site), and `site-routes` (`COMPOSE_PROFILES=sites`) applies them on the DARI host, so
+  VPN users (masqueraded to the host) and the portal reach servers in every building.
 - `GET /api/node/config` gives each compute node the `address` (+ `same_site`) of every share it may
   mount and of the dari-home server; `GET /api/storage/config` gives each storage server exactly the
   matching clients: a share is exported only to compute nodes that mount it (share groups ∩ the
@@ -331,7 +359,7 @@ sudo ./install-auto-update.sh
 | `vpn_pki/` | VPN CA, server certificate, tls-crypt and token keys, device IP map |
 | `qr/` | TOTP files for PAM (root 0400) |
 | `ovpn/` | generated client profile |
-| `vpn_policy/` | `servers` and `acl` for the VPN forwarding policy (written by the agent) |
+| `vpn_policy/` | `servers` and `acl` for the VPN forwarding policy, `routes` for `site-routes` (written by the agent) |
 | `caddy_data/`, `caddy_config/` | Caddy certificates |
 
 Named volumes: `ldap_run` (ldapi socket), `vpn_run` (OpenVPN management sockets).
@@ -348,6 +376,9 @@ Named volumes: `ldap_run` (ldapi socket), `vpn_run` (OpenVPN management sockets)
   the server's allowed groups; `openssl s_client -connect <dari>:636` from the node must show
   `X25519MLKEM768`.
 - **LDAP account locked** after failed logins — wait 15 minutes or have an admin reset the password.
+- **Site satellite** (replica stale, tunnel down, routed traffic dropped) — see
+  [site/README.md](site/README.md#troubleshooting); the Sites page shows the last contact, the
+  replica's contextCSN and the tunnel handshakes.
 
 ## License
 
