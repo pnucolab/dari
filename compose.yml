@@ -143,14 +143,15 @@ services:
     sysctls:
       - net.ipv4.ip_forward=1
     ports:
-      - 1194:1194/udp
-      - 1194:1194/tcp
+      - ${VPN_PORT:-1194}:1194/udp
+      - ${VPN_PORT:-1194}:1194/tcp
     environment:
       - LDAP_DOMAIN=${LDAP_DOMAIN}
       - LDAP_BASE_DN=${LDAP_BASE_DN:-}
       - SITE_DOMAIN=${SITE_DOMAIN}
       - VPN_PUSH_ROUTES=${VPN_PUSH_ROUTES:-}
       - VPN_NAT_HOSTS=${VPN_NAT_HOSTS:-}
+      - VPN_PORT=${VPN_PORT:-1194}
       - VPN_SUBNET=${VPN_SUBNET:-10.8.0.0/20}
       - VPN_SESSION_LIFETIME=${VPN_SESSION_LIFETIME:-43200}
       - VPN_SESSION_RENEWAL=${VPN_SESSION_RENEWAL:-3600}

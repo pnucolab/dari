@@ -34,7 +34,7 @@ runtime, and uses **post-quantum cryptography only** for the VPN and LDAPS.
 | `ldap` | `./ldap` (Alpine, slapd 2.6) | ldap | LDAPS :636 (published), ldapi socket in volume `ldap_run` |
 | `dari` | `./server` → `dari serve` | uid 10001, read-only, no capabilities | REST API `/api`, OIDC `/oauth`, `/.well-known`, scheduler, DB migrations (HTTP :8080, internal only) |
 | `agent` | same image → `dari agent` | root with CHOWN, DAC_OVERRIDE, FOWNER only | privileged jobs: home directories, archives, VPN OTP files, VPN session kills, VPN policy files |
-| `vpn` | `./vpn` (Alpine, OpenVPN 2.7) | OpenVPN drops to nobody | VPN :1194 udp + tcp |
+| `vpn` | `./vpn` (Alpine, OpenVPN 2.7) | OpenVPN drops to nobody | VPN :1194 udp + tcp (host port `VPN_PORT`) |
 | `caddy` | `./web` (SPA build + `caddy:2-alpine`) | | HTTPS :443/:80, serves the SPA, proxies `/api/*`, `/oauth/*`, `/.well-known/*`, `/health` to `dari` |
 | `site-routes` | same image → `dari site-routes` (profile `sites`) | root with NET_ADMIN only, host network | routes of the DARI host to the other buildings' site networks via its building's satellite |
 
@@ -79,7 +79,7 @@ There is **no classical fallback** on the VPN and LDAPS: old clients fail the ha
 ## Quick start
 
 Prerequisites: Docker with Compose v2, a Linux host with `/dev/net/tun` and the `ip_set` /
-`xt_set` kernel modules (VPN policy), DNS name for `SITE_DOMAIN`, ports 80/443/636/1194 open.
+`xt_set` kernel modules (VPN policy), DNS name for `SITE_DOMAIN`, ports 80/443/636 and `VPN_PORT` (default 1194) open.
 
 ```bash
 git clone <repository-url> dari && cd dari
@@ -125,6 +125,7 @@ See [.env.example](.env.example). Main variables:
 | `VPN_SUBNET`, `VPN_PUSH_ROUTES`, `VPN_NAT_HOSTS` | client subnet (first half UDP, second half TCP), pushed routes, hosts reachable on 80/443 via NAT |
 | `VPN_SESSION_LIFETIME`, `VPN_SESSION_RENEWAL` | session token lifetime (default 12 h) and renewal (default 1 h) |
 | `VPN_MAX_DEVICES` | devices per user with a fixed VPN IP (default 5) |
+| `VPN_PORT` | VPN port published on the host (udp + tcp) and used in the client profile (default 1194) |
 | `WG_SUBNET`, `WG_PORT` | site-to-site overlay (one address per satellite, default `10.250.0.0/16`) and the default WireGuard port (51820) |
 | `COMPOSE_PROFILES` | `sites` starts `site-routes` (when the DARI host is on a building's site network) |
 | `EMAIL_*` | SMTP defaults (can be changed in Admin > Email) |

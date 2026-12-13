@@ -12,6 +12,8 @@ VPN_SESSION_LIFETIME=${VPN_SESSION_LIFETIME:-43200}
 VPN_SESSION_RENEWAL=${VPN_SESSION_RENEWAL:-3600}
 VPN_CERT_RENEW_DAYS=${VPN_CERT_RENEW_DAYS:-60}
 VPN_MAX_DEVICES=${VPN_MAX_DEVICES:-5}
+# port clients connect to (host port of the container's 1194), written into the profile
+VPN_PORT=${VPN_PORT:-1194}
 PKI=/etc/openvpn/pki
 LEGACY=/etc/openvpn/legacy          # ./db/vpn_easy_rsa of the previous (easy-rsa) version, read-only
 IPMAP_DIR=$PKI/ipmap
@@ -23,6 +25,8 @@ log() { echo "vpn: $*"; }
 for v in VPN_SESSION_LIFETIME VPN_SESSION_RENEWAL VPN_CERT_RENEW_DAYS VPN_MAX_DEVICES; do
     [[ "${!v}" =~ ^[0-9]+$ ]] || { log "error: $v must be a number"; exit 1; }
 done
+[[ "$VPN_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$VPN_PORT" -le 65535 ] \
+    || { log "error: VPN_PORT must be a port number (1-65535)"; exit 1; }
 
 # pam_exec does not pass the container environment to scripts/ldap-auth.sh
 printf 'LDAP_BASE_DN=%s\n' "$LDAP_BASE_DN" > /etc/openvpn/ldap-auth.conf
@@ -122,8 +126,8 @@ client
 setenv CLIENT_CERT 0
 nobind
 dev tun
-remote ${SITE_DOMAIN} 1194 udp
-remote ${SITE_DOMAIN} 1194 tcp
+remote ${SITE_DOMAIN} ${VPN_PORT} udp
+remote ${SITE_DOMAIN} ${VPN_PORT} tcp
 server-poll-timeout 5
 connect-retry 1 10
 resolv-retry infinite
