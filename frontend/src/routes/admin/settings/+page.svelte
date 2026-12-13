@@ -135,7 +135,6 @@
                     <Label>{i18n.t('admin.settings.otp_host')}</Label>
                     <Input type="text" name="otp_host" maxlength="253" value={defaults.otp_host ?? ''} />
                 </div>
-                <p class="text-sm text-gray-500 md:col-span-2">{i18n.t('admin.settings.otp_hint')}</p>
             </div>
             <div class="grid gap-2 mb-3">
                 <Label>{i18n.t('admin.settings.bar_color')}</Label>

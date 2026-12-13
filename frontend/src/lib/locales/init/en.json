@@ -20,7 +20,6 @@
     "otp_issuer": "Authenticator service name (optional)",
     "otp_issuer_placeholder": "DARI",
     "otp_host": "Authenticator host name (optional)",
-    "otp_hint": "Authenticator apps (TOTP) show 'service: account@host'.",
     "gid": "Default Linux group",
     "gid_hint": "Primary group for new Linux accounts",
     "shell": "Default shell",
@@ -37,7 +36,5 @@
     "init_token": "Setup token",
     "init_token_hint": "The setup token is printed in the logs of the dari service (docker compose logs dari) when the system starts without admin accounts.",
     "error_init_token": "Enter the setup token from the dari service logs.",
-    "admin_hint": "This account is for the admin panel only. It is separate from portal user accounts and cannot log in to the portal, VPN or SSO. Two-factor authentication (TOTP) is set up at the first login.",
-    "error_name": "Enter a name.",
-    "configured_hint": "The existing system settings (site name, default group, shell, …) are kept; only the admin account is created."
+    "error_name": "Enter a name."
 }

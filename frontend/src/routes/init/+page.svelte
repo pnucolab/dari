@@ -210,10 +210,6 @@
                 <div class="space-y-6">
                     <div class="text-center">
                         <h3 class="text-2xl font-semibold text-gray-800 mb-2">{i18n.t('init.admin_title')}</h3>
-                        <p class="text-sm text-gray-500">{i18n.t('init.admin_hint')}</p>
-                        {#if data.configured}
-                        <p class="text-sm text-gray-500 mt-2">{i18n.t('init.configured_hint')}</p>
-                        {/if}
                     </div>
 
                     <div class="space-y-5">
@@ -291,7 +287,6 @@
                                 <Label class="text-gray-700 font-medium">{i18n.t('init.otp_host')}</Label>
                                 <Input type="text" name="otp_host" maxlength="253" placeholder="gate.example.org" class="text-base" />
                             </div>
-                            <p class="text-sm text-gray-500 md:col-span-2">{i18n.t('init.otp_hint')}</p>
                         </div>
                         <div class="space-y-2">
                             <Label class="text-gray-700 font-medium">{i18n.t('init.gid')}</Label>

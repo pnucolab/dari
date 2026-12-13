@@ -222,7 +222,6 @@
             <input type="checkbox" bind:checked={editSuperuser} class="mt-0.5 h-4 w-4 rounded border-gray-300" />
             <span>
                 <span class="block">{i18n.t('admin.accounts.superuser')}</span>
-                <span class="block text-xs font-normal text-gray-500">{i18n.t('admin.accounts.superuser_hint')}</span>
             </span>
         </Label>
         {/if}
@@ -282,7 +281,6 @@
             <Button class="h-10 w-10" size="xs" color="blue" onclick={openCreate} aria-label={i18n.t('common.add')}><Icon name="plus" /></Button>
             {/if}
         </div>
-        <p class="mb-4 text-sm">{i18n.t('admin.accounts.description')}</p>
         {#if listError}
         {#key listError}
         <Alert color="red" class="mb-4" dismissable>{listError}</Alert>
