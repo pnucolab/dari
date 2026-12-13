@@ -1,8 +1,10 @@
 <script>
     /*
-        Login of the admin panel (admin origin only, dedicated admin accounts, own session). TOTP is mandatory: the code is
-        sent with the password; an admin account without TOTP gets an enrollment token and sets it
-        up here (QR / secret, then the first code logs in).
+        Login of the admin panel (admin origin only, dedicated admin accounts, own session), in two
+        steps: first the username and password only; once the server has accepted them it answers
+        `mfa_required` (step "otp": the TOTP code is asked on its own screen and sent together with
+        the credentials again) or, for an account without TOTP, `mfa_enrollment_required` with an
+        enrollment token (step "enroll": QR / secret, then the first code logs in).
     */
     import { tick } from 'svelte';
     import { goto } from '$app/navigation';
@@ -14,7 +16,7 @@
 
     const i18n = get();
 
-    /** @type {'login' | 'enroll'} */
+    /** @type {'login' | 'otp' | 'enroll'} */
     let step = $state('login');
     let username = $state('');
     let password = $state('');
@@ -23,8 +25,6 @@
     /** @type {string | null} translated message */
     let error = $state(null);
     let attempt = $state(0);
-    /** the password was accepted, the TOTP code is missing or wrong */
-    let needOtp = $state(false);
 
     // enrollment
     let enrollToken = $state('');
@@ -54,11 +54,7 @@
         event.preventDefault();
         submitting = true;
         error = null;
-        const response = await post('admin/login', {
-            username: username.trim(),
-            password,
-            ...(code(otp) ? { otp: code(otp) } : {}),
-        });
+        const response = await post('admin/login', { username: username.trim(), password });
         if (response.ok) {
             await loggedIn();
             return;
@@ -69,32 +65,56 @@
             return;
         }
         if (name === 'mfa_required') {
-            // password ok: ask for (another) code
-            const wasGiven = code(otp) !== '';
-            needOtp = true;
+            // credentials accepted: the TOTP code on the next screen
             otp = '';
             submitting = false;
-            error = i18n.t(wasGiven ? 'admin.login.otp_invalid' : 'admin.login.otp_needed');
-            attempt++;
+            step = 'otp';
             await tick();
             document.getElementById('otp')?.focus();
             return;
         }
         if (name === 'account_locked') {
-            const seconds = Number(response.data?.retry_after);
-            submitting = false;
-            error = i18n.t('common.error.account_locked', { minutes: Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds / 60) : 15 });
-            attempt++;
+            locked(response);
             return;
         }
-        if (name === 'invalid_code') {
-            needOtp = true;
-            otp = '';
+        fail(response, 'admin.login.failed');
+    }
+
+    /** @param {any} response */
+    function locked(response) {
+        const seconds = Number(response.data?.retry_after);
+        submitting = false;
+        error = i18n.t('common.error.account_locked', { minutes: Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds / 60) : 15 });
+        attempt++;
+    }
+
+    /** step 2: the TOTP code, sent with the credentials accepted in step 1
+     *  @param {SubmitEvent} event */
+    async function handleOtp(event) {
+        event.preventDefault();
+        submitting = true;
+        error = null;
+        const response = await post('admin/login', { username: username.trim(), password, otp: code(otp) });
+        if (response.ok) {
+            await loggedIn();
+            return;
+        }
+        const name = response.data?.error;
+        otp = '';
+        if (name === 'account_locked') {
+            // too many wrong codes: back to the first step with the lock message
+            backToLogin();
+            locked(response);
+            return;
+        }
+        if (name === 'invalid_code' || name === 'mfa_required') {
             fail(response, 'admin.login.otp_invalid');
             await tick();
             document.getElementById('otp')?.focus();
             return;
         }
+        // credentials no longer accepted (password changed, account disabled, …): start over
+        backToLogin();
         fail(response, 'admin.login.failed');
     }
 
@@ -162,7 +182,6 @@
         newPasswordConfirm = '';
         password = '';
         otp = '';
-        needOtp = false;
         error = null;
     }
 
@@ -184,18 +203,32 @@
                     <Label for="password" class="mb-2">{i18n.t('admin.login.password')}</Label>
                     <Input type="password" id="password" name="password" bind:value={password} autocomplete="current-password" required />
                 </div>
+                {#key attempt}
+                {#if error}
+                <Alert color="red" class="mb-4" dismissable>{error}</Alert>
+                {/if}
+                {/key}
+                <Button type="submit" class="w-full mt-2" color="green" disabled={submitting}>{i18n.t('admin.login.next')}</Button>
+            </form>
+            {:else if step === 'otp'}
+            <h5 class="mb-1 text-xl font-medium text-gray-900">{i18n.t('admin.login.otp_title')}</h5>
+            <p class="mb-1 text-sm text-gray-500">{i18n.t('admin.login.otp_description')}</p>
+            <p class="mb-6 text-sm text-gray-700">{i18n.t('admin.login.username')}: <span class="font-medium">{username.trim()}</span></p>
+            <form onsubmit={handleOtp}>
                 <div class="mb-6">
                     <Label for="otp" class="mb-2">{i18n.t('admin.login.otp')}</Label>
                     <Input type="text" id="otp" name="otp" bind:value={otp} inputmode="numeric"
-                           autocomplete="one-time-code" maxlength="10" required={needOtp} />
-                    <p class="mt-1 text-xs text-gray-500">{i18n.t('admin.login.otp_hint')}</p>
+                           autocomplete="one-time-code" maxlength="10" required />
                 </div>
                 {#key attempt}
                 {#if error}
                 <Alert color="red" class="mb-4" dismissable>{error}</Alert>
                 {/if}
                 {/key}
-                <Button type="submit" class="w-full" color="green" disabled={submitting}>{i18n.t('admin.login.submit')}</Button>
+                <Button type="submit" class="w-full mb-4" color="green" disabled={submitting}>{i18n.t('admin.login.submit')}</Button>
+                <div class="text-center">
+                    <button type="button" class="text-sm text-blue-600 hover:underline" onclick={backToLogin}>{i18n.t('common.back')}</button>
+                </div>
             </form>
             {:else if enrollment}
             <h5 class="mb-1 text-xl font-medium text-gray-900">{i18n.t('admin.login.enroll_title')}</h5>

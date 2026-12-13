@@ -179,7 +179,8 @@ Administration happens only on the **admin site** (`caddy-admin`), never on the 
   Admin > Admin accounts (create, disable, reset password + TOTP; you cannot disable or reset
   yourself or disable the last one). Accounts created or reset by another admin get a one-time
   password and choose their own at the first login. Password policy as for users (≥ 12 characters).
-- **TOTP is mandatory**: password + 6-digit code in one login request; an account without TOTP
+- **TOTP is mandatory**: the login page checks username + password first and asks for the 6-digit
+  code on a second screen (the code is sent with the credentials again); an account without TOTP
   enrolls it at the first login (QR code / secret). 5 failed logins (password or code) lock the
   account for 15 minutes; logins are also rate-limited per IP.
 - **Sessions**: cookie `__Host-dari_admin` (Secure, HttpOnly, SameSite=Strict), table
