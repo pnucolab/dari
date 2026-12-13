@@ -18,7 +18,6 @@
 		"@sveltejs/kit": "^3.5.2",
 		"@sveltejs/vite-plugin-svelte": "^7.3.3",
 		"@tailwindcss/vite": "^4.3.5",
-		"mdsvex": "^1.2.0",
 		"sass": "^1.109.0",
 		"svelte": "^5.60.2",
 		"svelte-check": "^4.8.0",

@@ -12,3 +12,4 @@ test
 target
 frontend/build
 .svelte-kit
+.pnpm-store
