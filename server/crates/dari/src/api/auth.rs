@@ -114,6 +114,16 @@ pub struct InitP {
     init_token: Option<String>,
 }
 
+/// `GET /api/init`, admin listener only: whether the first admin account still has to be created
+/// (`needs_admin`) and whether the system settings exist (`configured`). An installation upgraded
+/// from v1/v2 has settings but no admin account yet: the setup page then asks for the admin account
+/// only. Reveals nothing beyond what `POST /api/init` answers (`already_initialized`).
+pub async fn init_status(State(st): State<Shared>) -> ApiResult<Json<Value>> {
+    let needs_admin = db::admin_count(&st.pool).await? == 0;
+    let configured = db::get_setting(&st.pool, "sitename").await?.is_some_and(|v| !v.is_empty());
+    Ok(Json(json!({ "needs_admin": needs_admin, "configured": configured })))
+}
+
 /// First-run setup, admin listener only (INIT_TOKEN): creates the first **admin account** (not a
 /// portal user) and, on a fresh installation, the system settings + default Linux group.
 /// On an installation that already has settings (e.g. upgraded from v1/v2), the settings fields

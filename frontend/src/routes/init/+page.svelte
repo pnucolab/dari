@@ -24,6 +24,9 @@
     // the setup API exists only on the local admin origin (`/api/init` answers 404 elsewhere)
     let localOnly = $state(!data.adminAvailable);
     let submitting = $state(false);
+    let success = $state(false);
+    /** @type {string | null} translated error message */
+    let error = $state(null);
 
     // Store admin info client-side
     let adminUsername = $state('');
@@ -34,36 +37,63 @@
     // a key of the `init` namespace
     let step1Error = $state('');
 
-    function goToStep2() {
+    /** step 1 checks passed: on to the system settings, or create the admin account right away when
+     *  the settings already exist (upgraded installation) */
+    function step1Done() {
+        if (!validateStep1()) return;
+        if (data.configured) createAdminOnly();
+        else currentStep = 2;
+    }
+
+    /** @returns {boolean} */
+    function validateStep1() {
         step1Error = '';
+        error = null;
 
         if (!ADMIN_USERNAME_RE.test(adminUsername)) {
             step1Error = 'init.error_username_format';
-            return;
+            return false;
         }
         if (!adminName.trim()) {
             step1Error = 'init.error_name';
-            return;
+            return false;
         }
         if (adminPassword.length < MIN_PASSWORD || adminPassword.length > MAX_PASSWORD) {
             step1Error = 'init.error_password_length';
-            return;
+            return false;
         }
         if (adminPassword !== adminPasswordConfirm) {
             step1Error = 'init.error_password_mismatch';
-            return;
+            return false;
         }
         if (!initToken.trim()) {
             step1Error = 'init.error_init_token';
-            return;
+            return false;
         }
-
-        currentStep = 2;
+        return true;
     }
 
-    let success = $state(false);
-    /** @type {string | null} translated error message */
-    let error = $state(null);
+    // settings already present: the server ignores the settings fields and keeps the existing ones
+    async function createAdminOnly() {
+        submitting = true;
+        const response = await post('init', {
+            init_token: initToken.trim(),
+            username: adminUsername,
+            name: adminName,
+            password: adminPassword,
+        });
+        if (!response.ok) {
+            submitting = false;
+            if (response.status === 404) {
+                localOnly = true;
+                return;
+            }
+            error = errorText(i18n, response.data?.error, 'init.error_failed', response.status);
+            return;
+        }
+        success = true;
+        await goto(ADMIN_LOGIN, { invalidateAll: true });
+    }
 
     const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/svg+xml'];
 
@@ -155,6 +185,7 @@
                             {i18n.t('init.step_admin')}
                         </span>
                     </div>
+                    {#if !data.configured}
                     <div class="w-16 h-0.5 {currentStep >= 2 ? 'bg-blue-600' : 'bg-gray-300'}"></div>
                     <div class="flex items-center">
                         <div class="w-10 h-10 rounded-full flex items-center justify-center text-white font-semibold
@@ -165,6 +196,7 @@
                             {i18n.t('init.step_system')}
                         </span>
                     </div>
+                    {/if}
                 </div>
             </div>
         </div>
@@ -174,6 +206,9 @@
                     <div class="text-center">
                         <h3 class="text-2xl font-semibold text-gray-800 mb-2">{i18n.t('init.admin_title')}</h3>
                         <p class="text-sm text-gray-500">{i18n.t('init.admin_hint')}</p>
+                        {#if data.configured}
+                        <p class="text-sm text-gray-500 mt-2">{i18n.t('init.configured_hint')}</p>
+                        {/if}
                     </div>
 
                     <div class="space-y-5">
@@ -205,9 +240,21 @@
                         {#if step1Error}
                         <Alert color="red" class="mt-4">{i18n.t(step1Error)}</Alert>
                         {/if}
+                        {#if data.configured && error}
+                        <Alert color="red" class="mt-4">{error}</Alert>
+                        {/if}
+                        {#if data.configured && success}
+                        <Alert color="green" class="mt-4">{i18n.t('init.success')}</Alert>
+                        {/if}
 
                         <div class="pt-4">
-                            <Button onclick={goToStep2} color="blue" size="xl" class="w-full">{i18n.t('init.next')}</Button>
+                            {#if !data.configured}
+                                <Button onclick={step1Done} color="blue" size="xl" class="w-full">{i18n.t('init.next')}</Button>
+                            {:else if submitting}
+                                <Button color="green" size="xl" disabled class="w-full">{i18n.t('init.submitting')}</Button>
+                            {:else}
+                                <Button onclick={step1Done} color="green" size="xl" class="w-full">{i18n.t('init.submit')}</Button>
+                            {/if}
                         </div>
                     </div>
                 </div>

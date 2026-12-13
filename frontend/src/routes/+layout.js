@@ -34,6 +34,11 @@ export async function load(event) {
         if (!session.available || path === '/init') return rtn;
 
         if (!brand.sitename) redirect(303, '/init');
+        if (!session.admin) {
+            // no admin account yet (e.g. upgraded installation): the setup page creates the first one
+            const status = await get('init');
+            if (status.ok && status.status === 200 && status.data?.needs_admin) redirect(303, '/init');
+        }
         if (path === ADMIN_LOGIN) {
             if (session.admin) redirect(303, '/admin');
             return rtn;

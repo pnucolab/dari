@@ -76,7 +76,7 @@ pub fn admin_router(state: Shared) -> Router {
     let api = Router::new()
         .route("/brand", get(settings::brand))
         .route("/allowed-email-domains", get(settings::allowed_email_domains))
-        .route("/init", post(auth::init).layer(DefaultBodyLimit::max(BIG_BODY)))
+        .route("/init", get(auth::init_status).post(auth::init).layer(DefaultBodyLimit::max(BIG_BODY)))
         .route("/admin/login", post(admin::login))
         .route("/admin/logout", post(admin::logout))
         .route("/admin/me", get(admin::me))
