@@ -138,7 +138,7 @@ pub fn forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
 /// Outermost middleware of the admin listener: terminal check (404 for everyone else), CSRF.
 pub async fn edge(State(state): State<Shared>, mut req: Request, next: Next) -> Response {
     let ip = forwarded_ip(req.headers());
-    let Some(ip) = ip.filter(|ip| admin_net::terminal_allowed(&state.cfg.admin_terminals, *ip)) else {
+    let Some(ip) = ip.filter(|ip| admin_net::terminal_allowed(&state.cfg.admin_terminals, &state.cfg.admin_host_ips, *ip)) else {
         tracing::warn!(ip = ?ip, path = %req.uri().path(), "Admin: request from a non-designated terminal refused");
         return ApiError::not_found().into_response();
     };

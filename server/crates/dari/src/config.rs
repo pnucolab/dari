@@ -37,8 +37,10 @@ pub struct Config {
     pub admin_socket: PathBuf,
     /// Allowed `Origin` values on the admin listener
     pub admin_origins: Vec<String>,
-    /// Designated admin terminals (the admin listener accepts only these client IPs + loopback)
+    /// Designated admin terminals (the admin listener accepts only these client IPs + the host)
     pub admin_terminals: Vec<crate::admin_net::Terminal>,
+    /// The DARI host's own admin addresses (`ADMIN_BIND`), always allowed like loopback
+    pub admin_host_ips: Vec<std::net::IpAddr>,
     pub trusted_proxies: Vec<String>,
     pub init_token: Option<String>,
     pub ldap_base_dn: String,
@@ -130,6 +132,7 @@ impl Config {
         let admin_hostnames = admin_net::parse_hostnames(&env_or("ADMIN_HOSTNAMES", "")).map_err(anyhow::Error::msg)?;
         let admin_origins = admin_net::admin_origins(&admin_bind, &admin_hostnames);
         let admin_terminals = admin_net::parse_terminals(&env_or("ADMIN_TERMINALS", "")).map_err(anyhow::Error::msg)?;
+        let admin_host_ips = admin_net::host_ips(&admin_bind);
 
         Ok(Config {
             db_host: env_or("DB_HOST", "db"),
@@ -145,6 +148,7 @@ impl Config {
             admin_socket: env_path("ADMIN_SOCKET", "/run/dari-admin/admin.sock"),
             admin_origins,
             admin_terminals,
+            admin_host_ips,
             trusted_proxies: env_or("TRUSTED_PROXIES", "caddy")
                 .split(',')
                 .map(|s| s.trim().to_string())

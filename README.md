@@ -136,7 +136,7 @@ See [.env.example](.env.example). Main variables:
 | `INIT_TOKEN` | token for creating the first admin account on the admin address (optional; generated and logged if empty) |
 | `ADMIN_BIND` | local address(es) of the admin site, comma-separated `ip[:port]` (default `127.0.0.1:9443`; never a wildcard) |
 | `ADMIN_HOSTNAMES` | optional internal DNS names of the admin site |
-| `ADMIN_TERMINALS` | designated admin terminals (≤ 256), comma-separated `ip` or `ip@mac` (IPv4/IPv6); empty = only the DARI host itself; invalid = dari and host-guard refuse to start |
+| `ADMIN_TERMINALS` | designated admin terminals (≤ 256), comma-separated `ip` or `ip@mac` (IPv4/IPv6); empty = only the DARI host itself (loopback and its `ADMIN_BIND` addresses); invalid = dari and host-guard refuse to start |
 | `LDAPS_ALLOWED` | optional IPs/CIDRs allowed to reach LDAPS 636 (host guard); empty = open |
 | `TRUSTED_PROXIES` | who may set `X-Forwarded-For` for dari (default `caddy`) |
 | `CADDY_GLOBAL_OPTIONS`, `CADDY_TRUSTED_PROXIES` | Caddy behind a TLS front proxy (`local_certs`, proxy CIDRs) |
@@ -169,8 +169,10 @@ Administration happens only on the **admin site** (`caddy-admin`), never on the 
   and wireless — and vice versa). Two layers: `host-guard` (nftables table `inet dari_guard`,
   input hook) drops packets to the admin port(s) unless they come from a listed IP (and MAC, for
   `ip@mac` entries; MACs can only be checked for terminals on the same L2 segment as the DARI
-  host), and dari answers 404 to any other client IP. The DARI host itself (loopback) is always
-  allowed. No VPN path to the admin port exists (no remote administration).
+  host), and dari answers 404 to any other client IP. The DARI host itself is always allowed:
+  loopback and its own `ADMIN_BIND` addresses (a browser on the host connects from the bind address
+  over `lo`, which host-guard accepts; packets from outside with a local source address are dropped
+  by the kernel). No VPN path to the admin port exists (no remote administration).
 - **Admin accounts** are separate from portal users (table `admin_accounts`: no LDAP entry, Linux
   account, VPN or SSO; they cannot log in to the portal, and `is_staff` users get no admin rights).
   The first one is created by `/api/init` (INIT_TOKEN) on the admin site, further ones under

@@ -165,7 +165,10 @@
 {#if localOnly}
 <AdminLocalOnly />
 {:else}
-<div class="flex items-center justify-center min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 py-12 px-4">
+<!-- full screen like the login pages: on an upgraded installation (settings present) the root layout
+     wraps the page in its navbar/flex area, where a plain block would shrink to its content -->
+<div class="fixed inset-0 z-40 overflow-y-auto bg-gradient-to-br from-blue-50 to-indigo-100">
+<div class="flex min-h-full items-center justify-center py-12 px-4">
     <div class="w-full max-w-3xl">
         <div class="mb-8">
             <div class="flex items-center justify-center">
@@ -313,5 +316,6 @@
             {/if}
         </Card>
     </div>
+</div>
 </div>
 {/if}

@@ -191,10 +191,26 @@ pub fn admin_origins(binds: &[SocketAddr], hostnames: &[String]) -> Vec<String> 
     out
 }
 
-/// May this client IP use the admin listener? The host itself (loopback) always may.
-pub fn terminal_allowed(terminals: &[Terminal], ip: IpAddr) -> bool {
+/// Addresses of the DARI host itself on the admin site: the `ADMIN_BIND` addresses. A browser on the
+/// host that opens `https://<ADMIN_BIND>` connects from that address (over `lo`, which host-guard
+/// accepts), not from 127.0.0.1. Packets from outside with a local source address are dropped by the
+/// kernel as martians, so this cannot be spoofed.
+pub fn host_ips(binds: &[SocketAddr]) -> Vec<IpAddr> {
+    let mut out: Vec<IpAddr> = Vec::new();
+    for b in binds {
+        let ip = canonical(b.ip());
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    out
+}
+
+/// May this client IP use the admin listener? The host itself (loopback and its own admin
+/// addresses `host`, see [`host_ips`]) always may, everyone else only as a designated terminal.
+pub fn terminal_allowed(terminals: &[Terminal], host: &[IpAddr], ip: IpAddr) -> bool {
     let ip = canonical(ip);
-    ip.is_loopback() || terminals.iter().any(|t| t.ip == ip)
+    ip.is_loopback() || host.contains(&ip) || terminals.iter().any(|t| t.ip == ip)
 }
 
 /// `LDAPS_ALLOWED`: comma/space separated IPs or CIDRs allowed to reach LDAPS (636); empty = open.
@@ -266,14 +282,21 @@ mod tests {
     #[test]
     fn allowed() {
         let t = parse_terminals("192.168.1.20@aa:bb:cc:dd:ee:01,fd00::21").unwrap();
-        assert!(terminal_allowed(&t, "192.168.1.20".parse().unwrap()));
-        assert!(terminal_allowed(&t, "::ffff:192.168.1.20".parse().unwrap()));
-        assert!(terminal_allowed(&t, "fd00::21".parse().unwrap()));
-        assert!(terminal_allowed(&t, "127.0.0.1".parse().unwrap()));
-        assert!(terminal_allowed(&t, "::1".parse().unwrap()));
-        assert!(!terminal_allowed(&t, "192.168.1.21".parse().unwrap()));
-        assert!(!terminal_allowed(&[], "10.0.0.1".parse().unwrap()));
-        assert!(terminal_allowed(&[], "127.0.0.1".parse().unwrap()));
+        let host = host_ips(&parse_binds("192.168.1.5:9443,[fd00::5]:9443,192.168.1.5:9444").unwrap());
+        assert_eq!(host.len(), 2);
+        assert!(terminal_allowed(&t, &host, "192.168.1.20".parse().unwrap()));
+        assert!(terminal_allowed(&t, &host, "::ffff:192.168.1.20".parse().unwrap()));
+        assert!(terminal_allowed(&t, &host, "fd00::21".parse().unwrap()));
+        assert!(terminal_allowed(&t, &host, "127.0.0.1".parse().unwrap()));
+        assert!(terminal_allowed(&t, &host, "::1".parse().unwrap()));
+        assert!(!terminal_allowed(&t, &host, "192.168.1.21".parse().unwrap()));
+        assert!(!terminal_allowed(&[], &[], "10.0.0.1".parse().unwrap()));
+        assert!(terminal_allowed(&[], &[], "127.0.0.1".parse().unwrap()));
+        // the host itself on its admin address, also without any terminal
+        assert!(terminal_allowed(&[], &host, "192.168.1.5".parse().unwrap()));
+        assert!(terminal_allowed(&[], &host, "::ffff:192.168.1.5".parse().unwrap()));
+        assert!(terminal_allowed(&[], &host, "fd00::5".parse().unwrap()));
+        assert!(!terminal_allowed(&[], &host, "192.168.1.6".parse().unwrap()));
     }
 
     #[test]
