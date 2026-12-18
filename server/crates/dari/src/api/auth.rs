@@ -14,6 +14,7 @@ use super::common::{self, Account, UserFilter};
 use crate::crypto;
 use crate::db;
 use crate::error::{ApiError, ApiResult, success};
+use crate::identity::{Identity, Lookup};
 use crate::jobs;
 use crate::ldap::LdapUser;
 use crate::mail;
@@ -458,6 +459,9 @@ pub struct RegisterP {
     name: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_string")]
     email: Option<String>,
+    /// `/api/register/lookup` result (required when an identity plugin is configured)
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    lookup_token: Option<String>,
 }
 
 pub fn email_domain_allowed(allowed: &str, email: &str) -> bool {
@@ -479,9 +483,18 @@ pub async fn register(
     Limits::check(&st.limits.register_ip, &ip)?;
     let username = p.username.unwrap_or_default().trim().to_string();
     let password = p.password.unwrap_or_default();
-    let name = p.name.unwrap_or_default().trim().to_string();
+    let mut name = p.name.unwrap_or_default().trim().to_string();
     let email = p.email.unwrap_or_default().trim().to_string();
-    if username.is_empty() || password.is_empty() || name.is_empty() || email.is_empty() {
+    let lookup_token = p.lookup_token.unwrap_or_default().trim().to_string();
+    if st.identity.is_some() {
+        // the name comes from the institution
+        if lookup_token.is_empty() || lookup_token.len() > 128 {
+            return Err(ApiError::bad("lookup_expired"));
+        }
+    } else if name.is_empty() {
+        return Err(ApiError::bad("missing_fields"));
+    }
+    if username.is_empty() || password.is_empty() || email.is_empty() {
         return Err(ApiError::bad("missing_fields"));
     }
     if db::get_setting(&st.pool, "gid").await?.is_none_or(|g| g.is_empty()) {
@@ -504,6 +517,30 @@ pub async fn register(
 
     let mut tx = st.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(4242)").execute(&mut *tx).await?;
+    // the lookup is consumed only if the whole registration commits
+    let identity: Option<Identity> = if st.identity.is_some() {
+        let row: Option<Identity> = sqlx::query_as(
+            "DELETE FROM identity_lookups WHERE token_hash = $1 AND created_at > now() - interval '30 minutes'
+             RETURNING ext_id AS id, name, department, position, status, active",
+        )
+        .bind(crypto::token_hash(&lookup_token))
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(i) = row else {
+            return Err(ApiError::bad("lookup_expired"));
+        };
+        let registered: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM user_affiliations WHERE ext_id = $1)")
+            .bind(&i.id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if registered {
+            return Err(ApiError::conflict("affiliation_registered"));
+        }
+        name = i.name.clone();
+        Some(i)
+    } else {
+        None
+    };
     let taken: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM users WHERE username = $1) OR EXISTS (SELECT 1 FROM linux_accounts WHERE username = $1)",
     )
@@ -550,6 +587,20 @@ pub async fn register(
         .bind(&shell)
         .execute(&mut *tx)
         .await?;
+    if let Some(i) = &identity {
+        sqlx::query(
+            "INSERT INTO user_affiliations (user_id, ext_id, department, position, status, active)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(user_id)
+        .bind(&i.id)
+        .bind(&i.department)
+        .bind(&i.position)
+        .bind(&i.status)
+        .bind(i.active)
+        .execute(&mut *tx)
+        .await?;
+    }
     let token = create_token(&mut tx, user_id, "verify_email", 48).await?;
     let (subject, body) = mail::verification_mail(&st.cfg.public_url, &token, &common::lang(&headers));
     mail::enqueue(&mut *tx, &st.keys, &email, &subject, &body).await?;
@@ -561,6 +612,78 @@ pub async fn register(
     }
     tracing::info!("new user {username} registered (pending approval)");
     Ok(success())
+}
+
+// ---------------------------------------------------------------------------------------------
+// /api/register/lookup: identity plugin (student / staff number + the institution's password)
+
+#[derive(Deserialize)]
+pub struct LookupP {
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    id: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    password: Option<String>,
+}
+
+/// Asks the identity plugin who `id` is. The result waits 30 minutes for `/api/register`
+/// (`lookup_token`); the institution's password is passed on and never stored.
+pub async fn register_lookup(
+    State(st): State<Shared>,
+    ClientIp(ip): ClientIp,
+    Params(p): Params<LookupP>,
+) -> ApiResult<Json<Value>> {
+    let Some(plugin) = st.identity.as_ref() else {
+        return Err(ApiError::not_found());
+    };
+    Limits::check(&st.limits.lookup_ip, &ip)?;
+    let id = p.id.unwrap_or_default().trim().to_string();
+    let password = p.password.unwrap_or_default();
+    if id.is_empty() || password.is_empty() {
+        return Err(ApiError::bad("missing_fields"));
+    }
+    if id.chars().count() > 64 || id.chars().any(char::is_control) || password.len() > 1024 {
+        return Err(ApiError::bad("identity_rejected"));
+    }
+    Limits::check(&st.limits.lookup_id, &id.to_lowercase())?;
+    if db::get_setting(&st.pool, "gid").await?.is_none_or(|g| g.is_empty()) {
+        return Err(ApiError::bad("not_initialized"));
+    }
+    let found: Identity = match plugin.lookup(&id, &password).await {
+        Ok(Lookup::Found(i)) => i,
+        Ok(Lookup::Rejected) => return Err(ApiError::bad("identity_rejected")),
+        Err(e) => {
+            tracing::warn!("identity plugin: {e:#}");
+            return Err(ApiError::status(StatusCode::BAD_GATEWAY, "identity_unavailable"));
+        }
+    };
+    if !found.active {
+        return Err(ApiError::bad("not_enrolled"));
+    }
+    let registered: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM user_affiliations WHERE ext_id = $1)")
+        .bind(&found.id)
+        .fetch_one(&st.pool)
+        .await?;
+    if registered {
+        return Err(ApiError::conflict("affiliation_registered"));
+    }
+    let token = crypto::random_token();
+    let mut tx = st.pool.begin().await?;
+    sqlx::query("DELETE FROM identity_lookups WHERE created_at < now() - interval '30 minutes'").execute(&mut *tx).await?;
+    sqlx::query(
+        "INSERT INTO identity_lookups (token_hash, ext_id, name, department, position, status, active)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(crypto::token_hash(&token))
+    .bind(&found.id)
+    .bind(&found.name)
+    .bind(&found.department)
+    .bind(&found.position)
+    .bind(&found.status)
+    .bind(found.active)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "token": token, "identity": found })))
 }
 
 #[derive(Deserialize)]
@@ -593,7 +716,13 @@ pub async fn verify_email(
         )
         .fetch_all(&mut *tx)
         .await?;
-        let (subject, body) = mail::approval_mail(&st.cfg.public_url, &username, &name, &email, &lang);
+        let aff: Option<mail::Affiliation> = sqlx::query_as(
+            "SELECT ext_id, department, position, status, active FROM user_affiliations WHERE user_id = $1",
+        )
+        .bind(user_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (subject, body) = mail::approval_mail(&st.cfg.public_url, &username, &name, &email, aff.as_ref(), &lang);
         for a in admins {
             mail::enqueue(&mut *tx, &st.keys, &a, &subject, &body).await?;
         }

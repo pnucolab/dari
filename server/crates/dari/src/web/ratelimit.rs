@@ -28,6 +28,9 @@ pub struct Limits {
     pub forgot_ip: Keyed<IpAddr>,
     pub forgot_account: Keyed<String>,
     pub register_ip: Keyed<IpAddr>,
+    /// identity plugin lookups (they carry an institution password)
+    pub lookup_ip: Keyed<IpAddr>,
+    pub lookup_id: Keyed<String>,
     pub token_ip: Keyed<IpAddr>,
     pub mfa_user: Keyed<i64>,
     /// admin listener: login / TOTP enrollment attempts per client IP
@@ -51,6 +54,8 @@ impl Limits {
             forgot_ip: RateLimiter::keyed(per(HOUR, 3)),
             forgot_account: RateLimiter::keyed(per(Duration::from_secs(600), 1)),
             register_ip: RateLimiter::keyed(per(HOUR, 5)),
+            lookup_ip: RateLimiter::keyed(per(Duration::from_secs(600), 10)),
+            lookup_id: RateLimiter::keyed(per(Duration::from_secs(600), 5)),
             token_ip: RateLimiter::keyed(per(MINUTE, 10)),
             mfa_user: RateLimiter::keyed(per(MINUTE, 5)),
             admin_login_ip: RateLimiter::keyed(per(MINUTE, 10)),
@@ -91,6 +96,8 @@ impl Limits {
         self.forgot_ip.retain_recent();
         self.forgot_account.retain_recent();
         self.register_ip.retain_recent();
+        self.lookup_ip.retain_recent();
+        self.lookup_id.retain_recent();
         self.token_ip.retain_recent();
         self.mfa_user.retain_recent();
         self.admin_login_ip.retain_recent();

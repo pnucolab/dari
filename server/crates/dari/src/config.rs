@@ -59,6 +59,10 @@ pub struct Config {
     /// Spool of VPN connect / disconnect / auth-failure events (written by the vpn container)
     pub vpn_events_dir: PathBuf,
     pub ovpn_profile: PathBuf,
+    /// Identity plugin endpoint (`IDENTITY_PLUGIN_URL`); registration goes through it when set
+    pub identity_plugin_url: Option<String>,
+    /// Bearer token sent to the plugin (`IDENTITY_PLUGIN_TOKEN`)
+    pub identity_plugin_token: Option<String>,
 }
 
 impl std::fmt::Debug for Config {
@@ -138,6 +142,14 @@ impl Config {
         anyhow::ensure!((8..=64).contains(&min_password), "PASSWORD_MIN_LENGTH must be 8 to 64");
         crate::validate::set_min_password_len(min_password);
 
+        let identity_plugin_url = env("IDENTITY_PLUGIN_URL");
+        if let Some(u) = &identity_plugin_url {
+            anyhow::ensure!(
+                u.starts_with("http://") || u.starts_with("https://"),
+                "IDENTITY_PLUGIN_URL must be an http:// or https:// URL"
+            );
+        }
+
         Ok(Config {
             db_host: env_or("DB_HOST", "db"),
             db_port: env_or("DB_PORT", "5432").parse().context("DB_PORT")?,
@@ -182,6 +194,8 @@ impl Config {
             vpn_mgmt_dir: env_path("VPN_MGMT_DIR", "/run/openvpn"),
             vpn_events_dir: env_path("VPN_EVENTS_DIR", "/var/spool/dari-vpn"),
             ovpn_profile: env_path("OVPN_PROFILE", "/etc/ovpn/client.ovpn"),
+            identity_plugin_url,
+            identity_plugin_token: env("IDENTITY_PLUGIN_TOKEN"),
         })
     }
 

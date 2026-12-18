@@ -194,18 +194,45 @@ pub fn reset_mail(public_url: &str, token: &str, lang: &str) -> (String, String)
     }
 }
 
-pub fn approval_mail(public_url: &str, username: &str, name: &str, email: &str, lang: &str) -> (String, String) {
+/// Verified affiliation from the identity plugin: number, department, position, status, active.
+pub type Affiliation = (String, String, String, String, bool);
+
+pub fn approval_mail(
+    public_url: &str,
+    username: &str,
+    name: &str,
+    email: &str,
+    aff: Option<&Affiliation>,
+    lang: &str,
+) -> (String, String) {
     let url = format!("{public_url}/admin/users");
     let name = single_line(name);
-    if lang_ko(lang) {
+    let ko = lang_ko(lang);
+    let aff = aff
+        .map(|(id, department, position, status, active)| {
+            let status = match (status.is_empty(), *active, ko) {
+                (false, _, _) => status.clone(),
+                (true, true, true) => "재학/재직".to_string(),
+                (true, false, true) => "재학/재직 아님".to_string(),
+                (true, true, false) => "active".to_string(),
+                (true, false, false) => "not active".to_string(),
+            };
+            if ko {
+                format!("학번/교번: {id}\n학과: {department}\n직위: {position}\n재학 여부: {status}\n")
+            } else {
+                format!("ID number: {id}\nDepartment: {department}\nPosition: {position}\nStatus: {status}\n")
+            }
+        })
+        .unwrap_or_default();
+    if ko {
         (
             "새 사용자 승인 요청".into(),
-            format!("새로운 사용자가 가입했습니다. 승인이 필요합니다.\n\n아이디: {username}\n이름: {name}\n이메일: {email}\n\n사용자 관리 페이지에서 승인할 수 있습니다:\n{url}"),
+            format!("새로운 사용자가 가입했습니다. 승인이 필요합니다.\n\n아이디: {username}\n이름: {name}\n이메일: {email}\n{aff}\n사용자 관리 페이지에서 승인할 수 있습니다:\n{url}"),
         )
     } else {
         (
             "New User Approval Required".into(),
-            format!("A new user has registered and requires approval.\n\nUsername: {username}\nName: {name}\nEmail: {email}\n\nYou can approve the user from the admin panel:\n{url}"),
+            format!("A new user has registered and requires approval.\n\nUsername: {username}\nName: {name}\nEmail: {email}\n{aff}\nYou can approve the user from the admin panel:\n{url}"),
         )
     }
 }

@@ -12,6 +12,7 @@ mod db;
 mod error;
 mod hostguard;
 mod icons;
+mod identity;
 mod jobs;
 mod labadm;
 mod ldap;

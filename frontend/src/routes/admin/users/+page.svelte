@@ -281,6 +281,25 @@
                     </TableBodyRow>
             </TableBody>
         </Table>
+        {#if editingUser.affiliation}
+        <h3 class="mb-4 text-xl font-medium text-gray-900 dark:text-white">{i18n.t('admin.users.affiliation')}</h3>
+        <Table class="text-center mb-5" hoverable={true}>
+            <TableHead>
+                <TableHeadCell>{i18n.t('admin.users.id_number')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.users.department')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.users.position')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.users.status')}</TableHeadCell>
+            </TableHead>
+            <TableBody class="divide-y">
+                    <TableBodyRow>
+                        <TableBodyCell>{editingUser.affiliation.id}</TableBodyCell>
+                        <TableBodyCell>{editingUser.affiliation.department}</TableBodyCell>
+                        <TableBodyCell>{editingUser.affiliation.position}</TableBodyCell>
+                        <TableBodyCell>{editingUser.affiliation.status}</TableBodyCell>
+                    </TableBodyRow>
+            </TableBody>
+        </Table>
+        {/if}
         <h3 class="mb-4 text-xl font-medium text-gray-900 dark:text-white">{i18n.t('user.linux_info')}</h3>
         <div class="flex gap-3 mb-5">
             {#if editingUser.linux}

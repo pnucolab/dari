@@ -36,6 +36,7 @@ pub fn public_router(state: Shared) -> Router {
         .route("/login", post(auth::login))
         .route("/logout", post(auth::logout))
         .route("/register", post(auth::register))
+        .route("/register/lookup", post(auth::register_lookup))
         .route("/verify-email", get(auth::verify_email))
         .route("/forgot-password", post(auth::forgot_password))
         .route("/reset-password", post(auth::reset_password))

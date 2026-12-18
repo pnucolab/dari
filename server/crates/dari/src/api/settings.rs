@@ -103,6 +103,7 @@ pub async fn brand(State(st): State<Shared>) -> ApiResult<Json<Value>> {
     out.insert("logo".into(), s.get("logo").map_or(Value::Null, |v| json!(v)));
     out.insert("initialized".into(), json!(is_initialized(&st.pool).await?));
     out.insert("password_min".into(), json!(crate::validate::min_password_len()));
+    out.insert("identity_plugin".into(), json!(st.identity.is_some()));
     // version of the converted icons (`/api/favicon.ico?v=...`), null = none
     out.insert("favicon".into(), icons::current(&st).await?.map_or(Value::Null, |i| json!(i.version)));
     for (k, d) in THEME_DEFAULTS {

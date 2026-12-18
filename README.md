@@ -243,6 +243,10 @@ Administration happens only on the **admin site** (`caddy-admin`), never on the 
   guests in `ou=guests`), revokes VPN
   access (OTP file removed, sessions killed) and ends portal sessions. Six months after expiry the
   home directory is archived to `/mnt/archive` and the account is removed (daily at 00:00).
+- Identity plugin (optional, `IDENTITY_PLUGIN_URL`): registration starts with a lookup of the student / staff
+  number and the institution password in the institution's own service; the returned name, department,
+  position and status are shown on the form and stored (one account per number). Interface:
+  [docs/identity-plugin.md](docs/identity-plugin.md); each institution writes its own plugin.
 - Password policy: `PASSWORD_MIN_LENGTH` (default 12) to 256 characters, not the username, not a common password. LDAP locks an
   account for 15 minutes after 10 failed binds.
 

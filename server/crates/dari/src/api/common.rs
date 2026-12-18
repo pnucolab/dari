@@ -27,6 +27,18 @@ pub struct UserOut {
     pub mfa_enabled: bool,
     /// Guest account (`guestN`): no Linux account; VPN / SSO with the portal username.
     pub is_guest: bool,
+    /// verified by the identity plugin at registration
+    pub affiliation: Option<AffiliationOut>,
+}
+
+#[derive(Serialize)]
+pub struct AffiliationOut {
+    pub id: String,
+    pub department: String,
+    pub position: String,
+    pub status: String,
+    pub active: bool,
+    pub verified_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Serialize)]
@@ -81,6 +93,12 @@ struct UserRow {
     linux_username: Option<String>,
     linux_uid: Option<i32>,
     linux_group: Option<String>,
+    aff_id: Option<String>,
+    aff_department: Option<String>,
+    aff_position: Option<String>,
+    aff_status: Option<String>,
+    aff_active: Option<bool>,
+    aff_verified_at: Option<DateTime<Utc>>,
 }
 
 impl From<UserRow> for UserOut {
@@ -113,6 +131,14 @@ impl From<UserRow> for UserOut {
             is_staff: r.is_staff,
             mfa_enabled: r.has_secret,
             is_guest: r.is_guest,
+            affiliation: r.aff_id.map(|id| AffiliationOut {
+                id,
+                department: r.aff_department.unwrap_or_default(),
+                position: r.aff_position.unwrap_or_default(),
+                status: r.aff_status.unwrap_or_default(),
+                active: r.aff_active.unwrap_or(false),
+                verified_at: r.aff_verified_at,
+            }),
         }
     }
 }
@@ -121,12 +147,15 @@ const USER_SELECT: &str = "SELECT u.username, u.email, u.date_joined, u.name, u.
         u.is_groupadmin, u.is_active, u.is_staff, (u.kind = 'guest') AS is_guest,
         (g.user_id IS NOT NULL) AS has_guest, g.institute, g.date_of_birth, g.mobile, g.reference,
         (v.user_id IS NOT NULL) AS has_vpn, (v.totp_secret_enc IS NOT NULL) AS has_secret,
-        l.username AS linux_username, l.uid AS linux_uid, lg.name AS linux_group
+        l.username AS linux_username, l.uid AS linux_uid, lg.name AS linux_group,
+        a.ext_id AS aff_id, a.department AS aff_department, a.position AS aff_position,
+        a.status AS aff_status, a.active AS aff_active, a.verified_at AS aff_verified_at
     FROM users u
     LEFT JOIN guest_info g ON g.user_id = u.id
     LEFT JOIN vpn v ON v.user_id = u.id
     LEFT JOIN linux_accounts l ON l.user_id = u.id
-    LEFT JOIN linux_groups lg ON lg.id = l.group_id";
+    LEFT JOIN linux_groups lg ON lg.id = l.group_id
+    LEFT JOIN user_affiliations a ON a.user_id = u.id";
 
 pub enum UserFilter {
     Id(i64),

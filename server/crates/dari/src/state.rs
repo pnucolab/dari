@@ -29,6 +29,8 @@ pub struct AppState {
     pub ldap_gate: tokio::sync::RwLock<()>,
     /// Site icons converted from the favicon / logo setting (rebuilt after a change).
     pub icons: crate::icons::Cache,
+    /// Identity plugin (`IDENTITY_PLUGIN_URL`), if configured.
+    pub identity: Option<crate::identity::Plugin>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -37,6 +39,10 @@ impl AppState {
     pub fn new(cfg: Config, pool: PgPool) -> anyhow::Result<Self> {
         let keys = Keys::derive(&cfg.secret_key);
         let ldap = Ldap::new(&cfg.ldap_uri, &cfg.ldap_base_dn);
+        let identity = match &cfg.identity_plugin_url {
+            Some(u) => Some(crate::identity::Plugin::new(u, cfg.identity_plugin_token.clone())?),
+            None => None,
+        };
         let http = reqwest::Client::builder()
             .tls_backend_preconfigured(crate::site::http::tls_config(&[])?)
             .timeout(Duration::from_secs(3))
@@ -55,6 +61,7 @@ impl AppState {
             node_ops: tokio::sync::broadcast::channel(256).0,
             ldap_gate: tokio::sync::RwLock::new(()),
             icons: std::sync::RwLock::new(None),
+            identity,
         })
     }
 
