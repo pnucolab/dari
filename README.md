@@ -182,7 +182,7 @@ Administration happens only on the **admin site** (`caddy-admin`), never on the 
   The first one is created by `/api/init` (INIT_TOKEN) on the admin site, further ones under
   Admin > Admin accounts (create, disable, reset password + TOTP; you cannot disable or reset
   yourself or disable the last one). Accounts created or reset by another admin get a one-time
-  password and choose their own at the first login. Password policy as for users (≥ 12 characters).
+  password and choose their own at the first login. Password policy as for users (≥ `PASSWORD_MIN_LENGTH` characters, default 12).
 - **Superusers** (`admin_accounts.is_superuser`; the init account is one) manage admin accounts
   (create, role, disable, reset), system settings and e-mail, appoint lab admins (group admins),
   and manage sites and the dari-home server. Other admin accounts do the day-to-day work (users,
@@ -243,7 +243,7 @@ Administration happens only on the **admin site** (`caddy-admin`), never on the 
   guests in `ou=guests`), revokes VPN
   access (OTP file removed, sessions killed) and ends portal sessions. Six months after expiry the
   home directory is archived to `/mnt/archive` and the account is removed (daily at 00:00).
-- Password policy: 12–256 characters, not the username, not a common password. LDAP locks an
+- Password policy: `PASSWORD_MIN_LENGTH` (default 12) to 256 characters, not the username, not a common password. LDAP locks an
   account for 15 minutes after 10 failed binds.
 
 ## VPN

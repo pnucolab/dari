@@ -20,7 +20,7 @@
     import { post, patch, del, qs, toObject } from '#lib/api.js';
     import { errorText } from '#lib/errors.js';
     import { Alert } from '#lib/components/ui/index.js';
-    import { USERNAME_RE } from '#lib/utils.js';
+    import { USERNAME_RE, MIN_PASSWORD } from '#lib/utils.js';
 
     let { data } = $props();
 
@@ -185,7 +185,7 @@
             <Label class="w-full space-y-2">
                 <span>{i18n.t('admin.users.login_password')}</span>
                 <Input type="password" name="pw" autocomplete="new-password" placeholder={editingGuest?'•••••••••••':''} />
-                <span class="text-xs text-gray-500">{i18n.t('admin.users.password_hint')}</span>
+                <span class="text-xs text-gray-500">{i18n.t('admin.users.password_hint', { min: MIN_PASSWORD })}</span>
             </Label>
             <Label class="w-full space-y-2">
                 <span>{i18n.t('user.name')}</span>

@@ -236,7 +236,7 @@
                         <div class="space-y-2">
                             <Label for="password" class="text-gray-700 font-medium">{i18n.t('init.password')}</Label>
                             <Input type="password" id="password" bind:value={adminPassword} required autocomplete="new-password" class="text-base" />
-                            <p class="text-sm text-gray-500">{i18n.t('init.password_hint')}</p>
+                            <p class="text-sm text-gray-500">{i18n.t('init.password_hint', { min: MIN_PASSWORD })}</p>
                         </div>
                         <div class="space-y-2">
                             <Label for="password_confirm" class="text-gray-700 font-medium">{i18n.t('init.password_confirm')}</Label>
@@ -244,7 +244,7 @@
                         </div>
 
                         {#if step1Error}
-                        <Alert color="red" class="mt-4">{i18n.t(step1Error)}</Alert>
+                        <Alert color="red" class="mt-4">{i18n.t(step1Error, { min: MIN_PASSWORD })}</Alert>
                         {/if}
                         {#if data.configured && error}
                         <Alert color="red" class="mt-4">{error}</Alert>

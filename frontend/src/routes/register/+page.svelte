@@ -42,7 +42,7 @@
         return;
       }
       if (password.length < MIN_PASSWORD || password.length > MAX_PASSWORD) {
-        error = i18n.t('common.error.weak_password');
+        error = i18n.t('common.error.weak_password', { min: MIN_PASSWORD });
         return;
       }
 
@@ -105,7 +105,7 @@
             <div class="mb-4">
               <Label for="password" class="mb-2">{i18n.t("register.password")}</Label>
               <Input type="password" id="password" name="password" autocomplete="new-password" minlength={MIN_PASSWORD} maxlength={MAX_PASSWORD} required />
-              <p class="text-sm text-gray-500 mt-1">{i18n.t("register.password_hint")}</p>
+              <p class="text-sm text-gray-500 mt-1">{i18n.t("register.password_hint", { min: MIN_PASSWORD })}</p>
             </div>
             <div class="mb-6">
               <Label for="password_confirm" class="mb-2">{i18n.t("register.password_confirm")}</Label>

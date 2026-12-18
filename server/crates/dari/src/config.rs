@@ -134,6 +134,10 @@ impl Config {
         let admin_terminals = admin_net::parse_terminals(&env_or("ADMIN_TERMINALS", "")).map_err(anyhow::Error::msg)?;
         let admin_host_ips = admin_net::host_ips(&admin_bind);
 
+        let min_password: usize = env_or("PASSWORD_MIN_LENGTH", "12").parse().context("PASSWORD_MIN_LENGTH")?;
+        anyhow::ensure!((8..=64).contains(&min_password), "PASSWORD_MIN_LENGTH must be 8 to 64");
+        crate::validate::set_min_password_len(min_password);
+
         Ok(Config {
             db_host: env_or("DB_HOST", "db"),
             db_port: env_or("DB_PORT", "5432").parse().context("DB_PORT")?,

@@ -175,10 +175,21 @@ pub fn single_line(s: &str) -> String {
 
 static COMMON_PASSWORDS: &str = include_str!("common_passwords.txt");
 
-/// min 12, max 256 chars, not equal to the user name, not a common password.
+/// Minimum password length (`PASSWORD_MIN_LENGTH`, default 12), set once by `Config::from_env`.
+static MIN_PASSWORD_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(12);
+
+pub fn set_min_password_len(n: usize) {
+    MIN_PASSWORD_LEN.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn min_password_len() -> usize {
+    MIN_PASSWORD_LEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// min `PASSWORD_MIN_LENGTH` (default 12), max 256 chars, not equal to the user name, not a common password.
 pub fn check_password_policy(password: &str, username: &str) -> Result<(), &'static str> {
     let n = password.chars().count();
-    if !(12..=256).contains(&n) {
+    if !(min_password_len()..=256).contains(&n) {
         return Err("weak_password");
     }
     let lower = password.to_lowercase();

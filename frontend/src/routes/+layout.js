@@ -1,6 +1,7 @@
 import { error, redirect } from '@sveltejs/kit';
 import { get, adminSession, isAdminPath, ADMIN_LOGIN, PUBLIC_PATHS, NOT_READY } from '#lib/api.js';
 import { load as i18nLoad } from '#lib/translations.js';
+import { setMinPassword } from '#lib/utils.js';
 
 // Static single page app: everything runs in the browser, the API is the only backend.
 export const ssr = false;
@@ -8,7 +9,10 @@ export const prerender = false;
 
 /** @param {any} response @returns {{ sitename: string | null, logo: string | null, [key: string]: any }} */
 function brandOf(response) {
-    if (response.ok && response.status === 200 && response.data) return response.data;
+    if (response.ok && response.status === 200 && response.data) {
+        setMinPassword(response.data.password_min);
+        return response.data;
+    }
     return { sitename: null, logo: null };
 }
 

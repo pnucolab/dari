@@ -142,7 +142,7 @@
         error = null;
         if (passwordChange) {
             if (newPassword.length < MIN_PASSWORD || newPassword.length > MAX_PASSWORD) {
-                error = i18n.t('admin.login.error_password_length');
+                error = i18n.t('admin.login.error_password_length', { min: MIN_PASSWORD });
                 attempt++;
                 return;
             }
@@ -251,7 +251,7 @@
                 <div class="mb-4">
                     <Label for="new_password" class="mb-2">{i18n.t('admin.login.new_password')}</Label>
                     <Input type="password" id="new_password" name="new_password" bind:value={newPassword} autocomplete="new-password" required />
-                    <p class="mt-1 text-xs text-gray-500">{i18n.t('admin.login.new_password_hint')}</p>
+                    <p class="mt-1 text-xs text-gray-500">{i18n.t('admin.login.new_password_hint', { min: MIN_PASSWORD })}</p>
                 </div>
                 <div class="mb-4">
                     <Label for="new_password_confirm" class="mb-2">{i18n.t('admin.login.new_password_confirm')}</Label>

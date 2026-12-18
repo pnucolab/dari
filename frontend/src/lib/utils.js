@@ -37,7 +37,12 @@ export const USERNAME_RE = /^[a-z][a-z0-9]{0,30}$/;
 /** Admin panel accounts (separate from portal users). */
 export const ADMIN_USERNAME_RE = /^[a-z][a-z0-9_-]{2,31}$/;
 export const PATH_RE = /^\/[A-Za-z0-9._/-]+$/;
-export const MIN_PASSWORD = 12;
+/** Minimum password length: the server's PASSWORD_MIN_LENGTH, from `/api/brand` (set by the root layout). */
+export let MIN_PASSWORD = 12;
+/** @param {unknown} n */
+export function setMinPassword(n) {
+    if (Number.isInteger(n) && /** @type {number} */ (n) > 0) MIN_PASSWORD = /** @type {number} */ (n);
+}
 export const MAX_PASSWORD = 256;
 
 /** @param {string} path @returns {boolean} an absolute path without `..` and not `/` */

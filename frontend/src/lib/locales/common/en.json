@@ -47,7 +47,7 @@
     "account_menu": "Account menu",
     "close": "Close",
     "edit": "Edit",
-    "error.weak_password": "The password is too weak. Use 12 to 256 characters, not your username and not a common password.",
+    "error.weak_password": "The password is too weak. Use {{min}} to 256 characters, not your username and not a common password.",
     "error.rate_limited": "Too many requests. Please wait a moment and try again.",
     "error.csrf": "The request was rejected (security check failed). Reload the page and try again.",
     "error.forbidden": "You are not allowed to do this.",

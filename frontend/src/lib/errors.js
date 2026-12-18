@@ -1,3 +1,5 @@
+import { MIN_PASSWORD } from './utils.js';
+
 // Error codes the API returns as `{ "error": "<code>" }`, mapped to `common.error.<code>` translations.
 const KNOWN = [
     'weak_password',
@@ -72,7 +74,7 @@ const KNOWN = [
 export function errorText(i18n, code, fallbackKey, status) {
     const name = typeof code === 'string' ? code : '';
     if (name.includes('init_token')) return i18n.t('common.error.init_token');
-    if (KNOWN.includes(name)) return i18n.t(`common.error.${name}`);
+    if (KNOWN.includes(name)) return i18n.t(`common.error.${name}`, { min: MIN_PASSWORD });
     if (status === 429) return i18n.t('common.error.rate_limited');
     return i18n.t(fallbackKey);
 }

@@ -121,7 +121,7 @@
         // a new account needs a password; on edit (own account only) an empty password means "unchanged"
         if (creating || (ownPassword && editPassword !== '')) {
             if (editPassword.length < MIN_PASSWORD || editPassword.length > MAX_PASSWORD) {
-                formError = i18n.t('admin.accounts.error_password_length');
+                formError = i18n.t('admin.accounts.error_password_length', { min: MIN_PASSWORD });
                 return;
             }
             if (editPassword !== editPasswordConfirm) {
@@ -208,7 +208,7 @@
         <Label class="w-full space-y-2">
             <span>{i18n.t('admin.accounts.password')}</span>
             <Input type="password" name="password" bind:value={editPassword} required={editPk === null} autocomplete="new-password" />
-            <span class="text-xs text-gray-500">{i18n.t(editPk === null ? 'admin.accounts.password_hint' : 'admin.accounts.password_hint_edit')}</span>
+            <span class="text-xs text-gray-500">{i18n.t(editPk === null ? 'admin.accounts.password_hint' : 'admin.accounts.password_hint_edit', { min: MIN_PASSWORD })}</span>
         </Label>
         <Label class="w-full space-y-2">
             <span>{i18n.t('admin.accounts.password_confirm')}</span>

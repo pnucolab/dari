@@ -62,7 +62,7 @@
                 <div class="mb-4">
                     <Label for="new_password" class="mb-2">{i18n.t("reset-password.new_password")}</Label>
                     <Input type="password" id="new_password" name="new_password" bind:value={newPassword} autocomplete="new-password" minlength={MIN_PASSWORD} maxlength={MAX_PASSWORD} required />
-                    <p class="text-sm text-gray-500 mt-1">{i18n.t("reset-password.password_hint")}</p>
+                    <p class="text-sm text-gray-500 mt-1">{i18n.t("reset-password.password_hint", { min: MIN_PASSWORD })}</p>
                 </div>
                 <div class="mb-6">
                     <Label for="confirm_password" class="mb-2">{i18n.t("reset-password.confirm_password")}</Label>

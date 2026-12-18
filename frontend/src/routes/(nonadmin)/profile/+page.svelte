@@ -36,7 +36,7 @@
             return;
         }
         if (new_password.length < MIN_PASSWORD || new_password.length > MAX_PASSWORD) {
-            passwordError = i18n.t('user.password_error_length');
+            passwordError = i18n.t('user.password_error_length', { min: MIN_PASSWORD });
             return;
         }
 
@@ -107,7 +107,7 @@
             <div class="grid gap-2">
                 <Label for="new_password">{i18n.t('user.new_password')}</Label>
                 <Input type="password" id="new_password" name="new_password" bind:value={new_password} autocomplete="new-password" minlength={MIN_PASSWORD} maxlength={MAX_PASSWORD} required />
-                <p class="text-sm text-gray-500">{i18n.t('user.password_hint')}</p>
+                <p class="text-sm text-gray-500">{i18n.t('user.password_hint', { min: MIN_PASSWORD })}</p>
             </div>
             <div class="grid gap-2">
                 <Label for="new_password_confirm">{i18n.t('user.new_password_confirm')}</Label>

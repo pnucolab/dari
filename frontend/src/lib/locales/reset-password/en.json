@@ -8,5 +8,5 @@
     "failed": "Password reset failed. The link may have expired or is invalid.",
     "password_mismatch": "Passwords do not match.",
     "back_to_login": "Back to login",
-    "password_hint": "12 to 256 characters, not your username and not a common password."
+    "password_hint": "{{min}} to 256 characters, not your username and not a common password."
 }

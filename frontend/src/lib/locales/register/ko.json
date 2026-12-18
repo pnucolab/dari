@@ -23,5 +23,5 @@
     "error_failed": "회원가입에 실패했습니다.",
     "error_user_exists": "이미 사용 중인 아이디입니다.",
     "error_linux_exists": "이미 사용 중인 리눅스 아이디입니다.",
-    "password_hint": "12~256자, 사용자명과 같지 않고 흔한 비밀번호가 아니어야 합니다."
+    "password_hint": "{{min}}~256자, 사용자명과 같지 않고 흔한 비밀번호가 아니어야 합니다."
 }
