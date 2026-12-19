@@ -63,6 +63,8 @@ pub struct Config {
     pub identity_plugin_url: Option<String>,
     /// Bearer token sent to the plugin (`IDENTITY_PLUGIN_TOKEN`)
     pub identity_plugin_token: Option<String>,
+    /// SCIM base URL and bearer token (`SCIM_URL`, `SCIM_TOKEN`): display names are pushed there
+    pub scim: Option<(String, String)>,
 }
 
 impl std::fmt::Debug for Config {
@@ -142,6 +144,11 @@ impl Config {
         anyhow::ensure!((8..=64).contains(&min_password), "PASSWORD_MIN_LENGTH must be 8 to 64");
         crate::validate::set_min_password_len(min_password);
 
+        let scim = match (env("SCIM_URL"), env("SCIM_TOKEN")) {
+            (None, None) => None,
+            (Some(u), Some(t)) if u.starts_with("https://") || u.starts_with("http://") => Some((u, t)),
+            _ => anyhow::bail!("SCIM_URL (http:// or https://) and SCIM_TOKEN must be set together"),
+        };
         let identity_plugin_url = env("IDENTITY_PLUGIN_URL");
         if let Some(u) = &identity_plugin_url {
             anyhow::ensure!(
@@ -196,6 +203,7 @@ impl Config {
             ovpn_profile: env_path("OVPN_PROFILE", "/etc/ovpn/client.ovpn"),
             identity_plugin_url,
             identity_plugin_token: env("IDENTITY_PLUGIN_TOKEN"),
+            scim,
         })
     }
 

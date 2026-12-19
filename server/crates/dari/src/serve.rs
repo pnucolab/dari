@@ -11,19 +11,25 @@ use serde_json::json;
 use crate::config::Config;
 use crate::jobs::{self, Job};
 use crate::state::{AppState, Shared};
-use crate::{db, ldapsync, mail, seoul_now, web};
+use crate::{db, ldapsync, mail, scim, seoul_now, web};
 
 async fn handle_serve_job(st: Shared, job: Job) -> anyhow::Result<()> {
     match job.kind.as_str() {
         jobs::MAIL_SEND => mail::run_job(&st.pool, &st.cfg, &st.keys, &job.payload).await,
         jobs::LDAP_ACL => ldapsync::regenerate_acls(&st.pool, &st.ldap).await,
         jobs::LDAP_LOCK_INACTIVE => ldapsync::lock_inactive(&st.pool, &st.ldap).await,
+        jobs::SCIM_SYNC => scim::sync(&st.pool, &st.cfg).await,
         other => anyhow::bail!("unknown job kind {other:?}"),
     }
 }
 
 /// Enqueue `lifecycle.daily` once per day at 00:00 Asia/Seoul (and on start for today).
 async fn scheduler(st: Shared) {
+    if st.cfg.scim.is_some()
+        && let Err(e) = jobs::scim_sync(&st.pool).await
+    {
+        tracing::warn!("cannot enqueue the SCIM sync: {e}");
+    }
     loop {
         let now = seoul_now();
         let key = format!("lifecycle.daily:{}", now.date_naive());
@@ -31,6 +37,12 @@ async fn scheduler(st: Shared) {
             tracing::warn!("cannot schedule lifecycle job: {e}");
             tokio::time::sleep(Duration::from_secs(60)).await;
             continue;
+        }
+        if st.cfg.scim.is_some() {
+            let key = format!("scim.sync:{}", now.date_naive());
+            if let Err(e) = jobs::enqueue_once(&st.pool, jobs::SERVE, jobs::SCIM_SYNC, &key, json!(null)).await {
+                tracing::warn!("cannot schedule the SCIM sync: {e}");
+            }
         }
         let next_midnight = now
             .date_naive()

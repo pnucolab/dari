@@ -247,6 +247,10 @@ Administration happens only on the **admin site** (`caddy-admin`), never on the 
   number and the institution password in the institution's own service; the returned name, department,
   position and status are shown on the form and stored (one account per number). Interface:
   [docs/identity-plugin.md](docs/identity-plugin.md); each institution writes its own plugin.
+- SCIM (optional, `SCIM_URL` + `SCIM_TOKEN`): a name changed in DARI is pushed at once to an application
+  with its own user list, e.g. Zulip (`https://<chat host>/scim/v2`, bearer token from its `SCIM_CONFIG`
+  with `name_formatted_included: True`); all names are also compared at start and daily. Accounts are
+  matched by email; only the name is written.
 - Password policy: `PASSWORD_MIN_LENGTH` (default 12) to 256 characters, not the username, not a common password. LDAP locks an
   account for 15 minutes after 10 failed binds.
 

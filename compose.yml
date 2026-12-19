@@ -93,6 +93,8 @@ services:
       LISTEN: 0.0.0.0:8080
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-caddy}
       INIT_TOKEN: ${INIT_TOKEN:-}
+      SCIM_URL: ${SCIM_URL:-}
+      SCIM_TOKEN: ${SCIM_TOKEN:-}
     volumes:
       - ldap_run:/var/lib/openldap/run
       # LDAP CA certificate, handed to compute/storage nodes (public; the CA key stays in ldap)

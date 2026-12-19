@@ -15,6 +15,7 @@ pub const AGENT: &str = "agent";
 pub const MAIL_SEND: &str = "mail.send";
 pub const LDAP_ACL: &str = "ldap.acl";
 pub const LDAP_LOCK_INACTIVE: &str = "ldap.lock_inactive";
+pub const SCIM_SYNC: &str = "scim.sync";
 // agent queue
 pub const HOME_PROVISION: &str = "home.provision";
 pub const HOME_RENAME: &str = "home.rename";
@@ -102,6 +103,12 @@ pub async fn enqueue_once<'e>(
 /// Coalesced ACL regeneration (serve).
 pub async fn regen_acl<'e>(ex: impl PgExecutor<'e>) -> sqlx::Result<()> {
     enqueue_unique(ex, SERVE, LDAP_ACL, LDAP_ACL, Value::Null).await
+}
+
+/// Push changed display names to the SCIM application. Not coalesced: a change committed while a
+/// sync is running needs a run of its own.
+pub async fn scim_sync<'e>(ex: impl PgExecutor<'e>) -> sqlx::Result<()> {
+    enqueue(ex, SERVE, SCIM_SYNC, Value::Null).await
 }
 
 /// Coalesced VPN policy file rewrite (agent).

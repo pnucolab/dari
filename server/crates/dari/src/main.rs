@@ -21,6 +21,7 @@ mod legacy;
 mod mail;
 mod nodeops;
 mod oidc_glue;
+mod scim;
 mod serve;
 mod site;
 mod state;

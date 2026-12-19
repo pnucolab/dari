@@ -263,6 +263,9 @@ pub async fn patch_user(State(st): State<Shared>, _a: Admin, Params(p): Params<P
     if let Some(name) = nonempty(&p.name) {
         let name: String = name.chars().take(150).collect();
         sqlx::query("UPDATE users SET name = $2 WHERE id = $1").bind(u.id).bind(name).execute(&mut *tx).await?;
+        if st.cfg.scim.is_some() {
+            jobs::scim_sync(&mut *tx).await?;
+        }
     }
     if u.kind == "guest" {
         update_guest_info(&mut tx, u.id, &p.institute, &p.date_of_birth, &p.reference, &p.mobile).await?;
@@ -424,6 +427,9 @@ pub async fn guest(State(st): State<Shared>, _a: Admin, Params(p): Params<GuestP
             }
             if let Some(n) = &name {
                 sqlx::query("UPDATE users SET name = $2 WHERE id = $1").bind(u.id).bind(n).execute(&mut *tx).await?;
+                if st.cfg.scim.is_some() {
+                    jobs::scim_sync(&mut *tx).await?;
+                }
             }
             if let Some(e) = &email {
                 email_free(&mut tx, e, u.id).await?;
