@@ -24,11 +24,11 @@
 </script>
 
 {#snippet heading(/** @type {string} */ text)}
-    <h2 class="mb-3 border-b border-gray-300 pb-1.5 text-lg/6 font-bold tracking-tight text-gray-900">{text}</h2>
+    <h2 class="mb-3 border-b border-gray-300 pb-2 text-[1.375rem]/7 font-bold tracking-tight text-gray-900">{text}</h2>
 {/snippet}
 
 {#snippet subheading(/** @type {string} */ text)}
-    <h3 class="mb-1 text-[0.8125rem]/5 font-semibold text-gray-500">{text}</h3>
+    <h3 class="mb-1 text-base/6 font-semibold text-gray-500">{text}</h3>
 {/snippet}
 
 <!-- The links are in the translations: the whole row is the link. -->
@@ -43,12 +43,12 @@
     </ul>
 {/snippet}
 
-<div class="grid min-h-full grid-cols-1 content-start gap-x-10 gap-y-8 break-keep bg-white p-5 text-[0.9375rem]/6 sm:p-6 lg:grid-cols-3">
+<div class="grid min-h-full grid-cols-1 content-start gap-x-10 gap-y-8 break-keep bg-white p-5 sm:p-6 lg:grid-cols-3">
     <section class="m-0 lg:col-span-2">
         {@render heading(i18n.t('user.notice'))}
         <p class="mb-4">{@html i18n.t('user.notice_detail')}</p>
         {@render subheading(i18n.t('user.privacy_title'))}
-        <ul class="mb-0 ms-4 marker:text-gray-400">
+        <ul class="mb-0 ms-5 marker:text-gray-400">
             <li>{@html i18n.t('user.privacy_1')}</li>
             <li>{@html i18n.t('user.privacy_2')}</li>
             <li>{@html i18n.t('user.privacy_3')}</li>
@@ -68,13 +68,13 @@
     <section class="m-0 lg:col-span-3">
         {@render heading(i18n.t('user.service_log'))}
         {#if !logs || logs.length === 0}
-        <p class="m-0 py-4 text-center text-sm text-gray-500">{i18n.t(logs ? 'user.log_none' : 'user.log_loading')}</p>
+        <p class="m-0 py-4 text-center text-base text-gray-500">{i18n.t(logs ? 'user.log_none' : 'user.log_loading')}</p>
         {:else}
         <div class="-mt-3 overflow-x-auto">
-            <table class="w-full text-left text-sm">
+            <table class="w-full text-left text-base/6">
                 <thead class="text-gray-500">
-                    <tr class="border-b border-gray-200 text-[0.8125rem]/5">
-                        <th class="w-28 py-2 pe-4 font-semibold">{i18n.t('user.service')}</th>
+                    <tr class="border-b border-gray-200 text-[0.9375rem]/6">
+                        <th class="w-32 py-2 pe-4 font-semibold">{i18n.t('user.service')}</th>
                         <th class="py-2 font-semibold">{i18n.t('user.log')}</th>
                     </tr>
                 </thead>
