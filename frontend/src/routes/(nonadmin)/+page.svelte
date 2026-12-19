@@ -30,7 +30,7 @@
     }
 </script>
 
-<div class="min-h-full bg-slate-50">
+<div class="min-h-full bg-white">
     <div class="mx-auto grid max-w-6xl grid-cols-1 gap-x-16 gap-y-12 px-6 py-10 sm:px-10 lg:grid-cols-2 lg:py-14">
         <section class="mb-0 border-t border-gray-900/10 pt-6">
             <h2 class="mb-4 text-2xl font-bold tracking-tight text-gray-900">{i18n.t('user.notice')}</h2>
