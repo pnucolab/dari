@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::error::ApiError;
-use crate::{IdentityProvider, S, UserClaims, crypto, params};
+use crate::{IdentityProvider, S, UserClaims, crypto, params, scopes};
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Client {
@@ -29,6 +29,8 @@ pub struct Client {
     pub require_mfa: bool,
     pub skip_consent: bool,
     pub allowed_groups: Option<Vec<i64>>,
+    /// `oauth_scopes.id` the client may request.
+    pub api_scopes: Vec<i64>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -36,7 +38,7 @@ pub struct Client {
 macro_rules! client_cols {
     () => {
         "id, client_id, secret_hash, name, redirect_uris, post_logout_redirect_uris, \
-         is_public, require_mfa, skip_consent, allowed_groups, created_at"
+         is_public, require_mfa, skip_consent, allowed_groups, api_scopes, created_at"
     };
 }
 pub(crate) use client_cols;
@@ -196,7 +198,7 @@ pub(crate) async fn require_admin<I: IdentityProvider>(
 }
 
 /// Accepts an integer or a string containing one (ids may come from the query string).
-fn de_id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+pub(crate) fn de_id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
     match Option::<Value>::deserialize(d)? {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Number(n)) => n
@@ -226,6 +228,9 @@ struct ClientInput {
     skip_consent: bool,
     #[serde(default)]
     allowed_groups: Option<Vec<String>>,
+    /// Absent in an update = unchanged.
+    #[serde(default)]
+    api_scopes: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -235,7 +240,7 @@ struct IdInput {
 }
 
 /// Query parameters merged with a JSON object body (body wins).
-fn merged_params(query: Option<&str>, body: &Bytes) -> Result<Value, ApiError> {
+pub(crate) fn merged_params(query: Option<&str>, body: &Bytes) -> Result<Value, ApiError> {
     let mut obj = serde_json::Map::new();
     if let Some(q) = query {
         for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
@@ -257,6 +262,7 @@ struct Validated {
     redirect_uris: Vec<String>,
     post_logout_redirect_uris: Vec<String>,
     allowed_groups: Option<Vec<i64>>,
+    api_scopes: Option<Vec<i64>>,
 }
 
 fn clean_uris(list: &[String], what: &'static str) -> Result<Vec<String>, ApiError> {
@@ -296,16 +302,21 @@ async fn validate(pool: &PgPool, input: &ClientInput) -> Result<Validated, ApiEr
         Some(names) if names.is_empty() => None,
         Some(names) => Some(group_ids(pool, names).await?),
     };
+    let api_scopes = match &input.api_scopes {
+        None => None,
+        Some(list) => Some(scopes::ids(pool, list).await?),
+    };
     Ok(Validated {
         name,
         redirect_uris,
         post_logout_redirect_uris,
         allowed_groups,
+        api_scopes,
     })
 }
 
 /// Resolve group names to `linux_groups.id`; unknown names are an error.
-async fn group_ids(pool: &PgPool, names: &[String]) -> Result<Vec<i64>, ApiError> {
+pub(crate) async fn group_ids(pool: &PgPool, names: &[String]) -> Result<Vec<i64>, ApiError> {
     let mut wanted: Vec<String> = names.iter().map(|n| n.trim().to_string()).collect();
     wanted.sort();
     wanted.dedup();
@@ -320,13 +331,10 @@ async fn group_ids(pool: &PgPool, names: &[String]) -> Result<Vec<i64>, ApiError
     Ok(rows.into_iter().map(|(id, _)| id).collect())
 }
 
-async fn group_names(pool: &PgPool, clients: &[Client]) -> Result<HashMap<i64, String>, ApiError> {
-    let ids: Vec<i64> = clients
-        .iter()
-        .filter_map(|c| c.allowed_groups.as_ref())
-        .flatten()
-        .copied()
-        .collect();
+pub(crate) async fn group_names(
+    pool: &PgPool,
+    ids: Vec<i64>,
+) -> Result<HashMap<i64, String>, ApiError> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
@@ -338,12 +346,34 @@ async fn group_names(pool: &PgPool, clients: &[Client]) -> Result<HashMap<i64, S
     Ok(rows.into_iter().collect())
 }
 
-fn client_json(c: &Client, names: &HashMap<i64, String>) -> Value {
+/// Names of the groups and API scopes the clients refer to.
+struct Names {
+    groups: HashMap<i64, String>,
+    scopes: HashMap<i64, String>,
+}
+
+async fn names(pool: &PgPool, clients: &[Client]) -> Result<Names, ApiError> {
+    let group_ids = clients
+        .iter()
+        .flat_map(|c| c.allowed_groups.iter().flatten().copied())
+        .collect();
+    Ok(Names {
+        groups: group_names(pool, group_ids).await?,
+        scopes: scopes::names(pool).await?,
+    })
+}
+
+fn client_json(c: &Client, names: &Names) -> Value {
     let groups: Vec<&String> = c
         .allowed_groups
         .iter()
         .flatten()
-        .filter_map(|id| names.get(id))
+        .filter_map(|id| names.groups.get(id))
+        .collect();
+    let api_scopes: Vec<&String> = c
+        .api_scopes
+        .iter()
+        .filter_map(|id| names.scopes.get(id))
         .collect();
     json!({
         "id": c.id,
@@ -355,6 +385,7 @@ fn client_json(c: &Client, names: &HashMap<i64, String>) -> Value {
         "require_mfa": c.require_mfa,
         "skip_consent": c.skip_consent,
         "allowed_groups": groups,
+        "api_scopes": api_scopes,
         "created_at": c.created_at,
     })
 }
@@ -372,7 +403,7 @@ pub async fn list<I: IdentityProvider>(
     ))
     .fetch_all(ctx.pool())
     .await?;
-    let names = group_names(ctx.pool(), &clients).await?;
+    let names = names(ctx.pool(), &clients).await?;
     Ok(Json(Value::Array(
         clients.iter().map(|c| client_json(c, &names)).collect(),
     )))
@@ -394,8 +425,8 @@ pub async fn create<I: IdentityProvider>(
     let secret_hash = secret.as_deref().map(crypto::token_hash);
     let client = sqlx::query_as::<_, Client>(concat!(
         "INSERT INTO oauth_clients (client_id, secret_hash, name, redirect_uris, post_logout_redirect_uris, \
-         is_public, require_mfa, skip_consent, allowed_groups) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING ",
+         is_public, require_mfa, skip_consent, allowed_groups, api_scopes) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING ",
         client_cols!()
     ))
     .bind(&client_id)
@@ -407,6 +438,7 @@ pub async fn create<I: IdentityProvider>(
     .bind(input.require_mfa)
     .bind(input.skip_consent)
     .bind(&v.allowed_groups)
+    .bind(v.api_scopes.unwrap_or_default())
     .fetch_one(ctx.pool())
     .await?;
     ctx.identity()
@@ -418,7 +450,7 @@ pub async fn create<I: IdentityProvider>(
             ),
         )
         .await;
-    let names = group_names(ctx.pool(), std::slice::from_ref(&client)).await?;
+    let names = names(ctx.pool(), std::slice::from_ref(&client)).await?;
     let mut out = client_json(&client, &names);
     if let Some(s) = secret {
         out["client_secret"] = json!(s);
@@ -457,7 +489,7 @@ pub async fn update<I: IdentityProvider>(
     sqlx::query(
         "UPDATE oauth_clients SET secret_hash = $2, name = $3, redirect_uris = $4, \
          post_logout_redirect_uris = $5, is_public = $6, require_mfa = $7, skip_consent = $8, \
-         allowed_groups = $9 WHERE id = $1",
+         allowed_groups = $9, api_scopes = COALESCE($10, api_scopes) WHERE id = $1",
     )
     .bind(id)
     .bind(&secret_hash)
@@ -468,6 +500,7 @@ pub async fn update<I: IdentityProvider>(
     .bind(input.require_mfa)
     .bind(input.skip_consent)
     .bind(&v.allowed_groups)
+    .bind(&v.api_scopes)
     .execute(&mut *tx)
     .await?;
     // Changing the client type invalidates outstanding grants.
@@ -596,6 +629,7 @@ mod tests {
             require_mfa: false,
             skip_consent: false,
             allowed_groups: None,
+            api_scopes: vec![],
             created_at: Utc::now(),
         }
     }

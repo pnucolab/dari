@@ -17,6 +17,8 @@
         Icon,
     } from '#lib/components/ui/index.js';
     import GroupSelector from '#lib/components/GroupSelector.svelte';
+    import MultiSelect from '#lib/components/MultiSelect.svelte';
+    import ApiScopes from './ApiScopes.svelte';
     import { get } from '#lib/translations.js';
     import { get as apiGet, post, put, del, qs } from '#lib/api.js';
     import { errorText } from '#lib/errors.js';
@@ -29,6 +31,8 @@
     /** @type {any[] | null} */
     let clients = $state(null);
     let allGroups = $state([]);
+    /** @type {any[] | null} */
+    let scopes = $state(null);
 
     // create / edit modal
     let clientModal = $state(false);
@@ -41,6 +45,7 @@
     let editRequireMfa = $state(false);
     let editSkipConsent = $state(false);
     let editGroups = $state([]);
+    let editScopes = $state([]);
     /** @type {string | null} translated error message */
     let formError = $state(null);
     let saving = $state(false);
@@ -103,6 +108,7 @@
         editRequireMfa = false;
         editSkipConsent = false;
         editGroups = [];
+        editScopes = [];
         formError = null;
         clientModal = true;
     }
@@ -117,6 +123,7 @@
         editRequireMfa = !!client.require_mfa;
         editSkipConsent = !!client.skip_consent;
         editGroups = client.allowed_groups ? [...client.allowed_groups] : [];
+        editScopes = [...(client.api_scopes ?? [])];
         formError = null;
         clientModal = true;
     }
@@ -165,6 +172,7 @@
             require_mfa: editRequireMfa,
             skip_consent: editSkipConsent,
             allowed_groups: editGroups,
+            api_scopes: editScopes,
         };
 
         saving = true;
@@ -244,6 +252,14 @@
                 <GroupSelector groups={allGroups} bind:selected={editGroups} />
             </Label>
         </div>
+        {#if scopes?.length}
+        <div>
+            <Label class="w-full space-y-2">
+                <span>{i18n.t('admin.oauth.api_scopes')}</span>
+                <MultiSelect items={scopes} bind:selected={editScopes} labelKey="name" valueKey="scope" placeholder={i18n.t('admin.oauth.api_scopes')} emptyText={i18n.t('admin.oauth.scope_none')} />
+            </Label>
+        </div>
+        {/if}
         <div class="mb-5">
             {#if formError}
             {#key formError}
@@ -310,17 +326,18 @@
                 <TableHeadCell>MFA</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.oauth.skip_consent_short')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.allowed_groups')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.oauth.api_scopes')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.oauth.created')}</TableHeadCell>
                 <TableHeadCell width="130px">{i18n.t('common.actions')}</TableHeadCell>
             </TableHead>
             <TableBody class="divide-y">
                 {#if !clients}
                 <TableBodyRow>
-                    <TableBodyCell colspan="9" class="text-center">{i18n.t('admin.oauth.loading')}</TableBodyCell>
+                    <TableBodyCell colspan="10" class="text-center">{i18n.t('admin.oauth.loading')}</TableBodyCell>
                 </TableBodyRow>
                 {:else if clients.length === 0}
                 <TableBodyRow>
-                    <TableBodyCell colspan="9" class="text-center">{i18n.t('admin.oauth.none')}</TableBodyCell>
+                    <TableBodyCell colspan="10" class="text-center">{i18n.t('admin.oauth.none')}</TableBodyCell>
                 </TableBodyRow>
                 {:else}
                 {#each clients as client (client.id)}
@@ -332,6 +349,7 @@
                     <TableBodyCell>{client.require_mfa ? '✔' : '✖'}</TableBodyCell>
                     <TableBodyCell>{client.skip_consent ? '✔' : '✖'}</TableBodyCell>
                     <TableBodyCell>{client.allowed_groups && client.allowed_groups.length > 0 ? client.allowed_groups.join(', ') : i18n.t('common.all')}</TableBodyCell>
+                    <TableBodyCell>{(client.api_scopes ?? []).join(', ') || '-'}</TableBodyCell>
                     <TableBodyCell class="text-xs">{client.created_at ? formatDate(client.created_at) : '-'}</TableBodyCell>
                     <TableBodyCell>
                         <div class="flex gap-1 justify-center">
@@ -348,4 +366,5 @@
             </TableBody>
         </Table>
     </Card>
+    <ApiScopes bind:scopes groups={allGroups} ondelete={refresh} />
 </div>

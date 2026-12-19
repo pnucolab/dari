@@ -15,6 +15,7 @@ use serde_json::json;
 use crate::claims;
 use crate::clients::{self, Client};
 use crate::error::{ApiError, Error};
+use crate::scopes::{self, ApiScope};
 use crate::{
     CODE_TTL_SECS, IdentityProvider, MFA_MAX_AGE_SECS, S, SessionInfo, UserClaims, crypto, params,
 };
@@ -44,6 +45,8 @@ pub struct AuthRequest {
     pub state: Option<String>,
     /// Normalized, space separated.
     pub scope: String,
+    /// The API scopes in `scope`.
+    pub api_scopes: Vec<ApiScope>,
     pub nonce: Option<String>,
     pub code_challenge: String,
     pub prompt: Vec<String>,
@@ -121,6 +124,7 @@ pub async fn validate_request(
         redirect_uri,
         state,
         scope: String::new(),
+        api_scopes: vec![],
         nonce: params.get("nonce").cloned(),
         code_challenge: params.get("code_challenge").cloned().unwrap_or_default(),
         prompt: params
@@ -177,13 +181,22 @@ pub async fn validate_request(
             "only response_mode=query is supported",
         )));
     }
-    let scope = claims::normalize_scopes(p.get("scope").map(String::as_str).unwrap_or(""));
+    let mut scope = claims::normalize_scopes(p.get("scope").map(String::as_str).unwrap_or(""));
+    let api_scopes = scopes::find(pool, &scope.join(" ")).await?;
+    // unknown scopes are dropped
+    scope.retain(|s| {
+        claims::SUPPORTED_SCOPES.contains(&s.as_str()) || api_scopes.iter().any(|a| a.scope == *s)
+    });
     if scope.is_empty() {
         return Ok(Err(req.rp_error(
             issuer,
             "invalid_scope",
             "no supported scope requested",
         )));
+    }
+    let resource = p.get("resource").map(String::as_str);
+    if let Err((error, description)) = scopes::audience(&req.client, &api_scopes, resource) {
+        return Ok(Err(req.rp_error(issuer, error, description)));
     }
     match p.get("code_challenge_method").map(String::as_str) {
         Some("S256") => {}
@@ -229,6 +242,7 @@ pub async fn validate_request(
         }
     }
     req.scope = scope.join(" ");
+    req.api_scopes = api_scopes;
     Ok(Ok(req))
 }
 
@@ -303,6 +317,13 @@ async fn prepare<I: IdentityProvider>(
     };
     if let Err(d) = claims::check_access(&req.client, &user) {
         return Ok(Err(req.rp_error(issuer, "access_denied", d.describe())));
+    }
+    if !scopes::user_allowed(&user, &req.api_scopes) {
+        return Ok(Err(req.rp_error(
+            issuer,
+            "access_denied",
+            "user is not a member of a group allowed to use the requested scope",
+        )));
     }
     if req.client.require_mfa {
         if !user.mfa_enrolled {
@@ -482,7 +503,7 @@ fn flow_to_api(f: Flow) -> ApiError {
 }
 
 /// `GET /api/oauth/consent-info?<authorize query>` →
-/// `{client_name, client_id, scopes, user:{username,name}}`.
+/// `{client_name, client_id, scopes, scope_names:{<API scope>: name}, user:{username,name}}`.
 /// Errors: 400 `{error, error_description}`; when the browser must go somewhere else first
 /// (login, MFA, or an error redirect to the RP) the error is e.g. `login_required` and
 /// `redirect` holds the absolute URL to navigate to.
@@ -500,10 +521,17 @@ pub async fn consent_info<I: IdentityProvider>(
         Err(f) => return Err(flow_to_api(f)),
     };
     let scopes: Vec<&str> = p.req.scope.split(' ').collect();
+    let scope_names: HashMap<&str, &str> = p
+        .req
+        .api_scopes
+        .iter()
+        .map(|s| (s.scope.as_str(), s.name.as_str()))
+        .collect();
     Ok(Json(json!({
         "client_name": p.req.client.name,
         "client_id": p.req.client.client_id,
         "scopes": scopes,
+        "scope_names": scope_names,
         "user": { "username": p.user.username, "name": p.user.name },
     }))
     .into_response())

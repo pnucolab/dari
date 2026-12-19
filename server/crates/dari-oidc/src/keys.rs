@@ -25,6 +25,9 @@ const RETIRED_PUBLISH_DAYS: i64 = 30;
 /// How long the in-memory key cache is trusted before it is reloaded from the database.
 const CACHE_TTL: Duration = Duration::from_secs(600);
 
+/// JWT type of access tokens (RFC 9068), so that one is never taken for an id_token.
+pub const ACCESS_TOKEN_TYP: &str = "at+jwt";
+
 const AAD_PREFIX: &[u8] = b"dari-oidc signing key ";
 
 struct ActiveKey {
@@ -261,8 +264,14 @@ impl KeyStore {
             .unwrap_or_else(|| json!({"keys": []})))
     }
 
-    /// Sign claims as an RS256 JWT with the active key.
-    pub async fn sign<T: Serialize>(&self, pool: &PgPool, claims: &T) -> Result<String, Error> {
+    /// Sign claims as an RS256 JWT of type `typ` (`JWT`, or [`ACCESS_TOKEN_TYP`]) with the
+    /// active key.
+    pub async fn sign<T: Serialize>(
+        &self,
+        pool: &PgPool,
+        typ: &str,
+        claims: &T,
+    ) -> Result<String, Error> {
         self.ensure(pool).await?;
         let cache = self.cache.read().await;
         let c = cache
@@ -270,11 +279,11 @@ impl KeyStore {
             .ok_or_else(|| Error::internal("no signing key"))?;
         let mut header = Header::new(Algorithm::RS256);
         header.kid = Some(c.active.kid.clone());
-        header.typ = Some("JWT".into());
+        header.typ = Some(typ.into());
         jsonwebtoken::encode(&header, claims, &c.active.encoding).map_err(Error::internal)
     }
 
-    /// Verify an RS256 JWT issued by us (signature + issuer). Expiry is checked only if
+    /// Verify an id_token issued by us (signature + issuer; not an access token). Expiry is checked only if
     /// `check_exp`; the audience is left to the caller.
     pub async fn verify<T: DeserializeOwned>(
         &self,
@@ -285,7 +294,7 @@ impl KeyStore {
     ) -> Option<T> {
         self.ensure(pool).await.ok()?;
         let header = jsonwebtoken::decode_header(token).ok()?;
-        if header.alg != Algorithm::RS256 {
+        if header.alg != Algorithm::RS256 || header.typ.as_deref() == Some(ACCESS_TOKEN_TYP) {
             return None;
         }
         let kid = header.kid?;

@@ -28,13 +28,23 @@ pub const SUPPORTED_CLAIMS: &[&str] = &[
     "dari_guest",
 ];
 
-/// Requested scope string → supported scopes (unknown ones dropped, deduplicated, ordered).
+/// Scope string → deduplicated scopes: the built-in ones in display order, then the others
+/// (API scopes) sorted. Whether the others exist is up to the caller.
 pub fn normalize_scopes(scope: &str) -> Vec<String> {
     let requested: Vec<&str> = scope.split(' ').filter(|s| !s.is_empty()).collect();
+    let mut others: Vec<&str> = requested
+        .iter()
+        .copied()
+        .filter(|s| !SUPPORTED_SCOPES.contains(s))
+        .collect();
+    others.sort_unstable();
+    others.dedup();
     SUPPORTED_SCOPES
         .iter()
+        .copied()
         .filter(|s| requested.contains(s))
-        .map(|s| s.to_string())
+        .chain(others)
+        .map(str::to_string)
         .collect()
 }
 
@@ -166,6 +176,7 @@ mod tests {
             require_mfa: false,
             skip_consent: false,
             allowed_groups: groups,
+            api_scopes: vec![],
             created_at: chrono::Utc::now(),
         }
     }
@@ -173,12 +184,16 @@ mod tests {
     #[test]
     fn scopes() {
         assert_eq!(
-            normalize_scopes("email  openid foo openid groups"),
-            vec!["openid", "email", "groups"]
+            normalize_scopes("wiki.edit email  openid api.x wiki.edit openid groups"),
+            vec!["openid", "email", "groups", "api.x", "wiki.edit"]
         );
         assert!(scopes_subset("openid email", "openid profile email"));
         assert!(!scopes_subset("openid groups", "openid profile email"));
         assert_eq!(scopes_union("openid", "email openid"), "openid email");
+        assert_eq!(
+            scopes_union("openid wiki.edit", "email"),
+            "openid email wiki.edit"
+        );
     }
 
     #[test]

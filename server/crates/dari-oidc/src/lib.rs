@@ -1,7 +1,8 @@
 //! OAuth2 / OpenID Connect provider for DARI.
 //!
 //! This crate owns the `oauth_*` and `signing_keys` tables (its own migrations, versions 2000+)
-//! and the `/oauth/*`, `/.well-known/openid-configuration`, `/api/oauth/*` routes.
+//! and the `/oauth/*`, `/.well-known/openid-configuration` (also as `oauth-authorization-server`),
+//! `/api/oauth/*` routes.
 //! It knows nothing about DARI users directly: the host binary supplies an [`IdentityProvider`].
 //!
 //! Spec: `docs/plan.md` ("OIDC provider").
@@ -21,6 +22,7 @@ mod discovery;
 mod error;
 mod keys;
 mod params;
+mod scopes;
 mod token;
 
 use std::net::{IpAddr, SocketAddr};
@@ -61,6 +63,8 @@ pub fn migrator() -> sqlx::migrate::Migrator {
 
 /// Access token lifetime.
 pub const ACCESS_TOKEN_TTL_SECS: i64 = 3600;
+/// Lifetime of access tokens for an API scope (JWTs, which the API verifies without asking us).
+pub const API_TOKEN_TTL_SECS: i64 = 600;
 /// Refresh token lifetime (sliding: every rotation issues a new 30-day token).
 pub const REFRESH_TOKEN_TTL_SECS: i64 = 30 * 24 * 3600;
 /// id_token lifetime.
@@ -135,7 +139,7 @@ pub fn provider_router<I: IdentityProvider>(state: Arc<OidcState<I>>) -> Router 
     provider_routes::<I>().with_state(ctx)
 }
 
-/// Client administration only (`/api/oauth/clients*`). The state's [`IdentityProvider`] decides
+/// Client and API scope administration only (`/api/oauth/clients*`, `/api/oauth/scopes`). The state's [`IdentityProvider`] decides
 /// who is an administrator (`session` + `user_claims().is_staff`); a host with a separate admin
 /// listener passes an identity that resolves its admin sessions. No background tasks.
 pub fn admin_router<I: IdentityProvider>(state: Arc<OidcState<I>>) -> Router {
@@ -147,6 +151,11 @@ fn provider_routes<I: IdentityProvider>() -> Router<S<I>> {
     Router::new()
         .route(
             "/.well-known/openid-configuration",
+            get(discovery::configuration::<I>),
+        )
+        // same document under the RFC 8414 name, which plain OAuth clients and APIs look up
+        .route(
+            "/.well-known/oauth-authorization-server",
             get(discovery::configuration::<I>),
         )
         .route("/oauth/jwks", get(discovery::jwks::<I>))
@@ -178,6 +187,13 @@ fn admin_routes<I: IdentityProvider>() -> Router<S<I>> {
         .route(
             "/api/oauth/clients/rotate-secret",
             post(clients::rotate_secret::<I>),
+        )
+        .route(
+            "/api/oauth/scopes",
+            get(scopes::list::<I>)
+                .post(scopes::create::<I>)
+                .put(scopes::update::<I>)
+                .delete(scopes::delete::<I>),
         )
 }
 

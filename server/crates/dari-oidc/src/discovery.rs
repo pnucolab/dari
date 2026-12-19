@@ -51,7 +51,7 @@ fn cacheable(mut r: Response, secs: u32) -> Response {
     r
 }
 
-/// `GET /.well-known/openid-configuration`
+/// `GET /.well-known/openid-configuration`, `GET /.well-known/oauth-authorization-server`
 pub async fn configuration<I: IdentityProvider>(State(ctx): State<S<I>>) -> Response {
     cacheable(Json(metadata(ctx.issuer())).into_response(), 3600)
 }

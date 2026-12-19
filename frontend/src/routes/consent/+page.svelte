@@ -15,7 +15,7 @@
     // known scopes have a translated description, others are shown as they are
     const KNOWN_SCOPES = ['openid', 'profile', 'email', 'groups', 'offline_access', 'dari:admin'];
     const scopeLabel = (/** @type {string} */ scope) =>
-        KNOWN_SCOPES.includes(scope) ? i18n.t(`login.scope.${scope.replace(':', '_')}`) : scope;
+        KNOWN_SCOPES.includes(scope) ? i18n.t(`login.scope.${scope.replace(':', '_')}`) : (data.info?.scope_names?.[scope] ?? scope);
 
     async function decide(approve) {
         busy = true;

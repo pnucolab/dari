@@ -1,0 +1,179 @@
+<script>
+    import {
+        Card,
+        Table,
+        TableHead,
+        TableHeadCell,
+        TableBody,
+        TableBodyRow,
+        TableBodyCell,
+        Modal,
+        Label,
+        Input,
+        Button,
+        Alert,
+        Icon,
+    } from '#lib/components/ui/index.js';
+    import GroupSelector from '#lib/components/GroupSelector.svelte';
+    import { get } from '#lib/translations.js';
+    import { get as apiGet, post, put, del, qs } from '#lib/api.js';
+    import { errorText } from '#lib/errors.js';
+
+    import { onMount } from 'svelte';
+
+    /** @type {{ scopes: any[] | null, groups: any[], ondelete: () => void }} */
+    let { scopes = $bindable(null), groups, ondelete } = $props();
+
+    const i18n = get();
+
+    let modal = $state(false);
+    let editId = $state(null);
+    let editScope = $state('');
+    let editName = $state('');
+    let editAudience = $state('');
+    let editGroups = $state([]);
+    /** @type {string | null} */
+    let formError = $state(null);
+    let saving = $state(false);
+
+    let deleteModal = $state(false);
+    let deleteTarget = $state(null);
+    /** @type {string | null} */
+    let listError = $state(null);
+
+    onMount(refresh);
+
+    async function refresh() {
+        const response = await apiGet('oauth/scopes');
+        if (response.ok) {
+            scopes = response.data;
+            listError = null;
+        } else {
+            scopes = scopes ?? [];
+            listError = errorText(i18n, response.data?.error, 'admin.oauth.error', response.status);
+        }
+    }
+
+    function open(scope) {
+        editId = scope?.id ?? null;
+        editScope = scope?.scope ?? '';
+        editName = scope?.name ?? '';
+        editAudience = scope?.audience ?? '';
+        editGroups = [...(scope?.allowed_groups ?? [])];
+        formError = null;
+        modal = true;
+    }
+
+    async function handleSubmit(event) {
+        event.preventDefault();
+        formError = null;
+        const body = { name: editName.trim(), audience: editAudience.trim(), allowed_groups: editGroups };
+        saving = true;
+        const response = editId
+            ? await put('oauth/scopes', { id: editId, ...body })
+            : await post('oauth/scopes', { scope: editScope.trim(), ...body });
+        saving = false;
+        if (!response.ok) {
+            formError = errorText(i18n, response.data?.error, 'admin.oauth.error', response.status);
+            return;
+        }
+        modal = false;
+        refresh();
+    }
+
+    async function confirmDelete() {
+        const scope = deleteTarget;
+        deleteTarget = null;
+        if (!scope) return;
+        const response = await del(`oauth/scopes${qs({ id: scope.id })}`);
+        await refresh();
+        if (!response.ok) {
+            listError = errorText(i18n, response.data?.error, 'admin.oauth.error', response.status);
+        }
+        ondelete();
+    }
+</script>
+
+<Modal bind:open={modal} size="md" autoclose={false} class="w-full">
+    <form id="scope-form" class="space-y-4" onsubmit={handleSubmit}>
+        <h3 class="mb-4 text-xl font-medium text-gray-900 dark:text-white">{i18n.t(editId ? 'admin.oauth.scope_edit' : 'admin.oauth.scope_add')}</h3>
+        <Label class="w-full space-y-2">
+            <span>{i18n.t('user.name')}</span>
+            <Input type="text" name="name" bind:value={editName} maxlength="100" required />
+        </Label>
+        <Label class="w-full space-y-2">
+            <span>{i18n.t('admin.oauth.scope')}</span>
+            <Input type="text" name="scope" bind:value={editScope} placeholder="wiki.edit" maxlength="100" disabled={!!editId} required />
+        </Label>
+        <Label class="w-full space-y-2">
+            <span>{i18n.t('admin.oauth.audience')}</span>
+            <Input type="url" name="audience" bind:value={editAudience} placeholder="https://wiki.example.com/mcp" required />
+        </Label>
+        <div>
+            <Label class="w-full space-y-2">
+                <span>{i18n.t('admin.allowed_groups_hint')}</span>
+                <GroupSelector {groups} bind:selected={editGroups} />
+            </Label>
+        </div>
+        {#if formError}
+        {#key formError}
+        <Alert color="red" dismissable>{formError}</Alert>
+        {/key}
+        {/if}
+    </form>
+    {#snippet footer()}
+        <Button color="blue" type="submit" form="scope-form" disabled={saving}>{editId ? i18n.t('admin.servers.submit_edit') : i18n.t('common.add')}</Button>
+        <Button color="alternative" onclick={() => modal = false}>{i18n.t('common.cancel')}</Button>
+    {/snippet}
+</Modal>
+
+<Modal title={i18n.t('common.confirm')} bind:open={deleteModal} size="xs" autoclose>
+    <div class="text-center">
+        <Icon name="exclamation-circle" class="mx-auto mb-4 text-gray-400 w-12 h-12 dark:text-gray-200" />
+        <h3 class="mb-5 text-lg font-normal text-gray-500 dark:text-gray-400">{i18n.t('admin.oauth.scope_delete_confirm', { name: deleteTarget?.name ?? '' })}</h3>
+        <Button color="red" onclick={confirmDelete}>{i18n.t('common.yes')}</Button>
+        <Button color="alternative" onclick={() => deleteTarget = null}>{i18n.t('common.no')}</Button>
+    </div>
+</Modal>
+
+<Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
+    <div class="flex justify-between">
+        <h5 class="mb-5 text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{i18n.t('admin.oauth.api_scopes')}</h5>
+        <Button class="h-10 w-10" size="xs" color="blue" onclick={() => open(null)} aria-label={i18n.t('common.add')}><Icon name="plus" /></Button>
+    </div>
+    {#if listError}
+    {#key listError}
+    <Alert color="red" class="mb-4" dismissable>{listError}</Alert>
+    {/key}
+    {/if}
+    <Table class="text-center">
+        <TableHead>
+            <TableHeadCell>{i18n.t('user.name')}</TableHeadCell>
+            <TableHeadCell>{i18n.t('admin.oauth.scope')}</TableHeadCell>
+            <TableHeadCell>{i18n.t('admin.oauth.audience')}</TableHeadCell>
+            <TableHeadCell>{i18n.t('admin.allowed_groups')}</TableHeadCell>
+            <TableHeadCell width="100px">{i18n.t('common.actions')}</TableHeadCell>
+        </TableHead>
+        <TableBody class="divide-y">
+            {#if scopes?.length === 0}
+            <TableBodyRow>
+                <TableBodyCell colspan="5" class="text-center">{i18n.t('admin.oauth.scope_none')}</TableBodyCell>
+            </TableBodyRow>
+            {/if}
+            {#each scopes ?? [] as scope (scope.id)}
+            <TableBodyRow>
+                <TableBodyCell>{scope.name}</TableBodyCell>
+                <TableBodyCell><code class="text-xs break-all">{scope.scope}</code></TableBodyCell>
+                <TableBodyCell class="text-xs break-all">{scope.audience}</TableBodyCell>
+                <TableBodyCell>{scope.restricted ? (scope.allowed_groups.join(', ') || '-') : i18n.t('common.all')}</TableBodyCell>
+                <TableBodyCell>
+                    <div class="flex gap-1 justify-center">
+                        <Button size="sm" color="alternative" class="border-0" title={i18n.t('common.edit')} aria-label={i18n.t('common.edit')} onclick={() => open(scope)}><Icon name="edit" class="w-4 h-4" /></Button>
+                        <Button size="sm" color="alternative" class="border-0" title={i18n.t('common.delete')} aria-label={i18n.t('common.delete')} onclick={() => { deleteTarget = scope; deleteModal = true; }}><Icon name="trash-bin" class="w-4 h-4" /></Button>
+                    </div>
+                </TableBodyCell>
+            </TableBodyRow>
+            {/each}
+        </TableBody>
+    </Table>
+</Card>

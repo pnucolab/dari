@@ -15,9 +15,10 @@ use sqlx::{Postgres, Transaction};
 use crate::claims::{self, has_scope};
 use crate::clients::{self, Client};
 use crate::error::{ApiError, Error};
+use crate::keys::ACCESS_TOKEN_TYP;
 use crate::{
-    ACCESS_TOKEN_TTL_SECS, ID_TOKEN_TTL_SECS, IdentityProvider, Peer, REFRESH_TOKEN_TTL_SECS, S,
-    UserClaims, crypto, params,
+    ACCESS_TOKEN_TTL_SECS, API_TOKEN_TTL_SECS, ID_TOKEN_TTL_SECS, IdentityProvider, Peer,
+    REFRESH_TOKEN_TTL_SECS, S, UserClaims, crypto, params, scopes,
 };
 
 fn no_store(mut r: Response) -> Response {
@@ -40,6 +41,7 @@ struct TokenRow {
     client_id: i64,
     user_id: i64,
     scope: String,
+    audience: Option<String>,
     auth_time: DateTime<Utc>,
     family: Vec<u8>,
     created_at: DateTime<Utc>,
@@ -49,7 +51,7 @@ struct TokenRow {
 
 macro_rules! token_cols {
     () => {
-        "token_hash, kind, client_id, user_id, scope, auth_time, family, created_at, expires_at, revoked_at"
+        "token_hash, kind, client_id, user_id, scope, audience, auth_time, family, created_at, expires_at, revoked_at"
     };
 }
 
@@ -78,6 +80,8 @@ struct Grant<'a> {
     family: &'a [u8],
     parent: Option<&'a [u8]>,
     nonce: Option<&'a str>,
+    /// API the access token is for (see [`scopes::audience`]); `None` = DARI itself.
+    audience: Option<&'a str>,
 }
 
 /// Insert a new access + refresh token and build the token response (with id_token for `openid`).
@@ -86,11 +90,26 @@ async fn issue_tokens<I: IdentityProvider>(
     tx: &mut Transaction<'_, Postgres>,
     g: Grant<'_>,
 ) -> Result<Value, Error> {
-    let access = crypto::new_token();
+    let (access, access_ttl) = match g.audience {
+        None => (crypto::new_token(), ACCESS_TOKEN_TTL_SECS),
+        Some(aud) => {
+            let claims = api_token_claims(
+                ctx.issuer(),
+                &g.client.client_id,
+                g.user,
+                g.scope,
+                aud,
+                g.auth_time,
+                Utc::now(),
+            );
+            let jwt = ctx.keys.sign(ctx.pool(), ACCESS_TOKEN_TYP, &claims).await?;
+            (jwt, API_TOKEN_TTL_SECS)
+        }
+    };
     let refresh = crypto::new_token();
     let insert = "INSERT INTO oauth_tokens (token_hash, kind, client_id, user_id, scope, auth_time, family, \
-                  parent_hash, expires_at) \
-                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + make_interval(secs => $9))";
+                  parent_hash, expires_at, audience) \
+                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + make_interval(secs => $9), $10)";
     sqlx::query(insert)
         .bind(crypto::token_hash(&access))
         .bind("access")
@@ -100,7 +119,8 @@ async fn issue_tokens<I: IdentityProvider>(
         .bind(g.auth_time)
         .bind(g.family)
         .bind(g.parent)
-        .bind(ACCESS_TOKEN_TTL_SECS as f64)
+        .bind(access_ttl as f64)
+        .bind(g.audience)
         .execute(&mut **tx)
         .await?;
     sqlx::query(insert)
@@ -113,13 +133,14 @@ async fn issue_tokens<I: IdentityProvider>(
         .bind(g.family)
         .bind(g.parent)
         .bind(REFRESH_TOKEN_TTL_SECS as f64)
+        .bind(None::<&str>)
         .execute(&mut **tx)
         .await?;
 
     let mut resp = json!({
         "access_token": access,
         "token_type": "Bearer",
-        "expires_in": ACCESS_TOKEN_TTL_SECS,
+        "expires_in": access_ttl,
         "refresh_token": refresh,
         "scope": g.scope,
     });
@@ -134,10 +155,76 @@ async fn issue_tokens<I: IdentityProvider>(
             &access,
             Utc::now(),
         );
-        resp["id_token"] = json!(ctx.keys.sign(ctx.pool(), &claims).await?);
+        resp["id_token"] = json!(ctx.keys.sign(ctx.pool(), "JWT", &claims).await?);
     }
     Ok(resp)
 }
+
+/// Claims of an access token for an API (RFC 9068). `scope` holds only the API's scopes; what the
+/// token says about the user depends on the identity scopes granted, as in an id_token.
+fn api_token_claims(
+    issuer: &str,
+    client_id: &str,
+    user: &UserClaims,
+    scope: &str,
+    audience: &str,
+    auth_time: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Map<String, Value> {
+    let api_scope: Vec<&str> = scope
+        .split(' ')
+        .filter(|s| !claims::SUPPORTED_SCOPES.contains(s))
+        .collect();
+    let mut m = claims::user_claims(user, scope);
+    // a role in DARI, not in the API
+    m.remove("dari_admin");
+    m.insert("iss".into(), json!(issuer));
+    m.insert("aud".into(), json!(audience));
+    m.insert("client_id".into(), json!(client_id));
+    m.insert("scope".into(), json!(api_scope.join(" ")));
+    m.insert("iat".into(), json!(now.timestamp()));
+    m.insert("exp".into(), json!(now.timestamp() + API_TOKEN_TTL_SECS));
+    m.insert("auth_time".into(), json!(auth_time.timestamp()));
+    m.insert(
+        "jti".into(),
+        json!(crypto::b64url(&crypto::random_bytes::<16>())),
+    );
+    m
+}
+
+/// Why API scopes of an existing grant cannot be used (any more).
+enum ScopeDenied {
+    /// The request is wrong, or the client lost the scope.
+    Request(ApiError),
+    /// The user is no longer in an allowed group.
+    User,
+}
+
+/// Check the API scopes in `scope` against their current registration and return the audience.
+async fn api_audience(
+    pool: &sqlx::PgPool,
+    client: &Client,
+    user: &UserClaims,
+    scope: &str,
+    resource: Option<&str>,
+) -> Result<Result<Option<String>, ScopeDenied>, Error> {
+    let api = scopes::find(pool, scope).await?;
+    let known = |s: &str| {
+        claims::SUPPORTED_SCOPES.contains(&s) || api.iter().any(|a| a.scope == s)
+    };
+    if !scope.split(' ').all(known) {
+        return Ok(Err(ScopeDenied::Request(
+            ApiError::bad("invalid_scope").desc("scope no longer exists"),
+        )));
+    }
+    if !scopes::user_allowed(user, &api) {
+        return Ok(Err(ScopeDenied::User));
+    }
+    Ok(scopes::audience(client, &api, resource)
+        .map_err(|(error, desc)| ScopeDenied::Request(ApiError::bad(error).desc(desc))))
+}
+
+const USER_LOST_SCOPE: &str = "user is not a member of a group allowed to use the granted scope";
 
 /// Claims of an id_token.
 #[allow(clippy::too_many_arguments)]
@@ -291,6 +378,15 @@ async fn authorization_code_grant<I: IdentityProvider>(
         tx.commit().await?;
         return Err(ApiError::invalid_grant(d.describe()));
     }
+    let resource = form.get("resource").map(String::as_str);
+    let audience = match api_audience(ctx.pool(), client, &user, &row.scope, resource).await? {
+        Ok(a) => a,
+        Err(ScopeDenied::User) => return fail(tx, USER_LOST_SCOPE).await,
+        Err(ScopeDenied::Request(e)) => {
+            tx.commit().await?;
+            return Err(e);
+        }
+    };
     let resp = issue_tokens(
         ctx,
         &mut tx,
@@ -303,6 +399,7 @@ async fn authorization_code_grant<I: IdentityProvider>(
             family: &code_hash,
             parent: None,
             nonce: row.nonce.as_deref(),
+            audience: audience.as_deref(),
         },
     )
     .await?;
@@ -386,6 +483,16 @@ async fn refresh_token_grant<I: IdentityProvider>(
         tx.commit().await?;
         return Err(ApiError::invalid_grant(d.describe()));
     }
+    let resource = form.get("resource").map(String::as_str);
+    let audience = match api_audience(ctx.pool(), client, &user, &scope, resource).await? {
+        Ok(a) => a,
+        Err(ScopeDenied::User) => {
+            revoke_family(&mut tx, &row.family).await?;
+            tx.commit().await?;
+            return Err(ApiError::invalid_grant(USER_LOST_SCOPE));
+        }
+        Err(ScopeDenied::Request(e)) => return Err(e),
+    };
     // Rotate: the presented token is spent.
     sqlx::query("UPDATE oauth_tokens SET revoked_at = now() WHERE token_hash = $1")
         .bind(&row.token_hash)
@@ -403,6 +510,7 @@ async fn refresh_token_grant<I: IdentityProvider>(
             family: &row.family,
             parent: Some(&row.token_hash),
             nonce: None,
+            audience: audience.as_deref(),
         },
     )
     .await?;
@@ -461,7 +569,8 @@ pub async fn userinfo<I: IdentityProvider>(
     let Some((row, client)) = active_token(ctx.pool(), &token).await? else {
         return Err(invalid_token());
     };
-    if row.kind != "access" {
+    // a token for an API is not valid here: the API could replay it
+    if row.kind != "access" || row.audience.is_some() {
         return Err(invalid_token());
     }
     if !has_scope(&row.scope, "openid") {
@@ -545,13 +654,20 @@ pub async fn introspect<I: IdentityProvider>(
     if claims::check_access(&tclient, &user).is_err() {
         return Ok(inactive());
     }
+    if row.audience.is_some()
+        && api_audience(ctx.pool(), &tclient, &user, &row.scope, None)
+            .await?
+            .is_err()
+    {
+        return Ok(inactive());
+    }
     let mut out = json!({
         "active": true,
         "scope": row.scope,
         "client_id": tclient.client_id,
         "username": user.username,
         "sub": user.user_id.to_string(),
-        "aud": tclient.client_id,
+        "aud": row.audience.as_ref().unwrap_or(&tclient.client_id),
         "iss": ctx.issuer(),
         "exp": row.expires_at.timestamp(),
         "iat": row.created_at.timestamp(),

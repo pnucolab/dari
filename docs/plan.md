@@ -99,11 +99,13 @@ Tables (snake_case, bigint ids):
   locked_until, done_at)   -- `FOR UPDATE SKIP LOCKED`, `NOTIFY dari_jobs`
 - oauth_clients(id, client_id unique, secret_hash bytea null (public clients), name, redirect_uris text[],
   post_logout_redirect_uris text[], is_public bool, require_mfa bool, skip_consent bool,
-  allowed_groups bigint[] null, created_at)
+  allowed_groups bigint[] null, api_scopes bigint[], created_at)
+- oauth_scopes(id, scope unique, name, audience, allowed_groups bigint[] null, created_at)
+  -- permissions of other applications' APIs; granted ones make the access token a JWT for `audience`
 - oauth_codes(code_hash pk, client_id, user_id, redirect_uri, scope, nonce, code_challenge,
   code_challenge_method, auth_time, expires_at, used_at)
 - oauth_tokens(token_hash pk, kind ('access','refresh'), client_id, user_id, scope, expires_at,
-  revoked_at, parent_hash null)   -- opaque access + refresh tokens (refresh rotation, reuse detection)
+  revoked_at, parent_hash null, audience null)   -- opaque access + refresh tokens (refresh rotation, reuse detection)
 - oauth_consents(user_id, client_id, scope, granted_at)
 - signing_keys(kid pk, alg, private_der_enc bytea, public_jwk jsonb, created_at, active bool)
 
@@ -293,7 +295,7 @@ dari serve runs as uid:gid 10001:10001. Subcommands: `dari serve`, `dari agent`,
 - `POST /api/mfa {code}` (portal) → `{success:true}`; sets sessions.mfa_at. 400 `{error:"mfa_not_enrolled"}`,
   401 `{error:"invalid_code"}`, rate-limited 5/min/user.
 - `GET /api/oauth/consent-info?<the original authorize query string>` (oidc) →
-  `{client_name, client_id, scopes:["openid","profile",…], user:{username,name}}` or 400 `{error}`.
+  `{client_name, client_id, scopes:["openid","profile",…], scope_names:{"<API scope>":"name"}, user:{username,name}}` or 400 `{error}`.
 - `POST /api/oauth/consent {request:"<original authorize query string>", approve:true|false}` (oidc) →
   `{redirect:"<absolute URL to send the browser to>"}`.
 - `GET /api/oauth/clients` (admin) → `[{id, client_id, name, redirect_uris:[], post_logout_redirect_uris:[],
@@ -302,7 +304,10 @@ dari serve runs as uid:gid 10001:10001. Subcommands: `dari serve`, `dari agent`,
   skip_consent, allowed_groups:[names]}` → same object + `client_secret` (only for confidential clients,
   shown once). `PUT /api/oauth/clients {id, …same fields}` → `{success:true}`.
   `DELETE /api/oauth/clients?id=` → `{success:true}`. `POST /api/oauth/clients/rotate-secret {id}` →
-  `{client_secret}`.
+  `{client_secret}`. Clients also have `api_scopes:["scope",…]` (absent in PUT = unchanged).
+- `GET /api/oauth/scopes` (admin) → `[{id, scope, name, audience, restricted, allowed_groups:[names], created_at}]`;
+  `POST {scope, name, audience, allowed_groups:[names]}` → same object; `PUT {id, name, audience, allowed_groups}`
+  and `DELETE ?id=` → `{success:true}`. Errors `invalid_scope`, `invalid_audience`, `conflict`.
 - SPA routes: `/login?next=` (only follow next starting with `/oauth/authorize`; after login do a full
   `window.location.assign(next)`), `/mfa?next=`, `/consent?<authorize query>`, `/admin/oauth` (client CRUD).
 - SPA sends `X-DARI-CSRF: 1` and `credentials: 'same-origin'` on every API call; JSON bodies.

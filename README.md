@@ -294,6 +294,16 @@ Details:
 - Per client: require MFA (TOTP of the VPN enrolment), skip consent, restrict to groups.
 - Scopes: `openid`, `profile`, `email`, `groups` (Linux group names); `dari_admin: true` claim for
   staff.
+- **API scopes** let an application call the API of another one on behalf of a user (e.g. an AI
+  assistant that edits a wiki through its MCP server). Register the scope in **Admin > OAuth
+  clients** with a name, the resource URI of the API and the groups that may use it, then allow it
+  for the clients that need it. A client requests it like any other scope (with the RFC 8707
+  `resource` parameter or without). The access token is then a JWT (RFC 9068, RS256, 10 minutes)
+  which the API checks by itself: signature (`/oauth/jwks`), `iss` = `PUBLIC_URL`, `aud` = its
+  resource URI, `exp` and `scope`. `sub` is the user; `preferred_username` and `email` are there if
+  the client also requested `profile` and `email`. The client and the group membership are checked
+  again at every refresh, so a user removed from the group loses access within 10 minutes. Scopes of
+  different APIs cannot be combined in one token.
 - Access: active account and a verified e-mail address — or a **guest** account (admin-vetted):
   guests get `preferred_username` = guest ID, `groups: []`, a truthful `email_verified` and the claim
   `dari_guest: true`. Clients restricted to groups stay closed to guests (they have no groups).

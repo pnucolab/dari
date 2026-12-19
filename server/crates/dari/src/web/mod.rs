@@ -202,6 +202,10 @@ mod tests {
         ("PUT", "/api/oauth/clients"),
         ("DELETE", "/api/oauth/clients"),
         ("POST", "/api/oauth/clients/rotate-secret"),
+        ("GET", "/api/oauth/scopes"),
+        ("POST", "/api/oauth/scopes"),
+        ("PUT", "/api/oauth/scopes"),
+        ("DELETE", "/api/oauth/scopes"),
     ];
 
     /// Routes on both listeners (scoped by `Viewer` / public data).
@@ -225,6 +229,7 @@ mod tests {
         ("GET", "/api/site/config"),
         ("POST", "/api/oauth/consent"),
         ("GET", "/.well-known/openid-configuration"),
+        ("GET", "/.well-known/oauth-authorization-server"),
         ("GET", "/health"),
     ];
 
