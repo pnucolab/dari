@@ -31,8 +31,8 @@
 </script>
 
 <div class="min-h-full bg-white">
-    <div class="mx-auto grid max-w-6xl grid-cols-1 gap-x-16 gap-y-12 px-6 py-10 sm:px-10 lg:grid-cols-2 lg:py-14">
-        <section class="mb-0 border-t border-gray-900/10 pt-6">
+    <div class="grid grid-cols-1 gap-x-10 gap-y-8 p-4 sm:p-6 lg:grid-cols-2">
+        <section class="mb-0">
             <h2 class="mb-4 text-2xl font-bold tracking-tight text-gray-900">{i18n.t('user.notice')}</h2>
             <p class="mb-8">{@html i18n.t('user.notice_detail')}</p>
             <h3 class="mb-2 text-lg font-semibold tracking-tight text-gray-900">{i18n.t('user.privacy_title')}</h3>
@@ -43,7 +43,7 @@
             </ul>
         </section>
 
-        <section class="mb-0 border-t border-gray-900/10 pt-6">
+        <section class="mb-0 border-t border-gray-900/10 pt-6 lg:border-t-0 lg:pt-0">
             <h2 class="mb-4 text-2xl font-bold tracking-tight text-gray-900">{i18n.t('user.shortcuts')}</h2>
             <h3 class="mb-2 text-lg font-semibold tracking-tight text-gray-900">{i18n.t('user.freqeuently_used')}</h3>
             <ul class="mb-8 ml-6">
