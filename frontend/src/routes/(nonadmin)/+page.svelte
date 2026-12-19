@@ -3,14 +3,7 @@
     import { onMount } from 'svelte';
     import { get as apiGet } from '#lib/api.js';
     import { formatDate } from '#lib/utils.js';
-    import {
-        Table,
-        TableHead,
-        TableHeadCell,
-        TableBody,
-        TableBodyRow,
-        TableBodyCell,
-    } from '#lib/components/ui/index.js';
+    import Icon from '#lib/components/ui/Icon.svelte';
 
     const i18n = get();
 
@@ -30,59 +23,71 @@
     }
 </script>
 
-<div class="min-h-full bg-white">
-    <div class="grid grid-cols-1 gap-x-10 gap-y-8 p-4 sm:p-6 lg:grid-cols-2">
-        <section class="mb-0">
-            <h2 class="mb-4 text-2xl font-bold tracking-tight text-gray-900">{i18n.t('user.notice')}</h2>
-            <p class="mb-8">{@html i18n.t('user.notice_detail')}</p>
-            <h3 class="mb-2 text-lg font-semibold tracking-tight text-gray-900">{i18n.t('user.privacy_title')}</h3>
-            <ul class="mb-0 ml-6">
-                <li>{@html i18n.t('user.privacy_1')}</li>
-                <li>{@html i18n.t('user.privacy_2')}</li>
-                <li>{@html i18n.t('user.privacy_3')}</li>
-            </ul>
-        </section>
+{#snippet heading(/** @type {string} */ text)}
+    <h2 class="mb-5 border-b border-gray-300 pb-3 text-xl font-bold tracking-tight text-gray-900">{text}</h2>
+{/snippet}
 
-        <section class="mb-0 border-t border-gray-900/10 pt-6 lg:border-t-0 lg:pt-0">
-            <h2 class="mb-4 text-2xl font-bold tracking-tight text-gray-900">{i18n.t('user.shortcuts')}</h2>
-            <h3 class="mb-2 text-lg font-semibold tracking-tight text-gray-900">{i18n.t('user.freqeuently_used')}</h3>
-            <ul class="mb-8 ml-6">
-                <li>{@html i18n.t('user.freqeuently_used_1')}</li>
-            </ul>
-            <h3 class="mb-2 text-lg font-semibold tracking-tight text-gray-900">{i18n.t('user.usage')}</h3>
-            <ul class="mb-0 ml-6">
-                <li>{@html i18n.t('user.usage_1')}</li>
-                <li>{@html i18n.t('user.usage_2')}</li>
-                <li>{@html i18n.t('user.usage_3')}</li>
-            </ul>
-        </section>
+{#snippet subheading(/** @type {string} */ text)}
+    <h3 class="mb-2 text-sm font-semibold text-gray-500">{text}</h3>
+{/snippet}
 
-        <section class="mb-0 border-t border-gray-900/10 pt-6 lg:col-span-2">
-            <h2 class="mb-4 text-2xl font-bold tracking-tight text-gray-900">{i18n.t('user.service_log')}</h2>
-            <Table>
-                <TableHead class="border-b border-gray-900/10 bg-transparent text-gray-500">
-                    <TableHeadCell width="150px" class="text-center">{i18n.t('user.service')}</TableHeadCell>
-                    <TableHeadCell>{i18n.t('user.log')}</TableHeadCell>
-                </TableHead>
-                <TableBody>
-                    {#if !logs}
-                    <TableBodyRow class="border-gray-900/10 bg-transparent">
-                        <TableBodyCell colspan="2" class="text-center">{i18n.t('user.log_loading')}</TableBodyCell>
-                    </TableBodyRow>
-                    {:else if logs.length === 0}
-                    <TableBodyRow class="border-gray-900/10 bg-transparent">
-                        <TableBodyCell colspan="2" class="text-center">{i18n.t('user.log_none')}</TableBodyCell>
-                    </TableBodyRow>
-                    {:else}
+<!-- The links are in the translations: the whole row is the link. -->
+{#snippet links(/** @type {string[]} */ keys)}
+    <ul class="m-0 list-none divide-y divide-gray-100">
+        {#each keys as key (key)}
+        <li class="group relative m-0 [&_a]:block [&_a]:py-2.5 [&_a]:pe-8 [&_a]:font-medium [&_a]:text-gray-800 [&_a]:no-underline [&_a:hover]:text-primary-700 [&_a:focus-visible]:text-primary-700">
+            {@html i18n.t(`user.${key}`)}
+            <Icon name="chevron-right" class="pointer-events-none absolute end-1 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400 transition-transform group-hover:translate-x-0.5 group-hover:text-primary-700" />
+        </li>
+        {/each}
+    </ul>
+{/snippet}
+
+<div class="grid min-h-full grid-cols-1 content-start gap-x-12 gap-y-10 break-keep bg-white p-5 text-base leading-7 sm:p-8 lg:grid-cols-3">
+    <section class="m-0 lg:col-span-2">
+        {@render heading(i18n.t('user.notice'))}
+        <p class="mb-7">{@html i18n.t('user.notice_detail')}</p>
+        {@render subheading(i18n.t('user.privacy_title'))}
+        <ul class="mb-0 ms-5 marker:text-gray-400">
+            <li>{@html i18n.t('user.privacy_1')}</li>
+            <li>{@html i18n.t('user.privacy_2')}</li>
+            <li>{@html i18n.t('user.privacy_3')}</li>
+        </ul>
+    </section>
+
+    <section class="m-0">
+        {@render heading(i18n.t('user.shortcuts'))}
+        {@render subheading(i18n.t('user.freqeuently_used'))}
+        {@render links(['freqeuently_used_1'])}
+        <div class="mt-5">
+            {@render subheading(i18n.t('user.usage'))}
+            {@render links(['usage_1', 'usage_2', 'usage_3'])}
+        </div>
+    </section>
+
+    <section class="m-0 lg:col-span-3">
+        {@render heading(i18n.t('user.service_log'))}
+        {#if !logs || logs.length === 0}
+        <p class="m-0 py-6 text-center text-sm text-gray-500">{i18n.t(logs ? 'user.log_none' : 'user.log_loading')}</p>
+        {:else}
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-sm">
+                <thead class="text-gray-500">
+                    <tr class="border-b border-gray-200">
+                        <th class="w-32 py-2 pe-4 font-semibold">{i18n.t('user.service')}</th>
+                        <th class="py-2 font-semibold">{i18n.t('user.log')}</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
                     {#each logs as log}
-                    <TableBodyRow class="border-gray-900/10 bg-transparent">
-                        <TableBodyCell class="text-center">{log.service}</TableBodyCell>
-                        <TableBodyCell>[{formatDate(log.created_at)}] {log.content}</TableBodyCell>
-                    </TableBodyRow>
+                    <tr class="hover:bg-gray-50">
+                        <td class="whitespace-nowrap py-3 pe-4 font-medium text-gray-900">{log.service}</td>
+                        <td class="whitespace-nowrap py-3 text-gray-700"><span class="me-4 tabular-nums text-gray-500">{formatDate(log.created_at)}</span>{log.content}</td>
+                    </tr>
                     {/each}
-                    {/if}
-                </TableBody>
-            </Table>
-        </section>
-    </div>
+                </tbody>
+            </table>
+        </div>
+        {/if}
+    </section>
 </div>
