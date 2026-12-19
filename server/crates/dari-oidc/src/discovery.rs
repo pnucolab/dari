@@ -10,11 +10,17 @@ use serde_json::{Value, json};
 use crate::authorize::error_page;
 use crate::claims::{SUPPORTED_CLAIMS, SUPPORTED_SCOPES};
 use crate::error::Error;
-use crate::{IdentityProvider, S, clients, params};
+use crate::{IdentityProvider, S, clients, params, register};
 
-/// The OpenID Provider metadata for `issuer`.
-pub fn metadata(issuer: &str) -> Value {
-    json!({
+/// The OpenID Provider metadata for `issuer`. `open` are the API scopes clients may register
+/// themselves for; without any, registration is not offered.
+pub fn metadata(issuer: &str, open: &[String]) -> Value {
+    let scopes: Vec<&str> = SUPPORTED_SCOPES
+        .iter()
+        .copied()
+        .chain(open.iter().map(String::as_str))
+        .collect();
+    let mut m = json!({
         "issuer": issuer,
         "authorization_endpoint": format!("{issuer}/oauth/authorize"),
         "token_endpoint": format!("{issuer}/oauth/token"),
@@ -23,7 +29,7 @@ pub fn metadata(issuer: &str) -> Value {
         "revocation_endpoint": format!("{issuer}/oauth/revoke"),
         "introspection_endpoint": format!("{issuer}/oauth/introspect"),
         "end_session_endpoint": format!("{issuer}/oauth/logout"),
-        "scopes_supported": SUPPORTED_SCOPES,
+        "scopes_supported": scopes,
         "claims_supported": SUPPORTED_CLAIMS,
         "response_types_supported": ["code"],
         "response_modes_supported": ["query"],
@@ -41,7 +47,11 @@ pub fn metadata(issuer: &str) -> Value {
         "authorization_response_iss_parameter_supported": true,
         "frontchannel_logout_supported": false,
         "backchannel_logout_supported": false,
-    })
+    });
+    if !open.is_empty() {
+        m["registration_endpoint"] = json!(format!("{issuer}/oauth/register"));
+    }
+    m
 }
 
 fn cacheable(mut r: Response, secs: u32) -> Response {
@@ -52,8 +62,18 @@ fn cacheable(mut r: Response, secs: u32) -> Response {
 }
 
 /// `GET /.well-known/openid-configuration`, `GET /.well-known/oauth-authorization-server`
-pub async fn configuration<I: IdentityProvider>(State(ctx): State<S<I>>) -> Response {
-    cacheable(Json(metadata(ctx.issuer())).into_response(), 3600)
+pub async fn configuration<I: IdentityProvider>(
+    State(ctx): State<S<I>>,
+) -> Result<Response, Error> {
+    let open: Vec<String> = register::open_scopes(ctx.pool())
+        .await?
+        .into_iter()
+        .map(|(_, scope)| scope)
+        .collect();
+    Ok(cacheable(
+        Json(metadata(ctx.issuer(), &open)).into_response(),
+        300,
+    ))
 }
 
 /// `GET /oauth/jwks`
@@ -175,7 +195,19 @@ mod tests {
 
     #[test]
     fn discovery_document() {
-        let m = metadata("https://dari.example.org");
+        let m = metadata("https://dari.example.org", &[]);
+        assert!(m.get("registration_endpoint").is_none());
+        let open = metadata("https://dari.example.org", &["wiki.edit".to_string()]);
+        assert_eq!(
+            open["registration_endpoint"],
+            "https://dari.example.org/oauth/register"
+        );
+        assert!(
+            open["scopes_supported"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("wiki.edit"))
+        );
         assert_eq!(m["issuer"], "https://dari.example.org");
         assert_eq!(
             m["authorization_endpoint"],

@@ -73,6 +73,25 @@ pub fn valid_registered_uri(uri: &str) -> bool {
     }
 }
 
+/// Redirect URI of an installed app: a private-use scheme in reverse-domain form (RFC 8252 §7.1),
+/// e.g. `org.example.app:/callback`.
+pub fn valid_app_uri(uri: &str) -> bool {
+    if uri.len() > 2000 || uri.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Ok(u) = Url::parse(uri) else { return false };
+    u.scheme().contains('.') && u.fragment().is_none()
+}
+
+/// Where a redirect URI leads, for people: scheme, host and port, or the scheme of an app.
+pub fn uri_origin(uri: &str) -> String {
+    match Url::parse(uri) {
+        Ok(u) if u.origin().is_tuple() => u.origin().ascii_serialization(),
+        Ok(u) => format!("{}:", u.scheme()),
+        Err(_) => String::new(),
+    }
+}
+
 /// Exact (simple string comparison, RFC 6749 §3.1.2.3 / OAuth 2.1) redirect URI match.
 pub fn redirect_uri_registered(registered: &[String], presented: &str) -> bool {
     registered.iter().any(|r| r == presented)

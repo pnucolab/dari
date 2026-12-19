@@ -304,6 +304,11 @@ Details:
   the client also requested `profile` and `email`. The client and the group membership are checked
   again at every refresh, so a user removed from the group loses access within 10 minutes. Scopes of
   different APIs cannot be combined in one token.
+- **Self-registration** (RFC 7591, `/oauth/register`) lets clients such as AI assistants connect to an
+  API without anyone copying a client ID or secret. It is off unless an API scope allows it. Such a
+  client has no secret (PKCE only), always shows the consent page with the address it connects to,
+  works only together with such a scope (so only for users in its groups), and is deleted when unused.
+  Switching the option off also stops the clients that registered through it.
 - Access: active account and a verified e-mail address — or a **guest** account (admin-vetted):
   guests get `preferred_username` = guest ID, `groups: []`, a truthful `email_verified` and the claim
   `dari_guest: true`. Clients restricted to groups stay closed to guests (they have no groups).

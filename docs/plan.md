@@ -99,8 +99,8 @@ Tables (snake_case, bigint ids):
   locked_until, done_at)   -- `FOR UPDATE SKIP LOCKED`, `NOTIFY dari_jobs`
 - oauth_clients(id, client_id unique, secret_hash bytea null (public clients), name, redirect_uris text[],
   post_logout_redirect_uris text[], is_public bool, require_mfa bool, skip_consent bool,
-  allowed_groups bigint[] null, api_scopes bigint[], created_at)
-- oauth_scopes(id, scope unique, name, audience, allowed_groups bigint[] null, created_at)
+  allowed_groups bigint[] null, api_scopes bigint[], self_registered bool, created_at)
+- oauth_scopes(id, scope unique, name, audience, allowed_groups bigint[] null, self_registration bool, created_at)
   -- permissions of other applications' APIs; granted ones make the access token a JWT for `audience`
 - oauth_codes(code_hash pk, client_id, user_id, redirect_uri, scope, nonce, code_challenge,
   code_challenge_method, auth_time, expires_at, used_at)
@@ -185,6 +185,8 @@ Changes vs. old API:
 - Grant types: authorization_code (+ PKCE S256 mandatory for all clients, `plain` refused) and refresh_token
   (rotation + reuse detection revokes the family). No implicit, no password grant. client auth:
   client_secret_basic / client_secret_post (confidential), none (public).
+- `POST /oauth/register` (RFC 7591): only while a scope has `self_registration`; public client, consent always,
+  an API scope is mandatory at `/oauth/authorize`; 20/hour/IP, at most 1000, unused ones deleted after 7 days.
 - Exact redirect_uri match. state passthrough. nonce in id_token. `prompt=none|login|consent`, `max_age`.
 - Login UX: `/oauth/authorize` without a valid session → 302 to SPA `/login?next=<urlencoded original
   authorize path+query>` (SPA only follows `next` values starting with `/oauth/authorize`). If client
@@ -307,7 +309,7 @@ dari serve runs as uid:gid 10001:10001. Subcommands: `dari serve`, `dari agent`,
   `{client_secret}`. Clients also have `api_scopes:["scope",…]` (absent in PUT = unchanged).
 - `GET /api/oauth/scopes` (admin) → `[{id, scope, name, audience, restricted, allowed_groups:[names], created_at}]`;
   `POST {scope, name, audience, allowed_groups:[names]}` → same object; `PUT {id, name, audience, allowed_groups}`
-  and `DELETE ?id=` → `{success:true}`. Errors `invalid_scope`, `invalid_audience`, `conflict`.
+  and `DELETE ?id=` → `{success:true}`. Also `self_registration` (absent in PUT = unchanged). Errors `invalid_scope`, `invalid_audience`, `conflict`.
 - SPA routes: `/login?next=` (only follow next starting with `/oauth/authorize`; after login do a full
   `window.location.assign(next)`), `/mfa?next=`, `/consent?<authorize query>`, `/admin/oauth` (client CRUD).
 - SPA sends `X-DARI-CSRF: 1` and `credentials: 'same-origin'` on every API call; JSON bodies.

@@ -22,6 +22,7 @@ mod discovery;
 mod error;
 mod keys;
 mod params;
+mod register;
 mod scopes;
 mod token;
 
@@ -75,6 +76,8 @@ pub const CODE_TTL_SECS: i64 = 60;
 pub const MFA_MAX_AGE_SECS: i64 = 12 * 3600;
 /// `/oauth/token` rate limit, per client_id and per client IP.
 pub const TOKEN_RATE_PER_MINUTE: u32 = 60;
+/// `/oauth/register` rate limit, per client IP.
+pub const REGISTER_RATE_PER_HOUR: u32 = 20;
 
 /// Internal per-router context: the host's state plus caches owned by this crate.
 pub(crate) struct Ctx<I: IdentityProvider> {
@@ -82,6 +85,7 @@ pub(crate) struct Ctx<I: IdentityProvider> {
     pub keys: keys::KeyStore,
     pub rl_client: DefaultKeyedRateLimiter<String>,
     pub rl_ip: DefaultKeyedRateLimiter<IpAddr>,
+    pub rl_register: DefaultKeyedRateLimiter<IpAddr>,
 }
 
 impl<I: IdentityProvider> Ctx<I> {
@@ -92,6 +96,9 @@ impl<I: IdentityProvider> Ctx<I> {
             st,
             rl_client: RateLimiter::keyed(quota),
             rl_ip: RateLimiter::keyed(quota),
+            rl_register: RateLimiter::keyed(Quota::per_hour(
+                NonZeroU32::new(REGISTER_RATE_PER_HOUR).expect("non-zero"),
+            )),
         }
     }
     pub fn pool(&self) -> &PgPool {
@@ -128,7 +135,9 @@ impl<St: Send + Sync> FromRequestParts<St> for Peer {
 pub fn router<I: IdentityProvider>(state: Arc<OidcState<I>>) -> Router {
     let ctx: S<I> = Arc::new(Ctx::new(state));
     spawn_background(ctx.clone());
-    provider_routes::<I>().merge(admin_routes::<I>()).with_state(ctx)
+    provider_routes::<I>()
+        .merge(admin_routes::<I>())
+        .with_state(ctx)
 }
 
 /// The provider itself (`/oauth/*`, discovery, consent): everything except the client
@@ -161,6 +170,7 @@ fn provider_routes<I: IdentityProvider>() -> Router<S<I>> {
         .route("/oauth/jwks", get(discovery::jwks::<I>))
         .route("/oauth/authorize", get(authorize::authorize::<I>))
         .route("/oauth/token", post(token::token::<I>))
+        .route("/oauth/register", post(register::register::<I>))
         .route(
             "/oauth/userinfo",
             get(token::userinfo::<I>).post(token::userinfo::<I>),
@@ -219,7 +229,8 @@ pub async fn rotate_signing_key<I: IdentityProvider>(
         .map_err(|e| e.to_string())
 }
 
-/// Delete expired codes / tokens (kept one day past expiry for replay / reuse detection).
+/// Delete expired codes / tokens (kept one day past expiry for replay / reuse detection) and unused
+/// self-registered clients.
 pub async fn purge_expired(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM oauth_codes WHERE expires_at < now() - interval '1 day'")
         .execute(pool)
@@ -227,6 +238,14 @@ pub async fn purge_expired(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM oauth_tokens WHERE expires_at < now() - interval '1 day'")
         .execute(pool)
         .await?;
+    // self-registered clients nobody uses (any more)
+    sqlx::query(
+        "DELETE FROM oauth_clients c WHERE self_registered AND created_at < now() - interval '7 days' \
+         AND NOT EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.client_id = c.id) \
+         AND NOT EXISTS (SELECT 1 FROM oauth_codes o WHERE o.client_id = c.id)",
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -253,6 +272,7 @@ fn spawn_background<I: IdentityProvider>(ctx: S<I>) {
                 }
                 ctx.rl_client.retain_recent();
                 ctx.rl_ip.retain_recent();
+                ctx.rl_register.retain_recent();
             }
             drop(ctx);
             tokio::time::sleep(Duration::from_secs(3600)).await;

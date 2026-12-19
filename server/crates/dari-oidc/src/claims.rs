@@ -177,6 +177,7 @@ mod tests {
             skip_consent: false,
             allowed_groups: groups,
             api_scopes: vec![],
+            self_registered: false,
             created_at: chrono::Utc::now(),
         }
     }

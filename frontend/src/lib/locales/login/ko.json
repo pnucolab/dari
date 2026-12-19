@@ -26,6 +26,7 @@
     "consent_deny": "거부",
     "consent_invalid": "이 승인 요청은 유효하지 않거나 만료되었습니다.",
     "consent_failed": "요청을 처리할 수 없습니다.",
+    "consent_destination": "연결 주소",
     "scope.openid": "로그인 확인",
     "scope.profile": "이름과 사용자명",
     "scope.email": "이메일 주소",

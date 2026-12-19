@@ -177,6 +177,8 @@
     "oauth.scope_edit": "API 권한 수정",
     "oauth.scope_delete_confirm": "{{name}} 권한을 삭제할까요? 이 권한으로 연결된 애플리케이션은 연결이 끊깁니다.",
     "oauth.scope_none": "등록된 API 권한이 없습니다.",
+    "oauth.self_registration": "클라이언트 자동 등록 허용",
+    "oauth.self_registration_short": "자동 등록",
     "oauth.loading": "OAuth 클라이언트를 불러오는 중...",
     "oauth.none": "등록된 OAuth 클라이언트가 없습니다.",
     "oauth.load_failed": "OAuth 클라이언트를 불러오지 못했습니다.",

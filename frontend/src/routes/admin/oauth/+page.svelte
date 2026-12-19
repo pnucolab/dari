@@ -345,7 +345,7 @@
                     <TableBodyCell>{client.name}</TableBodyCell>
                     <TableBodyCell><code class="text-xs break-all">{client.client_id}</code></TableBodyCell>
                     <TableBodyCell class="text-xs break-all">{(client.redirect_uris ?? []).join(', ')}</TableBodyCell>
-                    <TableBodyCell>{client.is_public ? i18n.t('admin.oauth.public') : i18n.t('admin.oauth.confidential')}</TableBodyCell>
+                    <TableBodyCell>{client.is_public ? i18n.t('admin.oauth.public') : i18n.t('admin.oauth.confidential')}{client.self_registered ? ` (${i18n.t('admin.oauth.self_registration_short')})` : ''}</TableBodyCell>
                     <TableBodyCell>{client.require_mfa ? '✔' : '✖'}</TableBodyCell>
                     <TableBodyCell>{client.skip_consent ? '✔' : '✖'}</TableBodyCell>
                     <TableBodyCell>{client.allowed_groups && client.allowed_groups.length > 0 ? client.allowed_groups.join(', ') : i18n.t('common.all')}</TableBodyCell>

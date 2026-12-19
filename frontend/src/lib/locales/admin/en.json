@@ -177,6 +177,8 @@
     "oauth.scope_edit": "Edit API permission",
     "oauth.scope_delete_confirm": "Delete the permission {{name}}? Applications connected with it will be disconnected.",
     "oauth.scope_none": "No API permissions registered.",
+    "oauth.self_registration": "Let clients register themselves",
+    "oauth.self_registration_short": "Self-registered",
     "oauth.loading": "Loading OAuth clients...",
     "oauth.none": "No OAuth clients registered.",
     "oauth.load_failed": "Could not load the OAuth clients.",

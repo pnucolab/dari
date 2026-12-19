@@ -44,6 +44,9 @@
             <p class="mb-4 text-sm">
                 {i18n.t('login.consent_description', { client: data.info.client_name, user: data.info.user?.username ?? data.user?.username ?? '' })}
             </p>
+            {#if data.info.redirect_origin}
+            <p class="mb-4 text-sm">{i18n.t('login.consent_destination')}: <span class="font-medium break-all text-gray-900">{data.info.redirect_origin}</span></p>
+            {/if}
             <ul class="mb-6 ml-6 list-disc text-sm text-gray-700">
                 {#each data.info.scopes ?? [] as scope}
                 <li><span class="font-medium">{scope}</span> - {scopeLabel(scope)}</li>

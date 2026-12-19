@@ -181,7 +181,12 @@ pub async fn validate_request(
             "only response_mode=query is supported",
         )));
     }
+    let resource = p.get("resource").map(String::as_str);
     let mut scope = claims::normalize_scopes(p.get("scope").map(String::as_str).unwrap_or(""));
+    if scope.is_empty() && req.client.self_registered {
+        // a client that does not name a scope gets those it registered for (at that API)
+        scope = scopes::of_client(pool, &req.client, resource).await?;
+    }
     let api_scopes = scopes::find(pool, &scope.join(" ")).await?;
     // unknown scopes are dropped
     scope.retain(|s| {
@@ -194,7 +199,13 @@ pub async fn validate_request(
             "no supported scope requested",
         )));
     }
-    let resource = p.get("resource").map(String::as_str);
+    if req.client.self_registered && api_scopes.is_empty() {
+        return Ok(Err(req.rp_error(
+            issuer,
+            "invalid_scope",
+            "a self-registered client must request an API scope",
+        )));
+    }
     if let Err((error, description)) = scopes::audience(&req.client, &api_scopes, resource) {
         return Ok(Err(req.rp_error(issuer, error, description)));
     }
@@ -503,7 +514,8 @@ fn flow_to_api(f: Flow) -> ApiError {
 }
 
 /// `GET /api/oauth/consent-info?<authorize query>` →
-/// `{client_name, client_id, scopes, scope_names:{<API scope>: name}, user:{username,name}}`.
+/// `{client_name, client_id, scopes, scope_names:{<API scope>: name}, user:{username,name},
+/// redirect_origin}` (`redirect_origin`: only for self-registered clients, else null).
 /// Errors: 400 `{error, error_description}`; when the browser must go somewhere else first
 /// (login, MFA, or an error redirect to the RP) the error is e.g. `login_required` and
 /// `redirect` holds the absolute URL to navigate to.
@@ -527,8 +539,15 @@ pub async fn consent_info<I: IdentityProvider>(
         .iter()
         .map(|s| (s.scope.as_str(), s.name.as_str()))
         .collect();
+    // anyone can register a client under any name: say where the user will be sent
+    let redirect_origin = p
+        .req
+        .client
+        .self_registered
+        .then(|| params::uri_origin(&p.req.redirect_uri));
     Ok(Json(json!({
         "client_name": p.req.client.name,
+        "redirect_origin": redirect_origin,
         "client_id": p.req.client.client_id,
         "scopes": scopes,
         "scope_names": scope_names,

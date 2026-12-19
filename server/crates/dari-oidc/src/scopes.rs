@@ -29,6 +29,8 @@ pub struct ApiScope {
     pub name: String,
     pub audience: String,
     pub allowed_groups: Option<Vec<i64>>,
+    /// Clients may register themselves for this scope.
+    pub self_registration: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -47,6 +49,22 @@ pub async fn find(pool: &PgPool, scope: &str) -> Result<Vec<ApiScope>, sqlx::Err
         .await
 }
 
+/// The scopes a client may request, only those of the API `resource` if given.
+pub async fn of_client(
+    pool: &PgPool,
+    client: &Client,
+    resource: Option<&str>,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT scope FROM oauth_scopes WHERE id = ANY($1) AND ($2::text IS NULL OR audience = $2) \
+         ORDER BY scope",
+    )
+    .bind(&client.api_scopes)
+    .bind(resource)
+    .fetch_all(pool)
+    .await
+}
+
 /// The API the token is for (`None`: no API scope, i.e. a token for DARI itself).
 /// `resource` is the RFC 8707 parameter; it is optional but has to match. Errors are
 /// `(error code, description)`.
@@ -55,7 +73,10 @@ pub fn audience(
     api: &[ApiScope],
     resource: Option<&str>,
 ) -> Result<Option<String>, (&'static str, &'static str)> {
-    if api.iter().any(|s| !client.api_scopes.contains(&s.id)) {
+    let allowed = |s: &ApiScope| {
+        client.api_scopes.contains(&s.id) && (s.self_registration || !client.self_registered)
+    };
+    if !api.iter().all(allowed) {
         return Err(("invalid_scope", "scope is not allowed for this client"));
     }
     let aud = api.first().map(|s| s.audience.as_str());
@@ -131,6 +152,9 @@ struct ScopeInput {
     audience: String,
     #[serde(default)]
     allowed_groups: Option<Vec<String>>,
+    /// Absent in an update = unchanged.
+    #[serde(default)]
+    self_registration: Option<bool>,
 }
 
 struct Validated {
@@ -160,10 +184,7 @@ async fn validate(pool: &PgPool, input: &ScopeInput) -> Result<Validated, ApiErr
     })
 }
 
-fn parse<T: serde::de::DeserializeOwned>(
-    query: Option<&str>,
-    body: &Bytes,
-) -> Result<T, ApiError> {
+fn parse<T: serde::de::DeserializeOwned>(query: Option<&str>, body: &Bytes) -> Result<T, ApiError> {
     serde_json::from_value(clients::merged_params(query, body)?)
         .map_err(|_| ApiError::invalid_request("invalid scope"))
 }
@@ -186,6 +207,7 @@ fn scope_json(s: &ApiScope, groups: &HashMap<i64, String>) -> Value {
         "audience": s.audience,
         "restricted": s.allowed_groups.is_some(),
         "allowed_groups": allowed,
+        "self_registration": s.self_registration,
         "created_at": s.created_at,
     })
 }
@@ -227,24 +249,28 @@ pub async fn create<I: IdentityProvider>(
     }
     let v = validate(ctx.pool(), &input).await?;
     let row: Option<ApiScope> = sqlx::query_as(
-        "INSERT INTO oauth_scopes (scope, name, audience, allowed_groups) VALUES ($1, $2, $3, $4) \
+        "INSERT INTO oauth_scopes (scope, name, audience, allowed_groups, self_registration) \
+         VALUES ($1, $2, $3, $4, $5) \
          ON CONFLICT (scope) DO NOTHING RETURNING *",
     )
     .bind(scope)
     .bind(&v.name)
     .bind(&v.audience)
     .bind(&v.allowed_groups)
+    .bind(input.self_registration.unwrap_or(false))
     .fetch_optional(ctx.pool())
     .await?;
     let row = row.ok_or_else(|| ApiError::bad("conflict"))?;
     ctx.identity()
         .audit(
             admin.user_id,
-            format!("OAuth API scope created: {} for {}", row.scope, row.audience),
+            format!(
+                "OAuth API scope created: {} for {}",
+                row.scope, row.audience
+            ),
         )
         .await;
-    let groups =
-        clients::group_names(ctx.pool(), group_ids_of(std::slice::from_ref(&row))).await?;
+    let groups = clients::group_names(ctx.pool(), group_ids_of(std::slice::from_ref(&row))).await?;
     Ok(Json(scope_json(&row, &groups)))
 }
 
@@ -263,13 +289,15 @@ pub async fn update<I: IdentityProvider>(
         .ok_or_else(|| ApiError::invalid_request("id required"))?;
     let v = validate(ctx.pool(), &input).await?;
     let scope: Option<String> = sqlx::query_scalar(
-        "UPDATE oauth_scopes SET name = $2, audience = $3, allowed_groups = $4 WHERE id = $1 \
+        "UPDATE oauth_scopes SET name = $2, audience = $3, allowed_groups = $4, \
+         self_registration = COALESCE($5, self_registration) WHERE id = $1 \
          RETURNING scope",
     )
     .bind(id)
     .bind(&v.name)
     .bind(&v.audience)
     .bind(&v.allowed_groups)
+    .bind(input.self_registration)
     .fetch_optional(ctx.pool())
     .await?;
     let scope = scope.ok_or_else(not_found)?;
@@ -335,7 +363,15 @@ mod tests {
         for ok in ["wiki.edit", "repo:write", "https://api.example.org/x"] {
             assert!(valid_scope(ok), "{ok}");
         }
-        for bad in ["", "a b", "a\"b", "a\\b", "한글", "openid", "offline_access"] {
+        for bad in [
+            "",
+            "a b",
+            "a\"b",
+            "a\\b",
+            "한글",
+            "openid",
+            "offline_access",
+        ] {
             assert!(!valid_scope(bad), "{bad}");
         }
         assert!(!valid_scope(&"x".repeat(101)));

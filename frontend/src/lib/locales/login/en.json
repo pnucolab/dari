@@ -26,6 +26,7 @@
     "consent_deny": "Deny",
     "consent_invalid": "This authorization request is not valid or has expired.",
     "consent_failed": "The request could not be processed.",
+    "consent_destination": "Connects to",
     "scope.openid": "Sign you in",
     "scope.profile": "Your name and username",
     "scope.email": "Your email address",

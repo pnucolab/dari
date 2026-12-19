@@ -209,9 +209,7 @@ async fn api_audience(
     resource: Option<&str>,
 ) -> Result<Result<Option<String>, ScopeDenied>, Error> {
     let api = scopes::find(pool, scope).await?;
-    let known = |s: &str| {
-        claims::SUPPORTED_SCOPES.contains(&s) || api.iter().any(|a| a.scope == s)
-    };
+    let known = |s: &str| claims::SUPPORTED_SCOPES.contains(&s) || api.iter().any(|a| a.scope == s);
     if !scope.split(' ').all(known) {
         return Ok(Err(ScopeDenied::Request(
             ApiError::bad("invalid_scope").desc("scope no longer exists"),

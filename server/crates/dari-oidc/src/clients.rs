@@ -31,6 +31,8 @@ pub struct Client {
     pub allowed_groups: Option<Vec<i64>>,
     /// `oauth_scopes.id` the client may request.
     pub api_scopes: Vec<i64>,
+    /// Registered by itself (see [`crate::register`]), not by an administrator.
+    pub self_registered: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -38,7 +40,7 @@ pub struct Client {
 macro_rules! client_cols {
     () => {
         "id, client_id, secret_hash, name, redirect_uris, post_logout_redirect_uris, \
-         is_public, require_mfa, skip_consent, allowed_groups, api_scopes, created_at"
+         is_public, require_mfa, skip_consent, allowed_groups, api_scopes, self_registered, created_at"
     };
 }
 pub(crate) use client_cols;
@@ -386,6 +388,7 @@ fn client_json(c: &Client, names: &Names) -> Value {
         "skip_consent": c.skip_consent,
         "allowed_groups": groups,
         "api_scopes": api_scopes,
+        "self_registered": c.self_registered,
         "created_at": c.created_at,
     })
 }
@@ -630,6 +633,7 @@ mod tests {
             skip_consent: false,
             allowed_groups: None,
             api_scopes: vec![],
+            self_registered: false,
             created_at: Utc::now(),
         }
     }

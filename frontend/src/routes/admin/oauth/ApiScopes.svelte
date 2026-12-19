@@ -10,6 +10,7 @@
         Modal,
         Label,
         Input,
+        Checkbox,
         Button,
         Alert,
         Icon,
@@ -32,6 +33,7 @@
     let editName = $state('');
     let editAudience = $state('');
     let editGroups = $state([]);
+    let editSelfRegistration = $state(false);
     /** @type {string | null} */
     let formError = $state(null);
     let saving = $state(false);
@@ -60,6 +62,7 @@
         editName = scope?.name ?? '';
         editAudience = scope?.audience ?? '';
         editGroups = [...(scope?.allowed_groups ?? [])];
+        editSelfRegistration = !!scope?.self_registration;
         formError = null;
         modal = true;
     }
@@ -67,7 +70,7 @@
     async function handleSubmit(event) {
         event.preventDefault();
         formError = null;
-        const body = { name: editName.trim(), audience: editAudience.trim(), allowed_groups: editGroups };
+        const body = { name: editName.trim(), audience: editAudience.trim(), allowed_groups: editGroups, self_registration: editSelfRegistration };
         saving = true;
         const response = editId
             ? await put('oauth/scopes', { id: editId, ...body })
@@ -115,6 +118,10 @@
                 <GroupSelector {groups} bind:selected={editGroups} />
             </Label>
         </div>
+        <Label class="flex items-center gap-2">
+            <Checkbox bind:checked={editSelfRegistration} />
+            {i18n.t('admin.oauth.self_registration')}
+        </Label>
         {#if formError}
         {#key formError}
         <Alert color="red" dismissable>{formError}</Alert>
@@ -152,12 +159,13 @@
             <TableHeadCell>{i18n.t('admin.oauth.scope')}</TableHeadCell>
             <TableHeadCell>{i18n.t('admin.oauth.audience')}</TableHeadCell>
             <TableHeadCell>{i18n.t('admin.allowed_groups')}</TableHeadCell>
+            <TableHeadCell>{i18n.t('admin.oauth.self_registration_short')}</TableHeadCell>
             <TableHeadCell width="100px">{i18n.t('common.actions')}</TableHeadCell>
         </TableHead>
         <TableBody class="divide-y">
             {#if scopes?.length === 0}
             <TableBodyRow>
-                <TableBodyCell colspan="5" class="text-center">{i18n.t('admin.oauth.scope_none')}</TableBodyCell>
+                <TableBodyCell colspan="6" class="text-center">{i18n.t('admin.oauth.scope_none')}</TableBodyCell>
             </TableBodyRow>
             {/if}
             {#each scopes ?? [] as scope (scope.id)}
@@ -166,6 +174,7 @@
                 <TableBodyCell><code class="text-xs break-all">{scope.scope}</code></TableBodyCell>
                 <TableBodyCell class="text-xs break-all">{scope.audience}</TableBodyCell>
                 <TableBodyCell>{scope.restricted ? (scope.allowed_groups.join(', ') || '-') : i18n.t('common.all')}</TableBodyCell>
+                <TableBodyCell>{scope.self_registration ? i18n.t('common.yes') : i18n.t('common.no')}</TableBodyCell>
                 <TableBodyCell>
                     <div class="flex gap-1 justify-center">
                         <Button size="sm" color="alternative" class="border-0" title={i18n.t('common.edit')} aria-label={i18n.t('common.edit')} onclick={() => open(scope)}><Icon name="edit" class="w-4 h-4" /></Button>

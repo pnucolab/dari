@@ -1102,7 +1102,9 @@ async fn api_scopes() {
         let (s, _) = env.json(Method::POST, scopes, cookie, wiki.clone()).await;
         assert!(s == StatusCode::UNAUTHORIZED || s == StatusCode::FORBIDDEN);
     }
-    let (s, v) = env.json(Method::POST, scopes, Some(&admin), wiki.clone()).await;
+    let (s, v) = env
+        .json(Method::POST, scopes, Some(&admin), wiki.clone())
+        .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["allowed_groups"], json!(["lab"]));
     let wiki_id = v["id"].as_i64().unwrap();
@@ -1110,9 +1112,15 @@ async fn api_scopes() {
         (json!({}), "conflict"),
         (json!({"scope": "openid"}), "invalid_scope"),
         (json!({"scope": "a b"}), "invalid_scope"),
-        (json!({"scope": "x", "audience": "http://wiki.test"}), "invalid_audience"),
+        (
+            json!({"scope": "x", "audience": "http://wiki.test"}),
+            "invalid_audience",
+        ),
         (json!({"scope": "x", "name": ""}), "invalid_name"),
-        (json!({"scope": "x", "allowed_groups": ["nope"]}), "unknown_group"),
+        (
+            json!({"scope": "x", "allowed_groups": ["nope"]}),
+            "unknown_group",
+        ),
     ] {
         let mut body = wiki.clone();
         for (k, val) in change.as_object().unwrap() {
@@ -1180,7 +1188,11 @@ async fn api_scopes() {
         600
     );
     assert!(claims.get("groups").is_none());
-    assert!(verify_at_api(&env, access, "https://other.test").await.is_none());
+    assert!(
+        verify_at_api(&env, access, "https://other.test")
+            .await
+            .is_none()
+    );
 
     // It is neither a token for DARI nor an id_token
     let (s, _, _) = env
@@ -1215,8 +1227,17 @@ async fn api_scopes() {
     assert!(location(&h).starts_with(RP));
 
     // Refresh: still the API; narrowed to the identity scopes it is an ordinary token again
-    let (s, _, v) = refresh(&env, basic, &t["refresh_token"], &[("resource", "https://x.test")]).await;
-    assert_eq!((s, &v["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_target")));
+    let (s, _, v) = refresh(
+        &env,
+        basic,
+        &t["refresh_token"],
+        &[("resource", "https://x.test")],
+    )
+    .await;
+    assert_eq!(
+        (s, &v["error"]),
+        (StatusCode::BAD_REQUEST, &json!("invalid_target"))
+    );
     let (s, _, t2) = refresh(&env, basic, &t["refresh_token"], &[("resource", API)]).await;
     assert_eq!(s, StatusCode::OK, "{t2}");
     let again = t2["access_token"].as_str().unwrap();
@@ -1242,7 +1263,10 @@ async fn api_scopes() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
     update(json!([])).await;
     let (s, _, v) = refresh(&env, basic, &t4["refresh_token"], &[]).await;
-    assert_eq!((s, &v["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_scope")));
+    assert_eq!(
+        (s, &v["error"]),
+        (StatusCode::BAD_REQUEST, &json!("invalid_scope"))
+    );
     update(json!(["wiki.edit"])).await;
     let (s, _, t5) = refresh(&env, basic, &t4["refresh_token"], &[]).await;
     assert_eq!(s, StatusCode::OK, "{t5}");
@@ -1261,7 +1285,10 @@ async fn api_scopes() {
         .await;
     assert_eq!(v["active"], false);
     let (s, _, v) = refresh(&env, basic, &t5["refresh_token"], &[]).await;
-    assert_eq!((s, &v["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_grant")));
+    assert_eq!(
+        (s, &v["error"]),
+        (StatusCode::BAD_REQUEST, &json!("invalid_grant"))
+    );
     set_groups(vec![10]);
     let (s, _, _) = refresh(&env, basic, &t5["refresh_token"], &[]).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
@@ -1269,16 +1296,23 @@ async fn api_scopes() {
     let q = authorize_api(&env, cid, &alice, full, None).await;
     set_groups(vec![]);
     let (s, _, v) = exchange(&env, cid, secret, &q["code"], VERIFIER).await;
-    assert_eq!((s, &v["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_grant")));
+    assert_eq!(
+        (s, &v["error"]),
+        (StatusCode::BAD_REQUEST, &json!("invalid_grant"))
+    );
     set_groups(vec![10]);
 
     // Deleting the scope ends the grants and forgets the consent
     let q = authorize_api(&env, cid, &alice, full, None).await;
     let (_, _, t) = exchange(&env, cid, secret, &q["code"], VERIFIER).await;
     let uri = format!("{scopes}?id={wiki_id}");
-    let (s, _) = env.json(Method::DELETE, &uri, Some(&admin), Value::Null).await;
+    let (s, _) = env
+        .json(Method::DELETE, &uri, Some(&admin), Value::Null)
+        .await;
     assert_eq!(s, StatusCode::OK);
-    let (s, _) = env.json(Method::DELETE, &uri, Some(&admin), Value::Null).await;
+    let (s, _) = env
+        .json(Method::DELETE, &uri, Some(&admin), Value::Null)
+        .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     let (s, _, _) = refresh(&env, basic, &t["refresh_token"], &[]).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
@@ -1292,5 +1326,229 @@ async fn api_scopes() {
         .await;
     assert_eq!(list[0]["api_scopes"], json!([]));
 
+    env.drop_db().await;
+}
+
+#[tokio::test]
+async fn self_registration() {
+    let Some(env) = Env::new().await else { return };
+    let admin = env.login(1, Utc::now(), None);
+    let alice = env.login(2, Utc::now(), None); // lab
+    let bob = env.login(3, Utc::now(), None); // gpu
+    let scopes = "/api/oauth/scopes";
+    let register = "/oauth/register";
+    let meta = async || -> Value {
+        let (_, _, body) = env
+            .get("/.well-known/oauth-authorization-server", None)
+            .await;
+        serde_json::from_slice(&body).unwrap()
+    };
+    let wanted = json!({"client_name": "Helper", "redirect_uris": [RP],
+                        "token_endpoint_auth_method": "client_secret_post",
+                        "grant_types": ["authorization_code", "refresh_token"],
+                        "scope": "profile wiki.edit other.read"});
+
+    // Closed until a scope allows it
+    for (scope, audience) in [("wiki.edit", API), ("other.read", "https://other.test")] {
+        let (s, v) = env
+            .json(
+                Method::POST,
+                scopes,
+                Some(&admin),
+                json!({"scope": scope, "name": "Edit the wiki", "audience": audience,
+                       "allowed_groups": ["lab"]}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["self_registration"], false);
+    }
+    assert!(meta().await.get("registration_endpoint").is_none());
+    let (s, _) = env.json(Method::POST, register, None, wanted.clone()).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (_, list) = env
+        .json(Method::GET, scopes, Some(&admin), Value::Null)
+        .await;
+    let wiki = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["scope"] == "wiki.edit")
+        .unwrap()
+        .clone();
+    let set = async |open: Option<bool>| {
+        let mut body = json!({"id": wiki["id"], "name": "Edit the wiki", "audience": API,
+                              "allowed_groups": ["lab"]});
+        if let Some(o) = open {
+            body["self_registration"] = json!(o);
+        }
+        let (s, v) = env.json(Method::PUT, scopes, Some(&admin), body).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    };
+    set(Some(true)).await;
+    set(None).await; // absent = unchanged
+    let m = meta().await;
+    assert_eq!(m["registration_endpoint"], format!("{ISSUER}{register}"));
+    assert!(
+        m["scopes_supported"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("wiki.edit"))
+    );
+    assert!(
+        !m["scopes_supported"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("other.read"))
+    );
+
+    // Registration: a public client for the open scope only
+    for (change, error) in [
+        (json!({"redirect_uris": []}), "invalid_redirect_uri"),
+        (
+            json!({"redirect_uris": ["http://evil.test/cb"]}),
+            "invalid_redirect_uri",
+        ),
+        (
+            json!({"redirect_uris": ["javascript:alert(1)"]}),
+            "invalid_redirect_uri",
+        ),
+        (
+            json!({"grant_types": ["client_credentials"]}),
+            "invalid_client_metadata",
+        ),
+        (
+            json!({"response_types": ["token"]}),
+            "invalid_client_metadata",
+        ),
+    ] {
+        let mut body = wanted.clone();
+        for (k, val) in change.as_object().unwrap() {
+            body[k] = val.clone();
+        }
+        let (s, v) = env.json(Method::POST, register, None, body).await;
+        assert_eq!((s, &v["error"]), (StatusCode::BAD_REQUEST, &json!(error)));
+    }
+    let (s, c) = env.json(Method::POST, register, None, wanted.clone()).await;
+    assert_eq!(s, StatusCode::CREATED, "{c}");
+    assert_eq!(c["token_endpoint_auth_method"], "none");
+    assert!(c.get("client_secret").is_none());
+    assert_eq!(c["scope"], "profile wiki.edit");
+    let cid = c["client_id"].as_str().unwrap();
+    // the same registration again is the same client
+    let (_, again) = env.json(Method::POST, register, None, wanted.clone()).await;
+    assert_eq!(again["client_id"], cid);
+    let (_, all) = env
+        .json(Method::GET, "/api/oauth/clients", Some(&admin), Value::Null)
+        .await;
+    assert_eq!(all.as_array().unwrap().len(), 1);
+    assert_eq!(all[0]["self_registered"], true);
+    assert_eq!(all[0]["skip_consent"], false);
+    assert_eq!(all[0]["api_scopes"], json!(["wiki.edit"]));
+
+    // Only with the API scope, and only for users who may hold it
+    let q = authorize_api(&env, cid, &alice, "openid profile", None).await;
+    assert_eq!(q["error"], "invalid_scope");
+    let q = authorize_api(&env, cid, &alice, "other.read", None).await;
+    assert_eq!(q["error"], "invalid_scope");
+    let q = authorize_api(&env, cid, &bob, "wiki.edit", Some(API)).await;
+    assert_eq!(q["error"], "access_denied");
+
+    // Consent names the place the user is sent to
+    let uri = format!(
+        "response_type=code&client_id={cid}&redirect_uri={}&scope=wiki.edit\
+         &code_challenge={CHALLENGE}&code_challenge_method=S256",
+        url::form_urlencoded::byte_serialize(RP.as_bytes()).collect::<String>()
+    );
+    let (s, _, body) = env
+        .get(&format!("/api/oauth/consent-info?{uri}"), Some(&alice))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info["redirect_origin"], "https://rp.test");
+
+    // No scope named: those it registered for. No secret; PKCE is checked.
+    let token = async |code: &str, verifier: &str| {
+        env.form(
+            "/oauth/token",
+            None,
+            &[
+                ("grant_type", "authorization_code"),
+                ("client_id", cid),
+                ("code", code),
+                ("redirect_uri", RP),
+                ("code_verifier", verifier),
+                ("resource", API),
+            ],
+        )
+        .await
+    };
+    let q = authorize_api(&env, cid, &alice, "", Some(API)).await;
+    let wrong = "x".repeat(43);
+    let (s, _, v) = token(&q["code"], &wrong).await;
+    assert_eq!(
+        (s, &v["error"]),
+        (StatusCode::BAD_REQUEST, &json!("invalid_grant"))
+    );
+    let q = authorize_api(&env, cid, &alice, "", Some(API)).await;
+    let (s, _, t) = token(&q["code"], VERIFIER).await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    assert_eq!(t["scope"], "wiki.edit");
+    let claims = verify_at_api(&env, t["access_token"].as_str().unwrap(), API)
+        .await
+        .unwrap();
+    assert_eq!(
+        (&claims["sub"], &claims["scope"]),
+        (&json!("2"), &json!("wiki.edit"))
+    );
+
+    // Unused clients go, used ones stay
+    let mut other = wanted.clone();
+    other["client_name"] = json!("Unused");
+    let (s, _) = env.json(Method::POST, register, None, other).await;
+    assert_eq!(s, StatusCode::CREATED);
+    env.pool
+        .execute("UPDATE oauth_clients SET created_at = now() - interval '8 days'")
+        .await
+        .unwrap();
+    dari_oidc::purge_expired(&env.pool).await.unwrap();
+    let left: Vec<String> = sqlx::query_scalar("SELECT client_id FROM oauth_clients")
+        .fetch_all(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, [cid]);
+
+    // Switching it off stops registration and the clients that came through it
+    set(Some(false)).await;
+    let (s, _) = env.json(Method::POST, register, None, wanted.clone()).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let q = authorize_api(&env, cid, &alice, "wiki.edit", None).await;
+    assert_eq!(q["error"], "invalid_scope");
+    let (s, _, v) = env
+        .form(
+            "/oauth/token",
+            None,
+            &[
+                ("grant_type", "refresh_token"),
+                ("client_id", cid),
+                ("refresh_token", t["refresh_token"].as_str().unwrap()),
+            ],
+        )
+        .await;
+    assert_eq!(
+        (s, &v["error"]),
+        (StatusCode::BAD_REQUEST, &json!("invalid_scope"))
+    );
+
+    // Flooding is limited per address
+    set(Some(true)).await;
+    let mut limited = false;
+    for i in 0..25 {
+        let mut body = wanted.clone();
+        body["client_name"] = json!(format!("Flood {i}"));
+        let (s, _) = env.json(Method::POST, register, None, body).await;
+        limited |= s == StatusCode::TOO_MANY_REQUESTS;
+    }
+    assert!(limited);
     env.drop_db().await;
 }
