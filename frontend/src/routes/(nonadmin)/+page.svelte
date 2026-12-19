@@ -12,24 +12,9 @@
         TableBodyCell,
     } from '#lib/components/ui/index.js';
 
-    /** @type {{ data: import('./$types').PageData }} */
-    let { data } = $props();
-
     const i18n = get();
 
     let logs = $state(null);
-
-    // A faint wash of the brand bar colors behind the dashboard (neutral when the brand sets none).
-    let background = $derived.by(() => {
-        const bar = data.brand?.bar ?? [];
-        const color1 = bar[0]?.color || '#94a3b8';
-        const color2 = bar[bar.length - 1]?.color || '#94a3b8';
-        return [
-            `radial-gradient(70rem 45rem at 0% 0%, color-mix(in srgb, ${color2} 13%, transparent), transparent 70%)`,
-            `radial-gradient(60rem 40rem at 100% 100%, color-mix(in srgb, ${color1} 11%, transparent), transparent 70%)`,
-            '#f8fafc',
-        ].join(', ');
-    });
 
     onMount(() => {
         refreshLogs();
@@ -45,7 +30,7 @@
     }
 </script>
 
-<div class="min-h-full" style:background>
+<div class="min-h-full bg-slate-50">
     <div class="mx-auto grid max-w-6xl grid-cols-1 gap-x-16 gap-y-12 px-6 py-10 sm:px-10 lg:grid-cols-2 lg:py-14">
         <section class="mb-0 border-t border-gray-900/10 pt-6">
             <h2 class="mb-4 text-2xl font-bold tracking-tight text-gray-900">{i18n.t('user.notice')}</h2>
