@@ -507,6 +507,9 @@ Named volumes: `ldap_run` (ldapi socket), `vpn_run` (OpenVPN management sockets)
 
 ## License
 
+The bundled font Pyeojin Gothic (`frontend/src/lib/fonts/pyeojin-gothic`) is under the SIL Open Font
+License 1.1; everything else:
+
 MIT License
 
 Copyright (c) 2025 Level4

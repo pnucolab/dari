@@ -8,9 +8,6 @@ importers:
 
   .:
     dependencies:
-      '@fontsource-variable/noto-sans-kr':
-        specifier: ^5.3.2
-        version: 5.3.2
       sveltekit-i18n:
         specifier: ^3.5.1
         version: 3.5.1(svelte@5.60.2)
@@ -51,9 +48,6 @@ packages:
   '@curly-message/parser@4.1.0':
     resolution: {integrity: sha512-M7sM04QxnJeYoJPjpb0BfYTuh2wjpQVTuS2UVj64CusZggauH6VRVzop1LoH575xDLdnLiohbi88D979/Cvp5g==}
     engines: {node: '>=22'}
-
-  '@fontsource-variable/noto-sans-kr@5.3.2':
-    resolution: {integrity: sha512-WdxYhoZ76gVkTyqsRN+9nC+IkfVbeTRmg0lLkm+e7WW4h4bs2wKlRYb8nbbQqKCe+MMwQcYvNgI2vT7lVEsDcw==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -747,8 +741,6 @@ packages:
 snapshots:
 
   '@curly-message/parser@4.1.0': {}
-
-  '@fontsource-variable/noto-sans-kr@5.3.2': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:

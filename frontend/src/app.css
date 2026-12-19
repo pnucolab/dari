@@ -1,5 +1,37 @@
 @import "tailwindcss";
-@import "@fontsource-variable/noto-sans-kr";
+
+/*
+	Pyeojin Gothic (펴진고딕) for everything but code. Unmodified files under the SIL Open
+	Font License 1.1 (lib/fonts/pyeojin-gothic/LICENSE.txt, also served as
+	/licenses/pyeojin-gothic.txt).
+*/
+@font-face {
+	font-family: 'Pyeojin Gothic';
+	src: url('./lib/fonts/pyeojin-gothic/PyeojinGothic-Regular.woff2') format('woff2');
+	font-weight: 400;
+	font-display: swap;
+}
+
+@font-face {
+	font-family: 'Pyeojin Gothic';
+	src: url('./lib/fonts/pyeojin-gothic/PyeojinGothic-Medium.woff2') format('woff2');
+	font-weight: 500;
+	font-display: swap;
+}
+
+@font-face {
+	font-family: 'Pyeojin Gothic';
+	src: url('./lib/fonts/pyeojin-gothic/PyeojinGothic-SemiBold.woff2') format('woff2');
+	font-weight: 600;
+	font-display: swap;
+}
+
+@font-face {
+	font-family: 'Pyeojin Gothic';
+	src: url('./lib/fonts/pyeojin-gothic/PyeojinGothic-Bold.woff2') format('woff2');
+	font-weight: 700;
+	font-display: swap;
+}
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -14,6 +46,7 @@
 }
 
 @theme {
+	--font-sans: 'Pyeojin Gothic', system-ui, sans-serif;
 	--color-primary-50: color-mix(in oklab, var(--brand-primary) 6%, white);
 	--color-primary-100: color-mix(in oklab, var(--brand-primary) 12%, white);
 	--color-primary-200: color-mix(in oklab, var(--brand-primary) 25%, white);
@@ -88,7 +121,7 @@
    (e.g. text-white on a link styled as a button) override it, as they did in Tailwind 3. */
 @layer base {
     body {
-        font-family: 'Noto Sans KR Variable', 'Noto Sans KR', sans-serif;
+        font-family: var(--font-sans);
         font-size: 1.125rem;
         line-height: 1.75rem;
         color: #374151;
