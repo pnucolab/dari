@@ -481,6 +481,9 @@ pub async fn register(
     Params(p): Params<RegisterP>,
 ) -> ApiResult<Json<Value>> {
     Limits::check(&st.limits.register_ip, &ip)?;
+    if !super::settings::registration_open(&st.pool).await? {
+        return Err(ApiError::status(StatusCode::FORBIDDEN, "registration_closed"));
+    }
     let username = p.username.unwrap_or_default().trim().to_string();
     let password = p.password.unwrap_or_default();
     let mut name = p.name.unwrap_or_default().trim().to_string();
@@ -636,6 +639,9 @@ pub async fn register_lookup(
         return Err(ApiError::not_found());
     };
     Limits::check(&st.limits.lookup_ip, &ip)?;
+    if !super::settings::registration_open(&st.pool).await? {
+        return Err(ApiError::status(StatusCode::FORBIDDEN, "registration_closed"));
+    }
     let id = p.id.unwrap_or_default().trim().to_string();
     let password = p.password.unwrap_or_default();
     if id.is_empty() || password.is_empty() {

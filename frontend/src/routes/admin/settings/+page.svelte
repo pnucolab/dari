@@ -14,6 +14,7 @@
         Fileupload,
         Button,
         Alert,
+        Checkbox,
     } from '#lib/components/ui/index.js';
     let { data } = $props();
 
@@ -30,6 +31,11 @@
     });
     $effect(() => applyTheme(themePrimary, themeSecondary));
     onDestroy(() => applyTheme(data.brand?.theme_primary, data.brand?.theme_secondary));
+
+    let registrationOpen = $state(true);
+    $effect.pre(() => {
+        registrationOpen = defaults.registration_open !== 'false';
+    });
 
     // Top bar segments
     /** @type {{ color: string, width: number }[]} */
@@ -89,6 +95,7 @@
             return;
         }
         body.site_forward_ports = ports;
+        body.registration_open = registrationOpen;
 
         // logo / favicon: sent as data URLs only when a new file was chosen
         for (const key of ['logo', 'favicon']) {
@@ -178,6 +185,10 @@
             <div class="grid gap-2 mb-5">
                 <Label>{i18n.t('admin.settings.shell')}</Label>
                 <Input type="text" name="shell" value={defaults.shell} />
+            </div>
+            <div class="flex items-center mb-5">
+                <Checkbox id="registration_open" bind:checked={registrationOpen} />
+                <Label for="registration_open">{i18n.t('admin.settings.registration_open')}</Label>
             </div>
             <div class="grid gap-2 mb-5">
                 <Label>{i18n.t('admin.settings.allowed_domains')}</Label>

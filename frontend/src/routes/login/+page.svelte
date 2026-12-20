@@ -89,6 +89,7 @@
               <Button type="submit" class="w-full" color="green">{i18n.t("login.login")}</Button>
             {/if}
 
+            {#if data.brand?.registration_open !== false}
             <div class="flex items-center my-4">
               <hr class="flex-grow border-gray-300" />
               <span class="px-3 text-sm text-gray-500">{i18n.t("login.or")}</span>
@@ -96,6 +97,7 @@
             </div>
 
             <Button href="/register" class="w-full" color="blue" outline>{i18n.t("login.register")}</Button>
+            {/if}
           </form>
         </Card>
     </div>

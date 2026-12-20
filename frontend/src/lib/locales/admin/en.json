@@ -83,6 +83,7 @@
     "settings.bar_width": "Width ratio",
     "settings.gid": "Default group",
     "settings.shell": "Default shell",
+    "settings.registration_open": "Allow sign-up",
     "settings.allowed_domains": "Allowed email domains (comma-separated; leave empty to allow all domains)",
     "settings.saved": "Saved.",
     "logs.title": "Access logs",

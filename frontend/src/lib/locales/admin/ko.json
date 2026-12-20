@@ -83,6 +83,7 @@
     "settings.bar_width": "너비 비율",
     "settings.gid": "기본 그룹",
     "settings.shell": "기본 쉘",
+    "settings.registration_open": "회원가입 허용",
     "settings.allowed_domains": "허용 이메일 도메인 (쉼표로 구분, 비워두면 모든 도메인 허용)",
     "settings.saved": "저장되었습니다.",
     "logs.title": "접속기록",

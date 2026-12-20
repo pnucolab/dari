@@ -51,6 +51,7 @@
     "error.rate_limited": "Too many requests. Please wait a moment and try again.",
     "error.csrf": "The request was rejected (security check failed). Reload the page and try again.",
     "error.forbidden": "You are not allowed to do this.",
+    "error.registration_closed": "Sign-up is closed.",
     "error.invalid_bar": "The top bar needs 1 to 8 colors with width ratios above 0 and at most 1000.",
     "error.superuser_required": "Only a superuser can do this.",
     "error.last_superuser": "At least one active superuser must remain.",

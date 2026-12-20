@@ -104,6 +104,7 @@ pub async fn brand(State(st): State<Shared>) -> ApiResult<Json<Value>> {
     out.insert("initialized".into(), json!(is_initialized(&st.pool).await?));
     out.insert("password_min".into(), json!(crate::validate::min_password_len()));
     out.insert("identity_plugin".into(), json!(st.identity.is_some()));
+    out.insert("registration_open".into(), json!(s.get("registration_open").is_none_or(|v| v != "false")));
     // version of the converted icons (`/api/favicon.ico?v=...`), null = none
     out.insert("favicon".into(), icons::current(&st).await?.map_or(Value::Null, |i| json!(i.version)));
     for (k, d) in THEME_DEFAULTS {
@@ -117,6 +118,23 @@ pub async fn brand(State(st): State<Shared>) -> ApiResult<Json<Value>> {
         bar.iter().map(|(c, w)| json!({ "color": c, "width": (w / total * 10000.0).round() / 100.0 })).collect(),
     );
     Ok(Json(Value::Object(out)))
+}
+
+/// Self-registration (`/api/register`, `/api/register/lookup`); setting `registration_open`,
+/// absent = open.
+pub async fn registration_open(pool: &sqlx::PgPool) -> sqlx::Result<bool> {
+    Ok(db::get_setting(pool, "registration_open").await?.is_none_or(|v| v != "false"))
+}
+
+/// `registration_open` of a settings form: missing = unchanged.
+fn registration_open_of(m: &Map<String, Value>) -> ApiResult<Option<bool>> {
+    match m.get("registration_open") {
+        None => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(Value::String(s)) if s == "true" => Ok(Some(true)),
+        Some(Value::String(s)) if s == "false" => Ok(Some(false)),
+        Some(_) => Err(ApiError::bad("invalid_params")),
+    }
 }
 
 pub async fn allowed_email_domains(State(st): State<Shared>) -> ApiResult<Json<Value>> {
@@ -179,6 +197,7 @@ pub async fn set_defaults(State(st): State<Shared>, _a: Superuser, Params(m): Pa
     let sitename = str_of(&m, "sitename");
     let gid = str_of(&m, "gid");
     let shell = str_of(&m, "shell");
+    let registration_open = registration_open_of(&m)?;
     if sitename.is_empty() || gid.is_empty() || shell.is_empty() {
         return Err(ApiError::bad("missing_settings"));
     }
@@ -290,6 +309,9 @@ pub async fn set_defaults(State(st): State<Shared>, _a: Superuser, Params(m): Pa
     db::set_setting(&mut *tx, "gid", &gid).await?;
     db::set_setting(&mut *tx, "shell", &shell).await?;
     db::set_setting(&mut *tx, "allowed_email_domains", &str_of(&m, "allowed_email_domains")).await?;
+    if let Some(open) = registration_open {
+        db::set_setting(&mut *tx, "registration_open", if open { "true" } else { "false" }).await?;
+    }
     match wg_mtu {
         None => {}
         Some(None) => {

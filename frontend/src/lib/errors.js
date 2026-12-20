@@ -70,6 +70,7 @@ const KNOWN = [
     'invalid_service',
     'invalid_log_retention_days',
     'missing_settings',
+    'registration_closed',
 ];
 
 /**
