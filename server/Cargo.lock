@@ -571,6 +571,7 @@ version = "2.0.0"
 dependencies = [
  "anyhow",
  "argon2",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "chacha20poly1305",
@@ -615,6 +616,8 @@ name = "dari-node"
 version = "2.0.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
+ "base64 0.23.1",
  "chrono",
  "flate2",
  "reqwest",

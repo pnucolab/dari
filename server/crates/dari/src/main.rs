@@ -19,6 +19,7 @@ mod ldap;
 mod ldapsync;
 mod legacy;
 mod mail;
+mod nodeca;
 mod nodeops;
 mod oidc_glue;
 mod scim;

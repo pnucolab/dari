@@ -1,5 +1,6 @@
 #!/bin/bash
 set -e
+PKG_NAME=dari-client
 export LC_ALL=C  # byte-wise regex ranges (validation)
 
 . /usr/share/debconf/confmodule
@@ -110,10 +111,17 @@ CONF
         mkdir -p /var/lib/dari
         chmod 755 /var/lib/dari
 
+        # login records (PAM session hook); keeps the other profiles as they are
+        if command -v pam-auth-update >/dev/null 2>&1; then
+            pam-auth-update --package --enable dari-login || echo "$PKG_NAME: could not enable the dari-login PAM profile (run: pam-auth-update --enable dari-login)" >&2
+        fi
+        install -d -m 700 /var/spool/dari/logins
         systemctl daemon-reload 2>/dev/null || true
         systemctl enable dari-update.timer dari-node-ops.service \
             dari-nfssudo.socket dari-sudo-forward.timer dari-scratch-purge.timer >/dev/null 2>&1 || true
         systemctl start dari-update.timer dari-nfssudo.socket dari-sudo-forward.timer dari-scratch-purge.timer 2>/dev/null || true
+        # a running relay keeps the old dari-node binary until restarted
+        systemctl try-restart dari-ldap-relay.service 2>/dev/null || true
 
         if [ -n "$API_URL" ] && [ -s "$KEY_FILE" ]; then
             args=()

@@ -18,6 +18,7 @@ pub async fn regenerate_acls(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<()> {
     let n = rules.len();
     ldap.apply_acls(rules).await?;
     tracing::info!("LDAP ACLs regenerated: {n} rules for {} nodes", acl_servers.len());
+    crate::nodeca::install(pool, ldap).await?;
     Ok(())
 }
 

@@ -7,6 +7,7 @@ pub mod acl;
 pub mod apicall;
 pub mod apt;
 pub mod cli;
+pub mod clientcert;
 pub mod config;
 pub mod fsops;
 pub mod home;

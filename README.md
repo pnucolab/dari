@@ -148,6 +148,7 @@ See [.env.example](.env.example). Main variables:
 | `LDAP_DOMAIN`, `LDAP_BASE_DN`, `LDAP_ORGANISATION` | directory base (`LDAP_BASE_DN` derived from the domain when empty) |
 | `LDAP_ADMIN_PASSWORD` | not used any more (the directory has no rootdn password; remove it from `.env`) |
 | `LDAP_PUBLIC_URI` | LDAP URI given to nodes (default `ldaps://$SITE_DOMAIN`) |
+| `LDAP_TLS_VERIFY_CLIENT` | node client certificates on LDAPS: `allow` (default; checked when presented), `demand` (only registered servers get an LDAPS session; switch once every node has a certificate, see `servers.client_cert_expires`), `never` |
 | `VPN_SUBNET`, `VPN_PUSH_ROUTES`, `VPN_NAT_HOSTS` | client subnet (first half UDP, second half TCP), pushed routes, hosts reachable on 80/443 via NAT |
 | `VPN_SESSION_LIFETIME`, `VPN_SESSION_RENEWAL` | session token lifetime (default 12 h) and renewal (default 1 h) |
 | `VPN_MAX_DEVICES` | devices per user with a fixed VPN IP (default 5) |

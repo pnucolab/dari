@@ -46,6 +46,7 @@ load_api || exit 0          # not configured yet
 rc=0
 if NODE_CFG=$(node_config); then
     ldap_sync "$NODE_CFG" "$repin_ca" "$rotate" || rc=1
+    login_upload || true
     routes_apply "$NODE_CFG"
 else
     log "node config unavailable; LDAP configuration unchanged, last good routes kept"

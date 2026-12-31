@@ -34,14 +34,18 @@ LDAP_BASE_DN=${LDAP_BASE_DN:-dc=${LDAP_DOMAIN//./,dc=}}
 LDAP_ROLE=${LDAP_ROLE:-provider}
 case "$LDAP_ROLE" in provider|consumer) ;; *) echo "ldap: LDAP_ROLE must be provider or consumer" >&2; exit 1 ;; esac
 LDAP_ORGANISATION=${LDAP_ORGANISATION:-$LDAP_DOMAIN}
-# Client certificates are not used (dari/agent: ldapi peercred; nodes, VPN, sites: simple binds). Do
-# not request them: a syncrepl consumer presents its own server certificate (another CA), which a
-# "try"/"demand" provider rejects.
-LDAP_TLS_VERIFY_CLIENT=${LDAP_TLS_VERIFY_CLIENT:-never}
+# Client certificates (LDAPS only; dari/agent/vpn use ldapi): dari puts its node CA into
+# olcTLSCACertificate and every registered server gets a short-lived certificate from it.
+#   allow  (default) a presented certificate is checked, connections without one still work
+#   demand           only registered servers can connect at all (no certificate: no TLS session)
+#   never            certificates are not requested
+# A site replica's syncrepl presents its own server certificate (another CA): keep "allow" or
+# "never" while site replicas are in use.
+LDAP_TLS_VERIFY_CLIENT=${LDAP_TLS_VERIFY_CLIENT:-allow}
 case "$LDAP_TLS_VERIFY_CLIENT" in
-    never|allow) ;;
-    *) echo "ldap: LDAP_TLS_VERIFY_CLIENT=$LDAP_TLS_VERIFY_CLIENT would break site replicas; using never" >&2
-       LDAP_TLS_VERIFY_CLIENT=never ;;
+    never|allow|try|demand) ;;
+    *) echo "ldap: LDAP_TLS_VERIFY_CLIENT=$LDAP_TLS_VERIFY_CLIENT is not never|allow|try|demand; using allow" >&2
+       LDAP_TLS_VERIFY_CLIENT=allow ;;
 esac
 RENEW_DAYS=${LDAP_CERT_RENEW_DAYS:-60}
 CERTS=/etc/openldap/certs

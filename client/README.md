@@ -138,6 +138,14 @@ API endpoints used: `GET /api/node/config`, `POST /api/node/ldap-credential`; by
   0600). The LDAP ACLs maintained by DARI let this DN (from this node's IP only) read just the
   users and groups allowed on this server (**Admin > Servers > Allowed groups**); users outside
   those groups are invisible on the node.
+- **Client certificate (mutual TLS):** `dari-node client-cert` generates the node's own ML-DSA-65
+  key (`/etc/dari/client.key`, 0640 root:nslcd; it never leaves the node) and sends only the
+  public key to `POST /api/node/client-cert`. DARI signs a 7-day certificate (`CN=node-<id>`)
+  with its node CA, which slapd trusts (`olcTLSCACertificate`); the sync renews it when less than
+  5 days are left. nslcd presents it (`tls_cert` / `tls_key`; restarted on renewal) and so does
+  `dari-ldap-relay` (picked up for the next connection). With `LDAP_TLS_VERIFY_CLIENT=demand` on
+  the DARI host, machines without a certificate from DARI get no LDAPS session at all; a removed
+  server can no longer renew.
 - `nss_min_uid 70000` and a group filter `gidNumber>=70000`: DARI ids start at 70000, local system
   accounts and groups below stay separate.
 - `pam_authc_ppolicy yes`: deactivated DARI accounts are locked by the LDAP password policy and
@@ -145,6 +153,16 @@ API endpoints used: `GET /api/node/config`, `POST /api/node/ldap-credential`; by
 - `/etc/nsswitch.conf`: `ldap` is appended to `passwd` and `group` (original saved as
   `/etc/nsswitch.conf.dari-backup`). PAM uses `libpam-ldapd` (no `pam_mkhomedir`: homes come
   from NFS).
+
+### Login records
+
+`/usr/share/pam-configs/dari-login` (enabled with `pam-auth-update --package`; interactive
+sessions: `common-session`) runs `/usr/lib/dari/login-event` through `pam_exec` when a session
+opens: ssh with a password or a key, the console, the desktop, `su`. It writes one record (user,
+PAM service, remote host, tty, time) to `/var/spool/dari/logins`; system accounts (uid 1–999)
+are skipped and it never fails a login. The sync sends the records to `POST /api/node/logins`
+in batches and deletes them once stored (backlog capped at 5000); DARI logs them as service
+`Linux` (**Admin > Logs**).
 
 ### Sites, satellites and routes
 
@@ -280,6 +298,9 @@ these, classical names are ignored — there is no classical fallback).
 /etc/dari/ldap-ca.crt            pinned LDAP CA bundle (central CA + site replica CA)
 /etc/dari/ldap-ca.anchor         SHA-256 fingerprint of the pinned central CA
 /etc/dari/ldap-bind              per-node LDAP bind DN + password (0600)
+/etc/dari/client.key, client.crt LDAPS client key (0640 root:nslcd) and certificate
+/var/spool/dari/logins           login records waiting to be sent
+/usr/share/pam-configs/dari-login, /usr/lib/dari/login-event  PAM session hook (login records)
 /etc/dari/auto.home, auto.dari.* generated autofs maps
 /etc/auto.master.d/dari.autofs   generated autofs master map
 /etc/dari/scratch                scratch dir + purge days (for dari-scratch-purge)

@@ -10,6 +10,8 @@ trap 'rm -rf "$stage"' EXIT
 
 cp -a pkg "$stage/pkg"
 cp ../client/pkg/usr/lib/dari/client/common.sh "$stage/pkg/usr/lib/dari/storage/common.sh"
+install -D -m 755 ../client/pkg/usr/lib/dari/login-event "$stage/pkg/usr/lib/dari/login-event"
+install -D -m 644 ../client/pkg/usr/share/pam-configs/dari-login "$stage/pkg/usr/share/pam-configs/dari-login"
 ../client/build-dari-node.sh "$stage/bin"
 install -D -m 755 "$stage/bin/dari-node" "$stage/pkg/usr/lib/dari/dari-node"
 install -D -m 644 README.md "$stage/pkg/usr/share/doc/dari-storage-node/README.md"
@@ -25,7 +27,7 @@ version=$(sed -n 's/^Version: //p' "$stage/pkg/DEBIAN/control")
 find "$stage/pkg" -type d -exec chmod 755 {} +
 find "$stage/pkg" -type f -exec chmod 644 {} +
 chmod 755 "$stage"/pkg/DEBIAN/{config,preinst,postinst,prerm,postrm} "$stage/pkg/usr/lib/dari/dari-node" \
-    "$stage/pkg/usr/bin/dari-storage-setup" "$stage/pkg/usr/lib/dari/storage/node-sync"
+    "$stage/pkg/usr/bin/dari-storage-setup" "$stage/pkg/usr/lib/dari/storage/node-sync" "$stage/pkg/usr/lib/dari/login-event"
 
 dpkg-deb --root-owner-group --build "$stage/pkg" "dari-storage-node_${version}_${arch}.deb"
 echo "Built: dari-storage-node_${version}_${arch}.deb"

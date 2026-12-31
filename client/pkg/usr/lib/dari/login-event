@@ -1,0 +1,24 @@
+#!/bin/sh
+# pam_exec (session, optional, via /usr/share/pam-configs/dari-login): records a session opening
+# (ssh with password or key, console, desktop, su) for DARI; node-sync sends it (login_upload).
+# Never fails a login: every error ends in exit 0.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+[ "${PAM_TYPE:-}" = open_session ] || exit 0
+clean() { printf '%s' "$1" | LC_ALL=C tr -cd 'A-Za-z0-9._:/@-' | cut -c1-"$2"; }
+u=$(clean "${PAM_USER:-}" 64)
+[ -n "$u" ] || exit 0
+# system accounts (display manager greeters, services) are not people
+uid=$(id -u -- "$u" 2>/dev/null) || exit 0
+if [ "$uid" -ne 0 ] && [ "$uid" -lt 1000 ]; then exit 0; fi
+s=$(clean "${PAM_SERVICE:-}" 32)
+r=$(clean "${PAM_RHOST:-}" 253)
+t=$(clean "${PAM_TTY:-}" 32)
+d=/var/spool/dari/logins
+umask 077
+mkdir -p "$d" 2>/dev/null || exit 0
+now=$(date +%s)
+f="$d/$now.$$.ev"
+printf '{"user":"%s","service":"%s","rhost":"%s","tty":"%s","at":%s}\n' "$u" "$s" "$r" "$t" "$now" > "$f.tmp" 2>/dev/null \
+    && mv -f "$f.tmp" "$f" 2>/dev/null
+exit 0

@@ -54,6 +54,8 @@ pub fn public_router(state: Shared) -> Router {
         .route("/node/config", get(servers::node_config))
         .route("/node/ldap-credential", post(servers::node_ldap_credential))
         .route("/node/wireguard", post(servers::node_wireguard))
+        .route("/node/client-cert", post(servers::node_client_cert))
+        .route("/node/logins", post(servers::node_logins))
         .route("/storage/config", get(servers::storage_config))
         .route("/site/config", get(sites::site_config))
         .route("/site/register", post(sites::site_register))

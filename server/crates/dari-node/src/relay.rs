@@ -3,17 +3,21 @@
 //! DARI LDAP server over TLS 1.3 with ML-KEM key exchange only, and the server certificate
 //! (ML-DSA) must chain to the pinned CA bundle the package keeps in `/etc/dari/ldap-ca.crt`.
 //!
+//! With a node client certificate (`dari-node client-cert`: /etc/dari/client.{key,crt}) the relay
+//! presents it (mutual TLS); a renewed certificate is picked up for the next connection.
+//!
 //! Routes come from `/etc/dari/ldap-relay`, written by node-sync, one per line:
 //! `<local port> <host> <port>` (host: DNS name, IPv4 or bracketed IPv6), in failover order.
 
 use std::net::Ipv4Addr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio_rustls::TlsConnector;
@@ -86,8 +90,11 @@ pub fn parse_spec(text: &str) -> anyhow::Result<Vec<Route>> {
     Ok(routes)
 }
 
-/// TLS 1.3, ML-KEM hybrid groups only, trust = the pinned CA bundle (no system roots).
-pub fn tls_config(ca_pem: &[u8]) -> anyhow::Result<rustls::ClientConfig> {
+type ClientAuth = (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>);
+
+/// TLS 1.3, ML-KEM hybrid groups only, trust = the pinned CA bundle (no system roots); the node
+/// client certificate when there is one.
+pub fn tls_config(ca_pem: &[u8], client: Option<ClientAuth>) -> anyhow::Result<rustls::ClientConfig> {
     let mut provider = aws_lc_rs::default_provider();
     provider.kx_groups = crate::http::pq_groups(&[]);
     let mut roots = rustls::RootCertStore::empty();
@@ -97,18 +104,73 @@ pub fn tls_config(ca_pem: &[u8]) -> anyhow::Result<rustls::ClientConfig> {
     if roots.is_empty() {
         bail!("the pinned CA bundle {CA_FILE} holds no certificate");
     }
-    Ok(rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .context("TLS 1.3 with ML-KEM")?
-        .with_root_certificates(roots)
-        .with_no_client_auth())
+        .with_root_certificates(roots);
+    Ok(match client {
+        Some((chain, key)) => builder.with_client_auth_cert(chain, key).context("node client certificate")?,
+        None => builder.with_no_client_auth(),
+    })
+}
+
+fn mtime(path: &str) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+fn load_client_auth() -> Option<ClientAuth> {
+    use crate::clientcert::{CERT_FILE, KEY_FILE};
+    if !std::path::Path::new(CERT_FILE).exists() || !std::path::Path::new(KEY_FILE).exists() {
+        return None;
+    }
+    let load = || -> anyhow::Result<ClientAuth> {
+        let chain = CertificateDer::pem_file_iter(CERT_FILE)?.collect::<Result<Vec<_>, _>>()?;
+        let key = PrivateKeyDer::from_pem_file(KEY_FILE)?;
+        Ok((chain, key))
+    };
+    match load() {
+        Ok(c) => Some(c),
+        Err(e) => {
+            tracing::warn!("node client certificate unusable: {e:#}");
+            None
+        }
+    }
+}
+
+/// The TLS connector, rebuilt when the client certificate or key changes on disk.
+struct Connectors {
+    ca: Vec<u8>,
+    current: Mutex<(Option<SystemTime>, Option<SystemTime>, TlsConnector)>,
+}
+
+impl Connectors {
+    fn new(ca: Vec<u8>) -> anyhow::Result<Self> {
+        let cfg = tls_config(&ca, load_client_auth())?;
+        let stamp = (mtime(crate::clientcert::CERT_FILE), mtime(crate::clientcert::KEY_FILE));
+        Ok(Connectors { ca, current: Mutex::new((stamp.0, stamp.1, TlsConnector::from(Arc::new(cfg)))) })
+    }
+
+    fn get(&self) -> TlsConnector {
+        let stamp = (mtime(crate::clientcert::CERT_FILE), mtime(crate::clientcert::KEY_FILE));
+        let mut cur = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if (cur.0, cur.1) != stamp {
+            match tls_config(&self.ca, load_client_auth()) {
+                Ok(cfg) => {
+                    tracing::info!("node client certificate reloaded");
+                    *cur = (stamp.0, stamp.1, TlsConnector::from(Arc::new(cfg)));
+                }
+                Err(e) => tracing::warn!("keeping the previous TLS settings: {e:#}"),
+            }
+        }
+        cur.2.clone()
+    }
 }
 
 pub async fn run() -> anyhow::Result<()> {
     let spec = std::fs::read_to_string(SPEC_FILE).with_context(|| format!("reading {SPEC_FILE}"))?;
     let routes = parse_spec(&spec).with_context(|| format!("in {SPEC_FILE}"))?;
     let ca = std::fs::read(CA_FILE).with_context(|| format!("reading {CA_FILE}"))?;
-    let connector = TlsConnector::from(Arc::new(tls_config(&ca)?));
+    let connectors = Arc::new(Connectors::new(ca)?);
     let limit = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut tasks = tokio::task::JoinSet::new();
     for r in routes {
@@ -116,7 +178,7 @@ pub async fn run() -> anyhow::Result<()> {
             .await
             .with_context(|| format!("listening on 127.0.0.1:{}", r.listen))?;
         tracing::info!("127.0.0.1:{} -> {}:{} (TLS 1.3, ML-KEM, pinned CA)", r.listen, r.host, r.port);
-        tasks.spawn(serve(listener, r, connector.clone(), limit.clone()));
+        tasks.spawn(serve(listener, r, connectors.clone(), limit.clone()));
     }
     // a listener only ends on error: exit so that systemd restarts the relay
     match tasks.join_next().await {
@@ -126,7 +188,7 @@ pub async fn run() -> anyhow::Result<()> {
     }
 }
 
-async fn serve(listener: TcpListener, r: Route, connector: TlsConnector, limit: Arc<Semaphore>) -> anyhow::Result<()> {
+async fn serve(listener: TcpListener, r: Route, connectors: Arc<Connectors>, limit: Arc<Semaphore>) -> anyhow::Result<()> {
     let name = ServerName::try_from(r.host.clone()).context("server name")?;
     loop {
         let (sock, _) = listener.accept().await.context("accept")?;
@@ -134,7 +196,7 @@ async fn serve(listener: TcpListener, r: Route, connector: TlsConnector, limit: 
             tracing::warn!("{}:{}: too many connections; refused", r.host, r.port);
             continue;
         };
-        let (r, name, connector) = (r.clone(), name.clone(), connector.clone());
+        let (r, name, connector) = (r.clone(), name.clone(), connectors.get());
         tokio::spawn(async move {
             if let Err(e) = relay_one(sock, &r, name, &connector).await {
                 tracing::warn!("{}:{}: {e:#}", r.host, r.port);
@@ -202,6 +264,6 @@ mod tests {
 
     #[test]
     fn empty_ca_rejected() {
-        assert!(tls_config(b"").is_err());
+        assert!(tls_config(b"", None).is_err());
     }
 }

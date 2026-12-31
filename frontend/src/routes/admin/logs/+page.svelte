@@ -27,7 +27,7 @@
 
     const i18n = get();
 
-    const SERVICES = ['Portal', 'SSO', 'VPN', 'Admin', 'LabAdmin', 'Email'];
+    const SERVICES = ['Portal', 'SSO', 'VPN', 'Linux', 'Admin', 'LabAdmin', 'Email'];
 
     // the filter being edited and the one the shown list belongs to
     let from = $state('');

@@ -1,9 +1,9 @@
 use std::path::Path;
 
 use dari_node::config::{self, Role};
-use dari_node::{apicall, cli, labd, ops, relay, scratch, sudofwd};
+use dari_node::{apicall, cli, clientcert, labd, ops, relay, scratch, sudofwd};
 
-const USAGE: &str = "usage: dari-node <labd | ops [--role compute|storage] | sudo-forward | scratch-purge | ldap-relay | api <GET|POST> <path> | nfssudo …>";
+const USAGE: &str = "usage: dari-node <labd | ops [--role compute|storage] | sudo-forward | scratch-purge | ldap-relay | client-cert | api <GET|POST> <path> | nfssudo …>";
 
 fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_env("RUST_LOG")
@@ -82,6 +82,7 @@ fn main() {
         }
         "sudo-forward" => block_on(sudofwd::run()),
         "ldap-relay" => block_on(relay::run()),
+        "client-cert" => block_on(clientcert::run()),
         "api" => match (args.get(2), args.get(3), args.len()) {
             (Some(method), Some(path), 4) => block_on(apicall::run(method, path)),
             _ => {

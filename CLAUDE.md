@@ -294,6 +294,12 @@ Homes: `/mnt/dari-home/<user>` (dev `./dari-home`), archives `/mnt/archive` (dev
 VPN clients: OpenVPN ≥ 2.6.14 / 2.7 with OpenSSL ≥ 3.5 (profile has no `tls-groups`). Nodes: Debian
 13 / Ubuntu 26.04+ use libldap + curl on OpenSSL 3.5 (`transport` native); older systems use the
 static dari-node (`dari-node api`, `dari-ldap-relay.service` = `dari-node ldap-relay`; transport relay).
+LDAPS client certificates: node CA (ML-DSA-65) in `settings` (`node_ca_key`, `node_ca_cert`, created
+by the ACL job, which also sets slapd's `olcTLSCACertificate`); `POST /api/node/client-cert` signs a
+7-day `CN=node-<id>` cert for the node's own key (`dari-node client-cert`, renewed at < 5 days).
+`LDAP_TLS_VERIFY_CLIENT` (ldap container): allow (default) | demand (no cert, no LDAPS) | never.
+Login records: PAM profile `dari-login` → `/usr/lib/dari/login-event` → `/var/spool/dari/logins` →
+`POST /api/node/logins` (service `Linux` in logs).
 
 ## Testing
 

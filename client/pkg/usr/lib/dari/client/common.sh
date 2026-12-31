@@ -23,6 +23,9 @@ DEFAULT_TLS_GROUPS=X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024
 DARI_NODE=/usr/lib/dari/dari-node
 # relay transport: "<local port> <host> <port>" per LDAP server, read by dari-ldap-relay.service
 LDAP_RELAY_SPEC=$DARI_DIR/ldap-relay
+CLIENT_KEY=$DARI_DIR/client.key           # LDAPS client certificate (mutual TLS; dari-node client-cert)
+CLIENT_CERT=$DARI_DIR/client.crt
+LOGIN_SPOOL=/var/spool/dari/logins       # session openings recorded by the PAM hook (login-event)
 LDAP_RELAY_PORT=16389                    # first local port (127.0.0.1 only; 3389 would collide with RDP)
 
 : "${PKG:=dari-$ROLE-node}" "${LOG_TAG:=dari-$ROLE}"
@@ -368,6 +371,18 @@ ldap_sync() {
         fi
     fi
     chmod 600 "$LDAP_BIND"
+
+    # LDAPS client certificate (mutual TLS): the key is generated on this node and never leaves
+    # it; DARI signs a short-lived certificate, renewed here well before it expires
+    local cert_state cert_changed=0
+    if cert_state=$("$DARI_NODE" client-cert); then
+        if [ "$cert_state" = changed ]; then
+            cert_changed=1
+            log "LDAP client certificate renewed"
+        fi
+    else
+        log "could not renew the LDAP client certificate"
+    fi
     bind_dn=$(sed -n 1p "$LDAP_BIND")
     bind_pw=$(sed -n 2p "$LDAP_BIND")
 
@@ -385,6 +400,12 @@ ssl off"
 ssl on
 tls_reqcert demand
 tls_cacertfile $LDAP_CA"
+        if [ -s "$CLIENT_CERT" ] && [ -s "$CLIENT_KEY" ]; then
+            tls+="
+# this node's client certificate (mutual TLS; renewed by $PKG)
+tls_cert $CLIENT_CERT
+tls_key $CLIENT_KEY"
+        fi
     fi
 
     nslcd="# managed by $PKG (regenerated every minute; edit $CONF)
@@ -417,10 +438,34 @@ pam_authc_ppolicy yes"
         chown root:root "$NSLCD_CONF"
         systemctl restart nslcd 2>/dev/null || true
         log "nslcd configuration updated (${uris//$'\n'/ })"
-    elif [ "$CA_CHANGED" = 1 ]; then
+    elif [ "$CA_CHANGED" = 1 ] || { [ "$cert_changed" = 1 ] && [ "$TRANSPORT" != relay ]; }; then
+        # nslcd reads its certificates at start (the relay picks a renewed one up by itself)
         systemctl restart nslcd 2>/dev/null || true
     fi
     return 0
+}
+
+# login_upload: send the session openings recorded by the PAM hook (login-event) to DARI, in
+# batches; a file is deleted once DARI has stored it. The backlog is capped.
+login_upload() {
+    [ -d "$LOGIN_SPOOL" ] || return 0
+    local files body n
+    n=$(find "$LOGIN_SPOOL" -maxdepth 1 -type f -name '*.ev' | wc -l)
+    if [ "$n" -gt 5000 ]; then
+        find "$LOGIN_SPOOL" -maxdepth 1 -type f -name '*.ev' | sort | head -n $((n - 5000)) | xargs -r rm -f
+        log "login records: backlog over 5000, the oldest were dropped"
+    fi
+    for _ in 1 2 3 4 5; do
+        mapfile -t files < <(find "$LOGIN_SPOOL" -maxdepth 1 -type f -name '*.ev' | sort | head -n 200)
+        [ "${#files[@]}" -gt 0 ] || return 0
+        body=$(cat -- "${files[@]}" 2>/dev/null | jq -c -s '{events: [.[] | objects]}' 2>/dev/null) || {
+            # a damaged record must not block the queue
+            for f in "${files[@]}"; do jq -e . "$f" >/dev/null 2>&1 || rm -f -- "$f"; done
+            continue
+        }
+        api_json POST /node/logins "$body" >/dev/null || { log "could not send login records"; return 1; }
+        rm -f -- "${files[@]}"
+    done
 }
 
 # --- static routes to the other sites (via this building's satellite) -----------------------

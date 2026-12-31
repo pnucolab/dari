@@ -1,0 +1,7 @@
+Name: DARI login records (session openings are reported to DARI)
+Default: yes
+Priority: 0
+Session-Type: Additional
+Session-Interactive-Only: yes
+Session:
+	optional	pam_exec.so quiet /usr/lib/dari/login-event

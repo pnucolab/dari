@@ -798,6 +798,106 @@ pub async fn node_ldap_credential(State(st): State<Shared>, headers: HeaderMap) 
     Ok(Json(json!({ "bind_dn": dn, "password": password })))
 }
 
+#[derive(Deserialize)]
+pub struct ClientCertP {
+    #[serde(default)]
+    public_key: String,
+}
+
+/// `POST /api/node/client-cert`: a short-lived LDAPS client certificate (CN=node-<id>) for the
+/// ML-DSA-65 public key (SubjectPublicKeyInfo, base64) of a key pair the node generated itself.
+pub async fn node_client_cert(State(st): State<Shared>, headers: HeaderMap, Params(p): Params<ClientCertP>) -> ApiResult<Json<Value>> {
+    use base64::Engine;
+    let srv = node_auth(&st, &headers).await?;
+    let spki = base64::engine::general_purpose::STANDARD
+        .decode(p.public_key.trim())
+        .map_err(|_| ApiError::bad("invalid_public_key"))?;
+    if crate::nodeca::ml_dsa_65_public_key(&spki).is_none() {
+        return Err(ApiError::bad("invalid_public_key"));
+    }
+    let ca = crate::nodeca::load_or_create(&st.pool).await.map_err(ApiError::internal)?;
+    let (cert, not_after) = crate::nodeca::issue(&ca, srv.id, &spki).map_err(ApiError::internal)?;
+    sqlx::query("UPDATE servers SET client_cert_expires = $2 WHERE id = $1").bind(srv.id).bind(not_after).execute(&st.pool).await?;
+    tracing::info!("issued an LDAP client certificate for node {} ({}), valid until {not_after}", srv.id, srv.domainname);
+    Ok(Json(json!({
+        "certificate": crate::nodeca::pem("CERTIFICATE", &cert),
+        "ca": crate::nodeca::pem("CERTIFICATE", &ca.cert_der),
+        "not_after": not_after.timestamp(),
+        "renew_days": crate::nodeca::RENEW_DAYS,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct LoginEvent {
+    #[serde(default)]
+    user: String,
+    #[serde(default)]
+    service: String,
+    #[serde(default)]
+    rhost: String,
+    #[serde(default)]
+    tty: String,
+    #[serde(default)]
+    at: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct LoginsP {
+    #[serde(default)]
+    events: Vec<LoginEvent>,
+}
+
+fn login_field_ok(s: &str, max: usize) -> bool {
+    s.len() <= max && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-:/@".contains(&b))
+}
+
+/// `POST /api/node/logins`: session openings (PAM: ssh with password or key, console, desktop)
+/// recorded by the node, logged as service "Linux".
+pub async fn node_logins(State(st): State<Shared>, headers: HeaderMap, Params(p): Params<LoginsP>) -> ApiResult<Json<Value>> {
+    let srv = node_auth(&st, &headers).await?;
+    if p.events.len() > 200 {
+        return Err(ApiError::bad("too_many_entries"));
+    }
+    let now = chrono::Utc::now();
+    let mut tx = st.pool.begin().await?;
+    let mut stored = 0usize;
+    for e in &p.events {
+        let user_ok = !e.user.is_empty() && login_field_ok(&e.user, 64) && !e.user.contains(['/', ':', '@']);
+        if !user_ok || !login_field_ok(&e.service, 32) || !login_field_ok(&e.rhost, 253) || !login_field_ok(&e.tty, 32) {
+            continue;
+        }
+        let at = e
+            .at
+            .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+            .filter(|t| *t <= now + chrono::Duration::minutes(5) && *t >= now - chrono::Duration::days(7))
+            .unwrap_or(now);
+        let ip: Option<IpAddr> = e.rhost.parse().ok();
+        let mut content = format!("Logged in to {}", srv.domainname);
+        if !e.service.is_empty() {
+            content.push_str(&format!(" via {}", e.service));
+        }
+        if !e.rhost.is_empty() {
+            content.push_str(&format!(" from {}", e.rhost));
+        } else if !e.tty.is_empty() {
+            content.push_str(&format!(" on {}", e.tty));
+        }
+        content.push('.');
+        sqlx::query(
+            "INSERT INTO logs (user_id, service, content, actor, ip, failure, created_at)
+             VALUES ((SELECT user_id FROM linux_accounts WHERE username = $1 LIMIT 1), 'Linux', $2, $1, $3, false, $4)",
+        )
+        .bind(&e.user)
+        .bind(&content)
+        .bind(ip)
+        .bind(at)
+        .execute(&mut *tx)
+        .await?;
+        stored += 1;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({ "stored": stored })))
+}
+
 /// `POST /api/node/wireguard`: node-level WireGuard was replaced by the site satellites (Phase 4).
 /// Kept for one release so old node packages get a clear answer (they then drop their interface).
 pub async fn node_wireguard(State(st): State<Shared>, headers: HeaderMap) -> ApiResult<Json<Value>> {

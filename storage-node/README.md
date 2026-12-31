@@ -41,7 +41,9 @@ debconf asks for `api_url` (e.g. `https://dari.example.com/api`) and `api_key` (
    pinned CA bundle with the central CA as anchor; per-node service account; `/etc/nslcd.conf`
    0600 — see the dari-client README for the pinning rule); `ldap` is appended to `passwd`/`group` in `/etc/nsswitch.conf`
    (original saved as `/etc/nsswitch.conf.dari-backup`). Storage nodes see all DARI users and
-   groups (uid/gid ≥ 70000). Re-pin the CA or rotate the LDAP password with
+   groups (uid/gid ≥ 70000). Like dari-client it keeps an LDAPS client certificate
+   (`/etc/dari/client.{key,crt}`, mutual TLS) and records logins through the `dari-login` PAM
+   profile (see the dari-client README). Re-pin the CA or rotate the LDAP password with
    `/usr/lib/dari/storage/node-sync --repin-ca` / `--rotate-ldap-credential`.
 2. **mountd**: `/etc/nfs.conf.d/dari.conf` sets `[mountd] manage-gids=y`, so the server resolves
    the groups of a client's user itself (sec=sys carries at most 16 groups).
@@ -131,6 +133,8 @@ From 2.0: the package now installs nslcd/libnss-ldapd (configured from DARI), mo
 /etc/dari/ldap-ca.crt            pinned LDAP CA bundle (central CA + site replica CA)
 /etc/dari/ldap-ca.anchor         SHA-256 fingerprint of the pinned central CA
 /etc/dari/ldap-bind              per-node LDAP bind DN + password (0600)
+/etc/dari/client.key, client.crt LDAPS client key (0640 root:nslcd) and certificate
+/var/spool/dari/logins           login records waiting to be sent
 /etc/exports.d/dari.exports      generated exports
 /etc/nfs.conf.d/dari.conf        mountd manage-gids
 /etc/nslcd.conf                  generated (0600)

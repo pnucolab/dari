@@ -608,6 +608,32 @@ impl Ldap {
             .collect())
     }
 
+    /// Make `der` the only value of `olcTLSCACertificate` (the CA slapd verifies client
+    /// certificates against, next to olcTLSCACertificateFile). Returns whether it changed.
+    pub async fn set_tls_client_ca(&self, der: &[u8]) -> LResult<bool> {
+        const ATTR: &str = "olcTLSCACertificate;binary";
+        let mut ldap = self.admin().await?;
+        let res = ldap.with_timeout(TIMEOUT).search("cn=config", Scope::Base, "(objectClass=*)", vec![ATTR]).await?;
+        let (entries, _) = res.success()?;
+        let current: Vec<Vec<u8>> = entries
+            .into_iter()
+            .next()
+            .map(|e| {
+                let e = SearchEntry::construct(e);
+                e.bin_attrs.into_iter().filter(|(k, _)| k.eq_ignore_ascii_case(ATTR)).flat_map(|(_, v)| v).collect()
+            })
+            .unwrap_or_default();
+        if current.len() == 1 && current[0] == der {
+            let _ = ldap.unbind().await;
+            return Ok(false);
+        }
+        let mods: Vec<Mod<Vec<u8>>> = vec![Mod::Replace(ATTR.as_bytes().to_vec(), HashSet::from([der.to_vec()]))];
+        let res = ldap.with_timeout(TIMEOUT).modify("cn=config", mods).await?;
+        let _ = ldap.unbind().await;
+        check("modify config", res, &[])?;
+        Ok(true)
+    }
+
     /// Replace olcAccess of the main database.
     pub async fn apply_acls(&self, rules: Vec<String>) -> LResult<()> {
         self.replace_ordered(MDB_CONFIG_DN, "olcAccess", rules).await

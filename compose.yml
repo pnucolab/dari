@@ -69,6 +69,8 @@ services:
       - LDAP_DOMAIN=${LDAP_DOMAIN}
       - LDAP_BASE_DN=${LDAP_BASE_DN:-}
       - LDAP_CERT_RENEW_DAYS=${LDAP_CERT_RENEW_DAYS:-60}
+      # client certificates of the nodes: allow (checked when presented) or demand (required)
+      - LDAP_TLS_VERIFY_CLIENT=${LDAP_TLS_VERIFY_CLIENT:-allow}
       - SITE_DOMAIN=${SITE_DOMAIN}
     volumes:
       - ./db/ldap_data:/var/lib/openldap/openldap-data
