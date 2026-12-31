@@ -185,5 +185,18 @@
     "lab.cancel_confirm": "이 패키지 요청을 취소할까요?",
     "lab.cancel_error": "요청을 취소하지 못했습니다.",
     "lab.error_server": "서버를 선택하세요.",
-    "lab.error_no_packages": "패키지 이름을 하나 이상 입력하세요."
+    "lab.error_no_packages": "패키지 이름을 하나 이상 입력하세요.",
+    "oauth.menu": "외부 OAuth 접근",
+    "oauth.self_registration": "자가 등록 허용",
+    "oauth.client": "앱",
+    "oauth.redirect": "리디렉션 URI",
+    "oauth.registered": "등록일",
+    "oauth.users": "사용자",
+    "oauth.last_used": "마지막 사용",
+    "oauth.block": "차단",
+    "oauth.block_confirm": "이 앱의 접근을 차단할까요?",
+    "oauth.self_registered": "자가 등록",
+    "oauth.no_clients": "등록된 앱 없음",
+    "oauth.none": "관리할 API 범위 없음",
+    "oauth.error": "요청에 실패했습니다."
 }

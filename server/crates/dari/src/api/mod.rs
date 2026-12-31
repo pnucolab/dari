@@ -3,6 +3,7 @@
 pub mod admin;
 pub mod auth;
 pub mod common;
+pub mod groupoauth;
 pub mod groups;
 pub mod lab;
 pub mod node;
@@ -68,6 +69,7 @@ pub fn public_router(state: Shared) -> Router {
         .route("/node/audit", post(node::node_audit))
         // lab admins
         .route("/lab/mine", get(lab::mine))
+        .route("/group/oauth", get(groupoauth::list).put(groupoauth::update).delete(groupoauth::block))
         .route("/lab/activity", get(lab::activity))
         .route("/package-requests", get(lab::list).post(lab::create).delete(lab::delete))
         .route("/package-requests/servers", get(lab::servers))

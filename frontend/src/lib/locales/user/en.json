@@ -185,5 +185,18 @@
     "lab.cancel_confirm": "Cancel this package request?",
     "lab.cancel_error": "Could not cancel the request.",
     "lab.error_server": "Select a server.",
-    "lab.error_no_packages": "Enter at least one package name."
+    "lab.error_no_packages": "Enter at least one package name.",
+    "oauth.menu": "External OAuth access",
+    "oauth.self_registration": "Allow self-registration",
+    "oauth.client": "App",
+    "oauth.redirect": "Redirect URIs",
+    "oauth.registered": "Registered",
+    "oauth.users": "Users",
+    "oauth.last_used": "Last used",
+    "oauth.block": "Block",
+    "oauth.block_confirm": "Block this app's access?",
+    "oauth.self_registered": "Self-registered",
+    "oauth.no_clients": "No apps",
+    "oauth.none": "No API scopes to manage",
+    "oauth.error": "The request failed."
 }

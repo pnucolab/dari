@@ -27,6 +27,7 @@
         {/if}
         {#if user.profile?.is_groupadmin}
             <SidebarItem href="/group" icon="users-group" label={i18n.t('common.group_manage')} />
+            <SidebarItem href="/group/oauth" icon="key" label={i18n.t('user.oauth.menu')} />
         {/if}
         {#if user.lab_admin}
             <SidebarItem href="/lab" icon="flask" label={i18n.t('user.lab.menu')} />
