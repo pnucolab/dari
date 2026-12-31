@@ -13,6 +13,11 @@ use crate::validate::{is_guest_username, is_reserved_groupname, is_valid_groupna
 
 /// Regenerate olcAccess (central directory) from the servers table.
 pub async fn regenerate_acls(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<()> {
+    // deactivated accounts are visible on every node (below): make sure each is expired first
+    let (expired, cleared) = ldap.sync_expiry().await?;
+    if expired + cleared > 0 {
+        tracing::info!("LDAP account expiry synced: {expired} deactivated accounts expired, {cleared} cleared");
+    }
     let acl_servers = acl_servers(pool, None).await?;
     let rules = build_acls(ldap.base(), &acl_servers)?;
     let n = rules.len();
@@ -63,6 +68,14 @@ pub async fn acl_servers(pool: &PgPool, site: Option<i64>) -> anyhow::Result<Vec
     .fetch_all(pool)
     .await?;
     let primary_of: HashMap<String, String> = primaries.into_iter().collect();
+    // Deactivated accounts (former members) stay visible on every node, so the owners of their
+    // files keep their names; they cannot log in (locked, and expired for logins without a
+    // password, see Ldap::lock).
+    let inactive: Vec<String> = sqlx::query_scalar(
+        "SELECT l.username FROM linux_accounts l JOIN users u ON u.id = l.user_id WHERE NOT u.is_active",
+    )
+    .fetch_all(pool)
+    .await?;
     let mut groups_by_server: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
     for (s, gid, name) in groups {
         groups_by_server.entry(s).or_default().push((gid, name));
@@ -74,6 +87,7 @@ pub async fn acl_servers(pool: &PgPool, site: Option<i64>) -> anyhow::Result<Vec
             let restricted = groups_by_server.get(&id).map(|gs| {
                 let mut users: Vec<String> =
                     gs.iter().flat_map(|(g, _)| members_by_group.get(g).cloned().unwrap_or_default()).collect();
+                users.extend(inactive.iter().cloned());
                 users.sort();
                 users.dedup();
                 let mut names: Vec<String> = gs.iter().map(|(_, n)| n.clone()).collect();

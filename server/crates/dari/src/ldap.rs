@@ -16,9 +16,12 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 pub const MDB_CONFIG_DN: &str = "olcDatabase={1}mdb,cn=config";
 
 pub const LOCKED_TIME: &str = "000001010000Z";
+/// `shadowExpire` of a deactivated account (days since 1970: expired long ago)
+const EXPIRED_DAY: &str = "1";
 
 const RC_SUCCESS: u32 = 0;
 const RC_NO_SUCH_ATTRIBUTE: u32 = 16;
+const RC_TYPE_OR_VALUE_EXISTS: u32 = 20;
 const RC_NO_SUCH_OBJECT: u32 = 32;
 const RC_INVALID_CREDENTIALS: u32 = 49;
 const RC_ALREADY_EXISTS: u32 = 68;
@@ -277,6 +280,8 @@ impl Ldap {
             }
             if locked {
                 attrs.push(("pwdAccountLockedTime".into(), set(vec![LOCKED_TIME.into()])));
+                attrs[0].1.insert("shadowAccount".into());
+                attrs.push(("shadowExpire".into(), set(vec![EXPIRED_DAY.into()])));
             }
             let res = ldap.with_timeout(TIMEOUT).add(&dn, attrs).await?;
             check("add user", res, &[])?;
@@ -358,14 +363,58 @@ impl Ldap {
     }
 
     /// Permanent ppolicy lock (deactivation): blocks SSH / VPN / portal binds.
+    /// Deactivate: the password policy lock stops password logins, `shadowExpire` makes nslcd
+    /// refuse the account in the PAM account phase too (logins without a password: ssh keys).
     pub async fn lock(&self, username: &str) -> LResult<()> {
         let dn = self.user_dn(username)?;
-        self.lock_dn(&dn).await
+        self.lock_dn(&dn).await?;
+        self.set_expired(&dn, true).await
     }
 
     pub async fn unlock(&self, username: &str) -> LResult<()> {
         let dn = self.user_dn(username)?;
-        self.unlock_dn(&dn).await
+        self.unlock_dn(&dn).await?;
+        self.set_expired(&dn, false).await
+    }
+
+    async fn set_expired(&self, dn: &str, expired: bool) -> LResult<()> {
+        if expired {
+            self.modify(dn, vec![Mod::Add("objectClass".into(), set(vec!["shadowAccount".into()]))], &[RC_TYPE_OR_VALUE_EXISTS, RC_NO_SUCH_OBJECT])
+                .await?;
+            self.modify(dn, vec![Mod::Replace("shadowExpire".into(), set(vec![EXPIRED_DAY.into()]))], &[RC_NO_SUCH_OBJECT]).await?;
+        } else {
+            self.modify(dn, vec![Mod::Delete("shadowExpire".into(), HashSet::new())], &[RC_NO_SUCH_ATTRIBUTE, RC_NO_SUCH_OBJECT])
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Bring `shadowExpire` in line with the lock of every account in ou=users (locked accounts
+    /// created or locked by an older version, or changed by hand). Returns (expired, cleared).
+    pub async fn sync_expiry(&self) -> LResult<(usize, usize)> {
+        let base = format!("ou=users,{}", self.base);
+        let mut found = Vec::new();
+        for filter in [
+            "(&(objectClass=posixAccount)(pwdAccountLockedTime=*)(!(shadowExpire=*)))",
+            "(&(objectClass=posixAccount)(shadowExpire=*)(!(pwdAccountLockedTime=*)))",
+        ] {
+            let mut ldap = self.admin().await?;
+            let res = ldap.with_timeout(TIMEOUT).search(&base, Scope::OneLevel, filter, vec!["1.1"]).await?;
+            let _ = ldap.unbind().await;
+            if res.1.rc == RC_NO_SUCH_OBJECT {
+                found.push(vec![]);
+                continue;
+            }
+            let (entries, _) = res.success()?;
+            found.push(entries.into_iter().map(|e| SearchEntry::construct(e).dn).collect::<Vec<_>>());
+        }
+        for dn in &found[0] {
+            self.set_expired(dn, true).await?;
+        }
+        for dn in &found[1] {
+            self.set_expired(dn, false).await?;
+        }
+        Ok((found[0].len(), found[1].len()))
     }
 
     async fn lock_dn(&self, dn: &str) -> LResult<()> {
