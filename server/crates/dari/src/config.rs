@@ -143,6 +143,11 @@ impl Config {
         let min_password: usize = env_or("PASSWORD_MIN_LENGTH", "12").parse().context("PASSWORD_MIN_LENGTH")?;
         anyhow::ensure!((8..=64).contains(&min_password), "PASSWORD_MIN_LENGTH must be 8 to 64");
         crate::validate::set_min_password_len(min_password);
+        if let Some(r) = env("LABADM_GID_RANGE") {
+            let (a, b) = crate::labadm::parse_gid_range(&r)
+                .ok_or_else(|| anyhow::anyhow!("LABADM_GID_RANGE must be MIN-MAX with 1000 <= MIN <= MAX"))?;
+            crate::labadm::set_gid_range(a, b);
+        }
 
         let scim = match (env("SCIM_URL"), env("SCIM_TOKEN")) {
             (None, None) => None,

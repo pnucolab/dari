@@ -110,7 +110,7 @@
     "error.invalid_site": "This site does not exist. Reload the page and select it again.",
     "error.invalid_action": "The action must be install or remove.",
     "error.invalid_status": "Invalid status.",
-    "error.labadm_gid_exhausted": "No free lab admin group ID (90000–99999) is left to create the admin group.",
+    "error.labadm_gid_exhausted": "No free lab admin group ID is left to create the admin group.",
     "error.invalid_wg_mtu": "The WireGuard MTU must be an integer from 1280 to 8920 (empty = 1420).",
     "error.subnet_overlap": "This subnet overlaps another site's NFS subnet. Each site needs its own, non-overlapping range.",
     "error.invalid_endpoint": "Invalid endpoint: use \"host:port\" (e.g. site1.example.org:51820, [address]:port for IPv6, port 1–65535).",

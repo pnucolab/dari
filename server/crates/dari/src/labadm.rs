@@ -1,9 +1,10 @@
 //! `labadm-<lab>` LDAP posixGroups (plan Phase 3 §4): one per linux group with at least one group
-//! admin that has a Linux account; gid allocated from 90000–99999 (`linux_groups.labadm_gid`),
+//! admin that has a Linux account; gid allocated from `LABADM_GID_RANGE` (default 90000–99999, `linux_groups.labadm_gid`),
 //! `memberUid` = the admins' Linux user names. Used for `sudo` on lab-owned compute nodes and for
 //! the `group:labadm-<lab>` ACL entries written by `nfssudo fixperm`.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use sqlx::{PgConnection, PgPool};
 
@@ -13,9 +14,29 @@ use crate::validate::{is_valid_username, labadm_name};
 pub const GID_MIN: i32 = 90000;
 pub const GID_MAX: i32 = 99999;
 
-/// Lowest gid in 90000–99999 not in `used`.
-pub fn lowest_free_gid(used: &BTreeSet<i32>) -> Option<i32> {
-    (GID_MIN..=GID_MAX).find(|g| !used.contains(g))
+static RANGE_MIN: AtomicI32 = AtomicI32::new(GID_MIN);
+static RANGE_MAX: AtomicI32 = AtomicI32::new(GID_MAX);
+
+/// `LABADM_GID_RANGE` (set once from the config at startup).
+pub fn set_gid_range(min: i32, max: i32) {
+    RANGE_MIN.store(min, Ordering::Relaxed);
+    RANGE_MAX.store(max, Ordering::Relaxed);
+}
+
+pub fn gid_range() -> (i32, i32) {
+    (RANGE_MIN.load(Ordering::Relaxed), RANGE_MAX.load(Ordering::Relaxed))
+}
+
+/// `"79000-79999"` -> (79000, 79999); gids below 1000 (system groups) are refused.
+pub fn parse_gid_range(s: &str) -> Option<(i32, i32)> {
+    let (a, b) = s.split_once('-')?;
+    let (a, b): (i32, i32) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+    (1000 <= a && a <= b && b < i32::MAX).then_some((a, b))
+}
+
+/// Lowest gid in `min..=max` not in `used`.
+pub fn lowest_free_gid(used: &BTreeSet<i32>, min: i32, max: i32) -> Option<i32> {
+    (min..=max).find(|g| !used.contains(g))
 }
 
 /// Linux user names of the (non-guest) admins of a group.
@@ -79,20 +100,24 @@ pub async fn sync_lab(conn: &mut PgConnection, ldap: &Ldap, group_id: i64) -> Re
         }
         return Ok(());
     }
+    let (min, max) = gid_range();
     let gid = match current {
-        Some(g) => g,
-        None => {
+        Some(g) if (min..=max).contains(&g) => g,
+        _ => {
+            if let Some(old) = current {
+                tracing::info!("{group_name}: gid {old} is outside {min}-{max}, reallocating");
+            }
             let used: BTreeSet<i32> = sqlx::query_scalar(
                 "SELECT labadm_gid FROM linux_groups WHERE labadm_gid IS NOT NULL
                  UNION SELECT gid FROM linux_groups WHERE gid BETWEEN $1 AND $2",
             )
-            .bind(GID_MIN)
-            .bind(GID_MAX)
+            .bind(min)
+            .bind(max)
             .fetch_all(&mut *conn)
             .await?
             .into_iter()
             .collect();
-            let g = lowest_free_gid(&used).ok_or(SyncErr::Exhausted)?;
+            let g = lowest_free_gid(&used, min, max).ok_or(SyncErr::Exhausted)?;
             sqlx::query("UPDATE linux_groups SET labadm_gid = $2 WHERE id = $1").bind(group_id).bind(g).execute(&mut *conn).await?;
             tracing::info!("allocated gid {g} for {group_name}");
             g
@@ -173,12 +198,23 @@ mod tests {
 
     #[test]
     fn gid_allocation() {
-        assert_eq!(lowest_free_gid(&BTreeSet::new()), Some(90000));
-        assert_eq!(lowest_free_gid(&BTreeSet::from([90000, 90001, 90003])), Some(90002));
+        let (a, b) = (GID_MIN, GID_MAX);
+        assert_eq!(lowest_free_gid(&BTreeSet::new(), a, b), Some(90000));
+        assert_eq!(lowest_free_gid(&BTreeSet::from([90000, 90001, 90003]), a, b), Some(90002));
         let full: BTreeSet<i32> = (GID_MIN..=GID_MAX).collect();
-        assert_eq!(lowest_free_gid(&full), None);
+        assert_eq!(lowest_free_gid(&full, a, b), None);
         let mut almost = full.clone();
         almost.remove(&99999);
-        assert_eq!(lowest_free_gid(&almost), Some(99999));
+        assert_eq!(lowest_free_gid(&almost, a, b), Some(99999));
+        assert_eq!(lowest_free_gid(&full, 79000, 79999), Some(79000));
+    }
+
+    #[test]
+    fn gid_range_syntax() {
+        assert_eq!(parse_gid_range("79000-79999"), Some((79000, 79999)));
+        assert_eq!(parse_gid_range(" 79000 - 79000 "), Some((79000, 79000)));
+        for bad in ["", "79000", "79999-79000", "999-2000", "a-b", "79000-"] {
+            assert_eq!(parse_gid_range(bad), None, "{bad}");
+        }
     }
 }

@@ -108,7 +108,7 @@ pub async fn create_group(State(st): State<Shared>, _a: Admin, Params(p): Params
     let members = p.members.unwrap_or_default();
     let mut tx = st.pool.begin().await?;
     check_members(&mut tx, &members, &[]).await?;
-    let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM linux_groups WHERE name = $1 OR gid = $2)")
+    let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM linux_groups WHERE name = $1 OR gid = $2 OR labadm_gid = $2)")
         .bind(&name)
         .bind(gid)
         .fetch_one(&mut *tx)
@@ -171,7 +171,7 @@ pub async fn update_group(State(st): State<Shared>, viewer: Viewer, Params(p): P
     }
     if name != old_name || gid != old_gid {
         let taken: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM linux_groups WHERE (name = $1 OR gid = $2) AND id <> $3)",
+            "SELECT EXISTS (SELECT 1 FROM linux_groups WHERE ((name = $1 OR gid = $2) AND id <> $3) OR labadm_gid = $2)",
         )
         .bind(&name)
         .bind(gid)

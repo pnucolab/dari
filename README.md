@@ -148,6 +148,7 @@ See [.env.example](.env.example). Main variables:
 | `LDAP_DOMAIN`, `LDAP_BASE_DN`, `LDAP_ORGANISATION` | directory base (`LDAP_BASE_DN` derived from the domain when empty) |
 | `LDAP_ADMIN_PASSWORD` | not used any more (the directory has no rootdn password; remove it from `.env`) |
 | `LDAP_PUBLIC_URI` | LDAP URI given to nodes (default `ldaps://$SITE_DOMAIN`) |
+| `LABADM_GID_RANGE` | gids of the `labadm-<lab>` groups, `MIN-MAX` (default `90000-99999`); a lab whose gid falls outside gets a new one at the next sync |
 | `LDAP_TLS_VERIFY_CLIENT` | node client certificates on LDAPS: `allow` (default; checked when presented), `demand` (only registered servers get an LDAPS session; switch once every node has a certificate, see `servers.client_cert_expires`), `never` |
 | `VPN_SUBNET`, `VPN_PUSH_ROUTES`, `VPN_NAT_HOSTS` | client subnet (first half UDP, second half TCP), pushed routes, hosts reachable on 80/443 via NAT |
 | `VPN_SESSION_LIFETIME`, `VPN_SESSION_RENEWAL` | session token lifetime (default 12 h) and renewal (default 1 h) |
@@ -368,8 +369,8 @@ the lab's admins) only ever mounts its own lab's data plus the homes of users al
 give anyone root on a shared node.
 
 **Labs and lab admins.** A lab is a Linux group; its group admins (Admin > Group admins) are the lab
-admins. For each lab with at least one admin DARI keeps an LDAP group `labadm-<lab>` (gid
-90000–99999, members = the admins' Linux names); regular group names may not start with `labadm-`.
+admins. For each lab with at least one admin DARI keeps an LDAP group `labadm-<lab>` (gid from
+`LABADM_GID_RANGE`, default 90000–99999, members = the admins' Linux names); regular group names may not start with `labadm-`.
 A node that sees a lab also sees its `labadm-` group.
 
 - **nfssudo** (on compute nodes, lab admins only, no staff bypass): `nfssudo chown|chgrp|chmod|rm|takeover|fixperm [-R] …`

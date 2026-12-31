@@ -117,7 +117,7 @@ Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend 
 8. **CSRF**: every non-GET `/api/*` request needs header `X-DARI-CSRF: 1` and, if present, an
    `Origin` equal to `PUBLIC_URL`.
 9. **Labs**: lab = linux group, lab admins = `group_admins`. `labadm.rs` keeps LDAP posixGroups
-   `labadm-<lab>` (gid 90000–99999 in `linux_groups.labadm_gid`, memberUid = admins' Linux names) in
+   `labadm-<lab>` (gid from `LABADM_GID_RANGE`, default 90000–99999, in `linux_groups.labadm_gid`, memberUid = admins' Linux names) in
    sync on groupadmin changes, group rename/delete, user rename/removal/transfer, resync and serve
    start. Regular group names must not start with `labadm-`. Node ACLs show `labadm-<lab>` with
    `<lab>`. `servers.lab_group_id` = owner lab (compute; must be an allowed group) → node writes
@@ -274,7 +274,7 @@ caddy: `SITE_DOMAIN`, `SITE_ALIASES`, `CADDY_GLOBAL_OPTIONS`, `CADDY_TRUSTED_PRO
 ### LDAP layout
 - `ou=users` (`cn=<user>`, posixAccount + inetOrgPerson, uid/gid ≥ 70000), `ou=guests`
   (`cn=guest<N>`, inetOrgPerson only: VPN binds of guests, invisible to nodes), `ou=groups`
-  (posixGroup, `memberUid`; also `labadm-<lab>` with gid 90000–99999), `ou=nodes` (`cn=node-<server id>` service accounts),
+  (posixGroup, `memberUid`; also `labadm-<lab>` with a gid from `LABADM_GID_RANGE`), `ou=nodes` (`cn=node-<server id>` service accounts),
   `ou=policies` (`cn=default` ppolicy), `ou=sites` (`cn=site-<id>` replication accounts; not
   replicated, like `ou=guests`)
 - Limits: unlimited size for the peercred identities, `ou=nodes` and `ou=sites` (frontend default 500)
