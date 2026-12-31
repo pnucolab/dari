@@ -357,5 +357,18 @@
     "login.error_password_length": "비밀번호는 {{min}}자 이상 256자 이하여야 합니다.",
     "login.error_password_mismatch": "새 비밀번호가 일치하지 않습니다.",
     "accounts.ldap_user": "LDAP 계정 (리눅스 아이디)",
-    "servers.home_removal_days": "비활성 사용자 홈 삭제 (일, 0 = 안 함)"
+    "servers.home_removal_days": "비활성 사용자 홈 삭제 (일, 0 = 안 함)",
+    "menu.enroll": "설치 허용 IP",
+    "enroll.title": "설치 허용 IP",
+    "enroll.add": "범위 추가",
+    "enroll.edit": "범위 수정",
+    "enroll.range": "IP 범위",
+    "enroll.type": "서버 유형",
+    "enroll.type_compute": "컴퓨트 서버",
+    "enroll.type_desktop": "데스크톱",
+    "enroll.groups": "허용 그룹",
+    "enroll.enrolled": "등록된 서버",
+    "enroll.created": "추가일",
+    "enroll.delete_confirm": "{{range}} 범위를 삭제할까요?",
+    "enroll.error": "요청에 실패했습니다."
 }

@@ -143,5 +143,7 @@
     "error.missing_settings": "시스템 설정(기관명, 기본 그룹, 셸)을 입력하세요.",
     "error.account_locked": "로그인 실패가 반복되어 계정이 잠겼습니다. {{minutes}}분 후 다시 시도해주세요.",
     "error.invalid_ldap_user": "활성 상태의 리눅스 계정이 아닙니다.",
-    "error.ldap_password": "LDAP 계정에 연결된 계정은 포털에서 비밀번호를 바꿉니다."
+    "error.ldap_password": "LDAP 계정에 연결된 계정은 포털에서 비밀번호를 바꿉니다.",
+    "error.invalid_range": "IP 범위 형식이 올바르지 않습니다.",
+    "error.range_overlap": "다른 범위와 겹칩니다."
 }

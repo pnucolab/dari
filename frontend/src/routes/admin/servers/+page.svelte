@@ -290,6 +290,17 @@
             </Label>
             {/if}
         </div>
+        {#if serverModifying && isClient(addServerType)}
+        <div class="mb-3">
+            <Label class="w-full space-y-2">
+                <span>{i18n.t('admin.enroll.type')}</span>
+                <Select name="server_type" bind:value={addServerType}>
+                    <option value="compute">{i18n.t('admin.enroll.type_compute')}</option>
+                    <option value="desktop">{i18n.t('admin.enroll.type_desktop')}</option>
+                </Select>
+            </Label>
+        </div>
+        {/if}
         {#if isClient(addServerType)}
         <div class="mb-3">
             <Label class="w-full space-y-2">

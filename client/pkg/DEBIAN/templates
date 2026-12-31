@@ -1,13 +1,14 @@
 Template: dari-client/api_url
 Type: string
-Description: DARI API URL
- The URL of the DARI API, e.g. https://dari.example.com/api (HTTPS only).
+Description: DARI server
+ The DARI server's address (e.g. dari.example.com) or its API URL (https://dari.example.com/api).
 
 Template: dari-client/api_key
 Type: password
 Description: API key for this server
  The API key shown once when the server was registered (or its key rotated) in the DARI admin
- panel (Admin > Servers). Leave empty to keep the key that is already installed.
+ panel (Admin > Servers). Leave empty to keep the installed key or, without one, to enroll
+ automatically (this server's address must be in an enrollment range of DARI).
 
 Template: dari-client/ldap_uri
 Type: string

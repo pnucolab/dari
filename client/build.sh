@@ -30,20 +30,3 @@ chmod 755 "$stage"/pkg/DEBIAN/{config,preinst,postinst,prerm,postrm} "$stage/pkg
 
 dpkg-deb --root-owner-group --build "$stage/pkg" "dari-client_${version}_${arch}.deb"
 echo "Built: dari-client_${version}_${arch}.deb"
-
-# Transitional dari-compute-node: upgrading it (instead of removing it) moves an installed
-# dari-compute-node to dari-client without running its removal scripts.
-mkdir -p "$stage/compat/DEBIAN"
-cat > "$stage/compat/DEBIAN/control" <<CONTROL
-Package: dari-compute-node
-Version: ${version}
-Architecture: all
-Maintainer: $(sed -n 's/^Maintainer: //p' "$stage/pkg/DEBIAN/control")
-Depends: dari-client (>= ${version})
-Section: oldlibs
-Priority: optional
-Description: transitional package for dari-client
- dari-compute-node was renamed to dari-client. This package can be removed.
-CONTROL
-dpkg-deb --root-owner-group --build "$stage/compat" "dari-compute-node_${version}_all.deb"
-echo "Built: dari-compute-node_${version}_all.deb"

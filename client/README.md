@@ -51,26 +51,33 @@ Storage servers use the companion package [`dari-storage-node`](../storage-node/
 ## Installation
 
 ```bash
-sudo apt install ./dari-client_2.3.0_amd64.deb
+sudo apt install ./dari-client_2.6.0_amd64.deb
 ```
 
-Upgrading a server that has `dari-compute-node` (< 2.3.0): install both packages built by
-`build.sh` together, so the old package is upgraded to the empty transitional package instead of
-being removed (its removal scripts would undo the LDAP and autofs setup):
+A server still on `dari-compute-node` < 2.3.0 is upgraded through 2.5.x first (its transitional
+`dari-compute-node` package is no longer built since 2.6.0; once 2.3.0 or later is installed,
+`sudo apt remove dari-compute-node` removes the empty package).
+`/etc/dari/compute-node.conf` is moved to `/etc/dari/client.conf`.
+
+**Automatic enrollment.** With the server's address in an enrollment range of DARI (Admin >
+Enrollment IPs: a CIDR, `first-last` or one address, with the server type, allowed groups and owner
+lab the server gets), the only question is the DARI server's address; leave the API key empty and
+the package registers the server (`dari-node enroll`: the key is generated on the server, DARI gets
+its SHA-256; the address is the one DARI's proxies report, so it cannot be claimed by a header).
+A server registered by an admin is never taken over; one enrolled this way may enroll again
+(reinstall) from the same address. Unattended:
 
 ```bash
-sudo apt install ./dari-client_2.3.0_amd64.deb ./dari-compute-node_2.3.0_all.deb
-sudo apt remove dari-compute-node   # optional, afterwards
+echo "dari-client dari-client/api_url string dari.example.com" | sudo debconf-set-selections
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ./dari-client_2.6.0_amd64.deb
 ```
-
-`/etc/dari/compute-node.conf` is moved to `/etc/dari/client.conf`.
 
 debconf asks for:
 
 | question | meaning |
 |---|---|
-| `api_url` | DARI API URL, e.g. `https://dari.example.com/api` (HTTPS only) |
-| `api_key` | the node's API key (stored in `/etc/dari/api-key`, mode 0600; not kept in debconf) |
+| `api_url` | the DARI server (`dari.example.com`) or its API URL (`https://dari.example.com/api`) |
+| `api_key` | the node's API key (stored in `/etc/dari/api-key`, mode 0600; not kept in debconf); empty = enroll automatically |
 | `ldap_uri` | optional override: space-separated `ldaps://host[:port]` URIs, tried in order (default: the URIs announced by DARI) |
 | `allsmi_port` | all-smi API port (default 9100) |
 

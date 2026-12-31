@@ -3,6 +3,7 @@
 pub mod admin;
 pub mod auth;
 pub mod common;
+pub mod enroll;
 pub mod groupoauth;
 pub mod groups;
 pub mod lab;
@@ -56,6 +57,7 @@ pub fn public_router(state: Shared) -> Router {
         .route("/node/ldap-credential", post(servers::node_ldap_credential))
         .route("/node/wireguard", post(servers::node_wireguard))
         .route("/node/client-cert", post(servers::node_client_cert))
+        .route("/node/enroll", post(enroll::enroll))
         .route("/node/logins", post(servers::node_logins))
         .route("/storage/config", get(servers::storage_config))
         .route("/site/config", get(sites::site_config))
@@ -104,6 +106,7 @@ pub fn admin_router(state: Shared) -> Router {
         .route("/user", axum::routing::patch(users::patch_user).delete(users::delete_user))
         .route("/guest", post(users::guest))
         .route("/transfer", post(users::transfer))
+        .route("/enroll-ranges", get(enroll::list).post(enroll::save).delete(enroll::delete))
         .route("/groupadmins", get(users::groupadmins))
         .route("/groupadmin", post(users::set_groupadmin).delete(users::delete_groupadmin))
         .route("/groups", get(groups::groups))

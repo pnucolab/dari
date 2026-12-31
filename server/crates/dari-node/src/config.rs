@@ -114,6 +114,15 @@ pub fn detect_role(explicit: Option<Role>) -> anyhow::Result<Role> {
 }
 
 pub fn load(role: Role) -> anyhow::Result<NodeConfig> {
+    load_with(role, true)
+}
+
+/// The configuration without the API key (`dari-node enroll`, before there is one).
+pub fn load_unkeyed(role: Role) -> anyhow::Result<NodeConfig> {
+    load_with(role, false)
+}
+
+fn load_with(role: Role, keyed: bool) -> anyhow::Result<NodeConfig> {
     let conf_path = role.conf_path();
     let text =
         std::fs::read_to_string(conf_path).with_context(|| format!("reading {conf_path}"))?;
@@ -128,12 +137,17 @@ pub fn load(role: Role) -> anyhow::Result<NodeConfig> {
     if !valid_api_url(&api_url) {
         bail!("invalid api_url in {conf_path}");
     }
-    let key =
-        std::fs::read_to_string(API_KEY_FILE).with_context(|| format!("reading {API_KEY_FILE}"))?;
-    let api_key = key.lines().next().unwrap_or("").trim().to_string();
-    if !valid_api_key(&api_key) {
-        bail!("invalid API key in {API_KEY_FILE}");
-    }
+    let api_key = if keyed {
+        let key = std::fs::read_to_string(API_KEY_FILE)
+            .with_context(|| format!("reading {API_KEY_FILE}"))?;
+        let api_key = key.lines().next().unwrap_or("").trim().to_string();
+        if !valid_api_key(&api_key) {
+            bail!("invalid API key in {API_KEY_FILE}");
+        }
+        api_key
+    } else {
+        String::new()
+    };
     let tls_groups = conf
         .get("tls_groups")
         .map(|g| {

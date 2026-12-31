@@ -16,11 +16,8 @@ if [ -f "$CONF" ]; then
 fi
 
 db_input high dari-client/api_url || true
-if [ -s /etc/dari/api-key ]; then
-    db_input medium dari-client/api_key || true
-else
-    db_input high dari-client/api_key || true
-fi
+# without a key the server enrolls itself (enrollment ranges in DARI): asked only at medium priority
+db_input medium dari-client/api_key || true
 db_input low dari-client/ldap_uri || true
 db_input low dari-client/allsmi_port || true
 if [ "$1" = reconfigure ] || [ -n "${DEBCONF_RECONFIGURE:-}" ]; then

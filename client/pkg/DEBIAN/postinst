@@ -21,6 +21,11 @@ case "$1" in
         # libldap without post-quantum TLS (OpenSSL < 3.5, GnuTLS): node-sync uses dari-ldap-relay
 
         db_get dari-client/api_url; API_URL="$RET"
+        # a bare address (host name) stands for https://<address>/api
+        API_URL=${API_URL%/}
+        if [ -n "$API_URL" ] && [[ "$API_URL" != *://* ]]; then
+            API_URL="https://$API_URL/api"
+        fi
         db_get dari-client/api_key; API_KEY="$RET"
         db_get dari-client/ldap_uri; LDAP_URI="$RET"
         db_get dari-client/allsmi_port; ALLSMI_PORT="$RET"
@@ -87,6 +92,15 @@ allsmi_port = ${ALLSMI_PORT:-9100}
 CONF
         chmod 644 "$CONF.tmp"
         mv "$CONF.tmp" "$CONF"
+
+        # no API key: enroll this server (works from an address in an enrollment range of DARI)
+        if [ -n "$API_URL" ] && [ ! -s "$KEY_FILE" ]; then
+            if ! /usr/lib/dari/dari-node enroll; then
+                echo "$PKG_NAME: could not enroll this server with DARI (see above); install again with its API key" >&2
+                echo "$PKG_NAME: (preseed dari-client/api_key) or after adding an enrollment range for this address." >&2
+                exit 1
+            fi
+        fi
 
         # nsswitch: look up passwd/group in LDAP after the local files
         [ -f "$NSSWITCH_BACKUP" ] || cp /etc/nsswitch.conf "$NSSWITCH_BACKUP"

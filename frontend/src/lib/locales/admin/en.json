@@ -357,5 +357,18 @@
     "login.error_password_length": "The password must be {{min}} to 256 characters long.",
     "login.error_password_mismatch": "The new passwords do not match.",
     "accounts.ldap_user": "LDAP account (Linux user name)",
-    "servers.home_removal_days": "Remove homes of deactivated users (days, 0 = never)"
+    "servers.home_removal_days": "Remove homes of deactivated users (days, 0 = never)",
+    "menu.enroll": "Enrollment IPs",
+    "enroll.title": "Enrollment IPs",
+    "enroll.add": "Add range",
+    "enroll.edit": "Edit range",
+    "enroll.range": "IP range",
+    "enroll.type": "Server type",
+    "enroll.type_compute": "Compute server",
+    "enroll.type_desktop": "Desktop",
+    "enroll.groups": "Allowed groups",
+    "enroll.enrolled": "Enrolled servers",
+    "enroll.created": "Added",
+    "enroll.delete_confirm": "Delete the range {{range}}?",
+    "enroll.error": "The request failed."
 }

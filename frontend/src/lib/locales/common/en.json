@@ -143,5 +143,7 @@
     "error.missing_settings": "Enter the system settings (institution name, default group, shell).",
     "error.account_locked": "The account is locked after repeated failed logins. Try again in {{minutes}} minute(s).",
     "error.invalid_ldap_user": "Not an active Linux account.",
-    "error.ldap_password": "A linked account changes its password in the portal."
+    "error.ldap_password": "A linked account changes its password in the portal.",
+    "error.invalid_range": "Invalid IP range.",
+    "error.range_overlap": "Overlaps another range."
 }

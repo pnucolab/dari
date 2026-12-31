@@ -40,6 +40,7 @@
         <SidebarItem href="/admin/groups" icon="users-group" label={i18n.t('common.group_manage')} />
         <SidebarItem href="/admin/sites" icon="building" label={i18n.t('admin.menu.sites')} />
         <SidebarItem href="/admin/servers" icon="server" label={i18n.t('admin.menu.servers')} />
+        <SidebarItem href="/admin/enroll" icon="server" label={i18n.t('admin.menu.enroll')} />
         <SidebarItem href="/admin/nfsshares" icon="folder" label={i18n.t('admin.menu.nfsshares')} />
         <SidebarItem href="/admin/packages" icon="archive" label={i18n.t('admin.menu.packages')} />
         <SidebarItem href="/admin/oauth" icon="key" label={i18n.t('admin.menu.oauth')} />

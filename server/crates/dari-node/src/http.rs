@@ -120,8 +120,9 @@ impl Api {
     }
 
     async fn send(&self, req: reqwest::RequestBuilder) -> anyhow::Result<Resp> {
+        // no key yet: enrollment
+        let req = if self.key.is_empty() { req } else { req.bearer_auth(&self.key) };
         let resp = req
-            .bearer_auth(&self.key)
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await

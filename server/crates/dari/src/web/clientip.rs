@@ -20,7 +20,9 @@ impl TrustedProxies {
         }
     }
 
-    /// Resolve TRUSTED_PROXIES entries (CIDRs, IPs or host names) now and every 5 minutes.
+    /// Resolve TRUSTED_PROXIES entries (CIDRs, IPs or host names) now and every 10 seconds: a
+    /// recreated proxy container gets a new address, and until then every client would appear as
+    /// the proxy (rate limits, audit addresses, enrollment ranges).
     pub fn spawn_refresh(&self, entries: Vec<String>) {
         let this = self.clone();
         tokio::spawn(async move {
@@ -29,7 +31,7 @@ impl TrustedProxies {
                 if !nets.is_empty() {
                     this.set(nets);
                 }
-                tokio::time::sleep(Duration::from_secs(300)).await;
+                tokio::time::sleep(Duration::from_secs(10)).await;
             }
         });
     }

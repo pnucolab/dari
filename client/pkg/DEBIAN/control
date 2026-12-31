@@ -1,5 +1,5 @@
 Package: dari-client
-Version: 2.5.1
+Version: 2.6.0
 Architecture: amd64
 Maintainer: DARI Admin <admin@dari.com>
 Pre-Depends: debconf
