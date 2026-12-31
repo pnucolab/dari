@@ -139,6 +139,9 @@ read -r TCP_CIDR TCP_NET TCP_POOL_FIRST TCP_POOL_LAST < <(half 1)
 # --- client profile ---------------------------------------------------------------------------
 if [ -n "${SITE_DOMAIN:-}" ]; then
     log "writing client profile $PROFILE"
+    # the client offers the server's (post-quantum) key exchange groups: some clients (OpenVPN
+    # Connect) offer only classical groups unless the profile names them
+    TLS_GROUPS=$(sed -n "s/^tls-groups //p" /etc/openvpn/server.conf)
     REMOTES=""
     [ "$VPN_UDP_PORT" = off ] || REMOTES+="remote ${SITE_DOMAIN} ${VPN_UDP_PORT} udp"$'\n'
     [ "$VPN_TCP_PORT" = off ] || REMOTES+="remote ${SITE_DOMAIN} ${VPN_TCP_PORT} tcp"$'\n'
@@ -158,6 +161,7 @@ push-peer-info
 remote-cert-tls server
 verify-x509-name server name
 tls-version-min 1.3
+${TLS_GROUPS:+tls-groups $TLS_GROUPS}
 data-ciphers AES-256-GCM:CHACHA20-POLY1305
 verb 3
 auth-user-pass
