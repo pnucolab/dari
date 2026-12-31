@@ -424,17 +424,49 @@ pub struct EmailSendP {
     subject: Option<String>,
     #[serde(default)]
     body: Option<String>,
+    /// only the members of these groups (names; group admins: their groups, default all of them)
+    #[serde(default, deserialize_with = "crate::web::params::lenient::opt_csv")]
+    groups: Option<Vec<String>>,
 }
 
-pub async fn emailsend(State(st): State<Shared>, _a: Admin, Params(p): Params<EmailSendP>) -> ApiResult<Json<Value>> {
+pub async fn emailsend(State(st): State<Shared>, viewer: crate::web::admin::Viewer, Params(p): Params<EmailSendP>) -> ApiResult<Json<Value>> {
     let subject = single_line(p.subject.as_deref().unwrap_or_default().trim());
     let body = p.body.unwrap_or_default();
     if subject.is_empty() || body.is_empty() {
         return Err(ApiError::bad("missing_fields"));
     }
-    let recipients: Vec<String> = sqlx::query_scalar("SELECT email FROM users WHERE is_active AND email <> '' ORDER BY id")
-        .fetch_all(&st.pool)
-        .await?;
+    let names = p.groups.unwrap_or_default();
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM linux_groups WHERE name = ANY($1)").bind(&names).fetch_all(&st.pool).await?;
+    if ids.len() != names.len() {
+        return Err(ApiError::bad("unknown_group"));
+    }
+    let scope: Option<Vec<i64>> = match &viewer {
+        crate::web::admin::Viewer::Admin => (!ids.is_empty()).then_some(ids),
+        crate::web::admin::Viewer::User(s) => {
+            let mine: Vec<i64> = if s.user.is_groupadmin {
+                sqlx::query_scalar("SELECT group_id FROM group_admins WHERE user_id = $1").bind(s.user.id).fetch_all(&st.pool).await?
+            } else {
+                vec![]
+            };
+            if mine.is_empty() || ids.iter().any(|g| !mine.contains(g)) {
+                return Err(ApiError::forbidden());
+            }
+            Some(if ids.is_empty() { mine } else { ids })
+        }
+    };
+    // members: primary group or supplementary membership
+    let recipients: Vec<String> = sqlx::query_scalar(
+        "SELECT u.email FROM users u
+         WHERE u.is_active AND u.email <> ''
+           AND ($1::bigint[] IS NULL OR EXISTS (
+                 SELECT 1 FROM linux_accounts l WHERE l.user_id = u.id
+                   AND (l.group_id = ANY($1)
+                        OR EXISTS (SELECT 1 FROM linux_group_members m WHERE m.username = l.username AND m.group_id = ANY($1)))))
+         ORDER BY u.id",
+    )
+    .bind(scope)
+    .fetch_all(&st.pool)
+    .await?;
     let mut tx = st.pool.begin().await?;
     for to in &recipients {
         mail::enqueue(&mut *tx, &st.keys, to, &subject, &body).await?;

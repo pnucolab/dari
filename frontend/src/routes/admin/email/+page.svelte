@@ -11,8 +11,10 @@
         Select,
         Textarea,
     } from '#lib/components/ui/index.js';
+    import GroupSelector from '#lib/components/GroupSelector.svelte';
+    import { onMount } from 'svelte';
     import { get } from '#lib/translations.js';
-    import { post } from '#lib/api.js';
+    import { get as apiGet, post } from '#lib/api.js';
     import { errorText } from '#lib/errors.js';
 
     let { data } = $props();
@@ -116,7 +118,18 @@
         }
     }
 
-    // send the email to all active users
+    let superuser = $derived(data.admin?.is_superuser === true);
+    let groupRole = $derived(data.admin?.role === 'group');
+    /** @type {any[]} */
+    let allGroups = $state([]);
+    /** @type {string[]} empty: every active user (group admins: all their groups) */
+    let mailGroups = $state([]);
+    onMount(async () => {
+        const r = await apiGet('groups');
+        if (r.ok && Array.isArray(r.data)) allGroups = r.data;
+    });
+
+    // send the email to the members of the chosen groups (none chosen: everyone in scope)
     let mailBusy = $state(false);
     /** @type {null | { ok: boolean, message: string }} */
     let mailResult = $state(null);
@@ -127,10 +140,10 @@
         const formdata = new FormData(form);
         mailBusy = true;
         mailResult = null;
-        const response = await post('emailsend', { subject: formdata.get('subject'), body: formdata.get('body') });
+        const response = await post('emailsend', { subject: formdata.get('subject'), body: formdata.get('body'), groups: mailGroups.join(',') });
         mailBusy = false;
         if (response.ok) {
-            mailResult = { ok: true, message: i18n.t('admin.email.sent') };
+            mailResult = { ok: true, message: `${i18n.t('admin.email.sent')} (${response.data?.recipients ?? 0})` };
             form.reset();
         } else {
             mailResult = { ok: false, message: errorText(i18n, response.data?.error, 'admin.email.failed', response.status) };
@@ -236,10 +249,17 @@
     <Card size="xl" class="p-4 sm:p-6 text-gray-500">
         <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
             <h5 class="text-2xl font-bold tracking-tight text-gray-900">{i18n.t('admin.email.title')}</h5>
+            {#if superuser}
             <Button color="alternative" size="sm" onclick={openSmtp}>{i18n.t('admin.smtp.open')}</Button>
+            {/if}
         </div>
         <form onsubmit={sendMail} class="w-full">
             <div class="grid gap-6 mb-6">
+                <div class="grid gap-2">
+                    <Label>{i18n.t('admin.email.recipients')}</Label>
+                    <GroupSelector groups={allGroups} bind:selected={mailGroups} />
+                    <span class="text-xs text-gray-500">{mailGroups.length ? mailGroups.join(', ') : (groupRole ? allGroups.map(g => g.name).join(', ') : i18n.t('common.all'))}</span>
+                </div>
                 <div class="grid gap-2">
                     <Label for="email_subject">{i18n.t('admin.email.subject')}</Label>
                     <Input type="text" id="email_subject" name="subject" required />

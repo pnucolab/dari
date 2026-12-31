@@ -146,5 +146,7 @@
     "error.ldap_password": "A linked account changes its password in the portal.",
     "error.invalid_range": "Invalid IP range.",
     "error.range_overlap": "Overlaps another range.",
-    "error.terminal_required": "Admin accounts sign in only from a designated admin terminal."
+    "error.terminal_required": "Admin accounts sign in only from a designated admin terminal.",
+    "error.lab_required": "Select the owner group.",
+    "error.servers_required": "Select at least one server."
 }

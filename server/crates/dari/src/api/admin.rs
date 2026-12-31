@@ -922,10 +922,23 @@ pub fn csv_field(s: &str) -> String {
 
 pub async fn access_logs(
     State(st): State<Shared>,
-    Admin(me): Admin,
+    AnyAdmin(me): AnyAdmin,
     ClientIp(ip): ClientIp,
     Params(p): Params<AccessLogP>,
 ) -> ApiResult<Response> {
+    // group admins: the logins on the servers their groups own
+    let labs: Option<Vec<i64>> = if me.role == adm::ROLE_GROUP {
+        Some(
+            sqlx::query_scalar(
+                "SELECT ga.group_id FROM group_admins ga JOIN linux_accounts l ON l.user_id = ga.user_id WHERE l.username = $1",
+            )
+            .bind(me.ldap_user.as_deref().unwrap_or_default())
+            .fetch_all(&st.pool)
+            .await?,
+        )
+    } else {
+        None
+    };
     let from = day_start(p.from.as_deref().unwrap_or_default(), false)?;
     let to = day_start(p.to.as_deref().unwrap_or_default(), true)?;
     let service = p.service.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
@@ -953,6 +966,7 @@ pub async fn access_logs(
                 OR ($5::inet IS NOT NULL AND l.ip = $5::inet))
            AND (NOT $6 OR l.failure)
            AND ($7::bigint IS NULL OR l.id < $7)
+           AND ($9::bigint[] IS NULL OR l.server_id IN (SELECT id FROM servers WHERE lab_group_id = ANY($9)))
          ORDER BY l.id DESC LIMIT $8",
     )
     .bind(from)
@@ -963,6 +977,7 @@ pub async fn access_logs(
     .bind(failures)
     .bind(if csv { None } else { p.cursor })
     .bind(limit + 1)
+    .bind(labs)
     .fetch_all(&st.pool)
     .await?;
     let mut rows = rows;

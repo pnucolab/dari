@@ -1,0 +1,299 @@
+<script>
+    import {
+        Card,
+        Table,
+        TableHead,
+        TableHeadCell,
+        TableBody,
+        TableBodyRow,
+        TableBodyCell,
+        Modal,
+        Label,
+        Input,
+        Button,
+        Alert,
+        Select,
+        Icon,
+    } from '#lib/components/ui/index.js';
+    import GroupSelector from '#lib/components/GroupSelector.svelte';
+    import MultiSelect from '#lib/components/MultiSelect.svelte';
+    import { get } from '#lib/translations.js';
+    import { get as apiGet, post, del, qs, toObject } from '#lib/api.js';
+    import { errorText } from '#lib/errors.js';
+    import { validPath } from '#lib/utils.js';
+
+    import { onMount, onDestroy } from 'svelte';
+
+    const i18n = get();
+
+    let shares = $state(null);
+    let servers = $state(null);
+    let allGroups = $state([]);
+    let dariHomeServer = $state(null);
+    let homeRoot = $state('/dari-home');
+    let homeRootSaving = $state(false);
+    /** @type {string | null} */
+    let homeRootError = $state(null);
+    let homeRootSaved = $state(false);
+    let refreshInterval;
+    /** @type {string | null} translated error message */
+    let formError = $state(null);
+
+    let selectedAllowedServers = $state([]);
+    let selectedAllowedGroups = $state([]);
+
+    onMount(() => {
+        refreshShares();
+        refreshServers();
+        refreshGroups();
+        refreshDariHome();
+        refreshInterval = setInterval(refreshShares, 5000);
+    });
+
+    onDestroy(() => {
+        if (refreshInterval) clearInterval(refreshInterval);
+    });
+
+    async function refreshShares() {
+        const response = await apiGet('nfsshares');
+        if (response.ok) shares = response.data;
+    }
+
+    async function refreshServers() {
+        const response = await apiGet('servers');
+        if (response.ok) servers = response.data;
+    }
+
+    async function refreshGroups() {
+        const response = await apiGet('groups');
+        if (response.ok) allGroups = response.data;
+    }
+
+    async function refreshDariHome() {
+        const response = await apiGet('dari-home-server');
+        if (response.ok) {
+            dariHomeServer = response.data?.server_pk ?? null;
+            homeRoot = response.data?.home_root || '/dari-home';
+        }
+    }
+
+    async function saveHomeRoot(event) {
+        event.preventDefault();
+        homeRootError = null;
+        homeRootSaved = false;
+        const root = homeRoot.trim();
+        if (!validPath(root)) {
+            homeRootError = i18n.t('admin.nfs.error_path');
+            return;
+        }
+        homeRootSaving = true;
+        // the endpoint also sets the home server: send the current one so that it is kept
+        const response = await post('dari-home-server', { server_pk: dariHomeServer, home_root: root });
+        homeRootSaving = false;
+        if (!response.ok) {
+            homeRootError = errorText(i18n, response.data?.error, 'admin.nfs.error', response.status);
+        } else {
+            homeRootSaved = true;
+        }
+        refreshDariHome();
+    }
+
+    async function deleteShare(pk) {
+        await del(`nfsshare${qs({ pk })}`);
+        refreshShares();
+    }
+
+    async function setDariHome(event) {
+        const value = event.target.value;
+        // "none" has no API call: the setting can only be moved to another storage server
+        if (value !== '') {
+            await post('dari-home-server', { server_pk: Number(value) });
+        }
+        refreshDariHome();
+    }
+
+    let shareModal = $state(false);
+
+    function openShareModal() {
+        formError = null;
+        selectedAllowedServers = [];
+        selectedAllowedGroups = [];
+        shareModal = true;
+    }
+
+    async function handleSubmit(event) {
+        event.preventDefault();
+        formError = null;
+        const f = toObject(new FormData(event.currentTarget));
+        const name = String(f.name ?? '').trim();
+        const export_path = String(f.export_path ?? '').trim();
+        const mount_point = String(f.mount_point ?? '').trim();
+
+        if (!name || !f.server_ip) {
+            formError = i18n.t('admin.nfs.error_required');
+            return;
+        }
+        if (!validPath(export_path) || !validPath(mount_point)) {
+            formError = i18n.t('admin.nfs.error_path');
+            return;
+        }
+
+        const response = await post('nfsshare', {
+            name,
+            server_ip: f.server_ip,
+            export_path,
+            mount_point,
+            allowed_groups: selectedAllowedGroups.join(', '),
+            allowed_servers: selectedAllowedServers.join(', '),
+        });
+        if (!response.ok) {
+            formError = errorText(i18n, response.data?.error, 'admin.nfs.error', response.status);
+            return;
+        }
+        shareModal = false;
+        refreshShares();
+    }
+
+    let computeServers = $derived(servers ? servers.filter(s => s.server_type === 'compute' || s.server_type === 'desktop') : []);
+    let storageServers = $derived(servers ? servers.filter(s => s.server_type === 'storage') : []);
+    let computeServerItems = $derived(computeServers.map(s => ({ name: `${s.domainname} (${s.ip})`, value: s.domainname })));
+</script>
+
+<Modal bind:open={shareModal} size="md" autoclose={false} class="w-full">
+    <form id="share-form" class="space-y-4" onsubmit={handleSubmit}>
+        <h3 class="mb-4 text-xl font-medium text-gray-900 dark:text-white">{i18n.t('admin.nfs.add_title')}</h3>
+        <div class="flex gap-3 mb-3">
+            <Label class="w-full space-y-2">
+                <span>{i18n.t('user.name')}</span>
+                <Input type="text" name="name" placeholder="shared-data" />
+            </Label>
+            <Label class="w-full space-y-2">
+                <span>{i18n.t('admin.nfs.storage_server')}</span>
+                <Select name="server_ip">
+                    <option value="" disabled selected>{i18n.t('admin.nfs.select_server')}</option>
+                    {#each storageServers as srv}
+                    <option value={srv.ip}>{srv.domainname} ({srv.ip})</option>
+                    {/each}
+                </Select>
+            </Label>
+        </div>
+        <div class="flex gap-3 mb-3">
+            <Label class="w-full space-y-2">
+                <span>{i18n.t('admin.nfs.export_path')}</span>
+                <Input type="text" name="export_path" placeholder="/export/data" />
+            </Label>
+            <Label class="w-full space-y-2">
+                <span>{i18n.t('admin.nfs.mount_point')}</span>
+                <Input type="text" name="mount_point" placeholder="/mnt/data" />
+            </Label>
+        </div>
+        <div class="mb-3">
+            <Label class="w-full space-y-2">
+                <span>{i18n.t('admin.allowed_groups_hint')}</span>
+                <GroupSelector groups={allGroups} bind:selected={selectedAllowedGroups} />
+            </Label>
+        </div>
+        <div class="mb-5">
+            <Label class="space-y-2">
+                <span>{i18n.t('admin.nfs.allowed_servers_hint')}</span>
+            </Label>
+            <div class="mt-2">
+                <MultiSelect
+                    items={computeServerItems}
+                    bind:selected={selectedAllowedServers}
+                    labelKey="name"
+                    valueKey="value"
+                    placeholder={i18n.t('admin.nfs.search_server')}
+                    emptyText={i18n.t('admin.servers.no_compute')}
+                />
+            </div>
+            <p class="mt-3 text-sm text-gray-500">{i18n.t('admin.nfs.path_hint')}</p>
+            {#if formError}
+            {#key formError}
+            <Alert color="red" class="mt-3" dismissable>{formError}</Alert>
+            {/key}
+            {/if}
+        </div>
+    </form>
+    {#snippet footer()}
+        <Button color="blue" type="submit" form="share-form">{i18n.t('common.add')}</Button>
+        <Button color="alternative" onclick={() => shareModal = false}>{i18n.t('common.cancel')}</Button>
+    {/snippet}
+</Modal>
+
+<div class="grid grid-cols-1 gap-4 p-4 w-full">
+    <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
+        <div class="flex justify-between items-center mb-5">
+            <h5 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{i18n.t('admin.nfs.home_title')}</h5>
+        </div>
+        <div class="flex items-center gap-3">
+            <Label class="space-y-2 w-full max-w-md">
+                <span>{i18n.t('admin.nfs.home_server')}</span>
+                <Select onchange={setDariHome} value={dariHomeServer || ''}>
+                    <option value="">{i18n.t('admin.nfs.none')}</option>
+                    {#each storageServers as srv}
+                    <option value={srv.pk}>{srv.domainname} ({srv.ip})</option>
+                    {/each}
+                </Select>
+            </Label>
+        </div>
+        <form class="mt-4 flex flex-wrap items-end gap-3" onsubmit={saveHomeRoot}>
+            <Label class="space-y-2 w-full max-w-md">
+                <span>{i18n.t('admin.nfs.home_root')}</span>
+                <Input type="text" name="home_root" bind:value={homeRoot} placeholder="/dari-home" />
+            </Label>
+            <Button type="submit" color="blue" disabled={homeRootSaving}>{i18n.t('common.save')}</Button>
+        </form>
+        <p class="mt-2 text-sm text-gray-500">{i18n.t('admin.nfs.home_root_hint')}</p>
+        {#if homeRootError}
+        {#key homeRootError}
+        <Alert color="red" class="mt-3" dismissable>{homeRootError}</Alert>
+        {/key}
+        {/if}
+        {#if homeRootSaved}
+        <Alert color="green" class="mt-3" dismissable onclose={() => homeRootSaved = false}>{i18n.t('admin.settings.saved')}</Alert>
+        {/if}
+    </Card>
+    <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
+        <div class="flex justify-between">
+            <h5 class="mb-5 text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{i18n.t('admin.nfs.title')}</h5>
+            <Button class="h-10 w-10" size="xs" color="blue" onclick={openShareModal}><Icon name="plus" /></Button>
+        </div>
+        <Table class="text-center">
+            <TableHead>
+                <TableHeadCell>{i18n.t('user.name')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.nfs.server_ip')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.nfs.export_path')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.nfs.mount_point')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.allowed_groups')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.nfs.allowed_servers')}</TableHeadCell>
+                <TableHeadCell width="100px">{i18n.t('common.actions')}</TableHeadCell>
+            </TableHead>
+            <TableBody class="divide-y">
+                {#if !shares}
+                <TableBodyRow>
+                    <TableBodyCell colspan="7" class="text-center">{i18n.t('admin.nfs.loading')}</TableBodyCell>
+                </TableBodyRow>
+                {:else if shares.length === 0}
+                <TableBodyRow>
+                    <TableBodyCell colspan="7" class="text-center">{i18n.t('admin.nfs.no_shares')}</TableBodyCell>
+                </TableBodyRow>
+                {:else}
+                {#each shares as share}
+                <TableBodyRow>
+                    <TableBodyCell>{share.name}</TableBodyCell>
+                    <TableBodyCell>{share.server_ip}</TableBodyCell>
+                    <TableBodyCell><code>{share.export_path}</code></TableBodyCell>
+                    <TableBodyCell><code>{share.mount_point}</code></TableBodyCell>
+                    <TableBodyCell>{share.allowed_groups && share.allowed_groups.length > 0 ? share.allowed_groups.join(', ') : i18n.t('common.all')}</TableBodyCell>
+                    <TableBodyCell>{share.allowed_servers && share.allowed_servers.length > 0 ? share.allowed_servers.join(', ') : i18n.t('common.all')}</TableBodyCell>
+                    <TableBodyCell>
+                        <Button size="sm" color="alternative" class="border-0" onclick={() => deleteShare(share.pk)}><Icon name="trash-bin" class="w-4 h-4" /></Button>
+                    </TableBodyCell>
+                </TableBodyRow>
+                {/each}
+                {/if}
+            </TableBody>
+        </Table>
+    </Card>
+</div>

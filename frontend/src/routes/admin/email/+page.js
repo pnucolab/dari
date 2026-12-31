@@ -7,8 +7,9 @@ export async function load({ parent, depends }) {
     const data = await parent();
 
     // current SMTP settings for the "SMTP settings" modal (the password is never returned)
-    const response = await get('smtp');
-    const smtp = response.ok && response.status === 200 ? response.data : null;
+    // SMTP settings: superusers only
+    const response = data.admin?.is_superuser ? await get('smtp') : null;
+    const smtp = response && response.ok && response.status === 200 ? response.data : null;
 
     return {
         smtp,

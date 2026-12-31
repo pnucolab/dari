@@ -130,6 +130,10 @@ pub fn admin_router(state: Shared) -> Router {
         .route("/package-requests/servers", get(lab::servers))
         .route("/package-requests/decide", post(lab::decide))
         .route("/lab/mine", get(lab::mine))
+        .route("/lab/servers", get(servers::lab_servers))
+        .route("/lab/servers/stats", get(servers::lab_servers_stats))
+        .route("/lab/server", post(servers::lab_save_server).delete(servers::lab_delete_server))
+        .route("/lab/server/rotate-key", post(servers::lab_rotate_key))
         .route("/group/oauth", get(groupoauth::list).put(groupoauth::update).delete(groupoauth::block))
         .layer(DefaultBodyLimit::max(SMALL_BODY))
         .with_state(state);

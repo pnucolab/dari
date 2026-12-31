@@ -24,7 +24,8 @@ use crate::validate::{
     labadm_name, parse_ip,
 };
 use crate::web::params::{Params, lenient};
-use crate::web::session::{Admin, Authed, Superuser};
+use crate::web::admin::Viewer;
+use crate::web::session::{Admin, Authed, CurrentUser, Superuser};
 
 
 async fn group_names_by_server(conn: &mut PgConnection) -> sqlx::Result<HashMap<i64, Vec<String>>> {
@@ -84,6 +85,11 @@ struct AdminServerRow {
 }
 
 pub async fn servers(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Vec<ServerOut>>> {
+    list_servers(&st, None).await
+}
+
+/// `labs`: only the servers owned by these groups (a group admin's own servers).
+async fn list_servers(st: &Shared, labs: Option<&[i64]>) -> ApiResult<Json<Vec<ServerOut>>> {
     let mut conn = st.pool.acquire().await?;
     let groups = group_names_by_server(&mut conn).await?;
     let rows: Vec<AdminServerRow> = sqlx::query_as(
@@ -91,8 +97,10 @@ pub async fn servers(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Vec<
                 v.site_id, s.name AS site_name, v.nfs_ip, v.lab_group_id, g.name AS lab_group, v.scratch_dir,
                 v.scratch_purge_days, v.home_removal_days
          FROM servers v LEFT JOIN sites s ON s.id = v.site_id LEFT JOIN linux_groups g ON g.id = v.lab_group_id
+         WHERE $1::bigint[] IS NULL OR v.lab_group_id = ANY($1)
          ORDER BY v.id",
     )
+    .bind(labs)
     .fetch_all(&mut *conn)
     .await?;
     Ok(Json(
@@ -128,11 +136,18 @@ fn host_port(ip: IpAddr, port: u16) -> String {
 }
 
 pub async fn servers_stats(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Value>> {
+    stats_of(&st, None).await
+}
+
+async fn stats_of(st: &Shared, labs: Option<&[i64]>) -> ApiResult<Json<Value>> {
     let mut conn = st.pool.acquire().await?;
     // over the site networks when the DARI host has an address there (routed via the satellites)
     let private = super::sites::central_nfs_ip(&mut conn).await?.is_some();
     let rows: Vec<(i64, IpNet, Option<IpNet>)> =
-        sqlx::query_as("SELECT id, ip, nfs_ip FROM servers ORDER BY id").fetch_all(&mut *conn).await?;
+        sqlx::query_as("SELECT id, ip, nfs_ip FROM servers WHERE $1::bigint[] IS NULL OR lab_group_id = ANY($1) ORDER BY id")
+            .bind(labs)
+            .fetch_all(&mut *conn)
+            .await?;
     drop(conn);
     let mut tasks = tokio::task::JoinSet::new();
     for (id, ip, nfs) in rows {
@@ -277,6 +292,10 @@ pub fn resolve_owner_lab(
 }
 
 pub async fn save_server(State(st): State<Shared>, Admin(me): Admin, Params(p): Params<ServerP>) -> ApiResult<Json<Value>> {
+    save(&st, &format!("admin {}", me.username), p).await
+}
+
+async fn save(st: &Shared, actor: &str, p: ServerP) -> ApiResult<Json<Value>> {
     let domainname = p.domainname.unwrap_or_default().trim().to_string();
     if !is_valid_hostname(&domainname) {
         return Err(ApiError::bad("invalid_domainname"));
@@ -431,8 +450,8 @@ pub async fn save_server(State(st): State<Shared>, Admin(me): Admin, Params(p): 
             None => None,
         };
         let content = match lab_name {
-            Some(n) => format!("owner lab of {domainname} set to {n} by admin {} (its admins get sudo)", me.username),
-            None => format!("owner lab of {domainname} removed by admin {}", me.username),
+            Some(n) => format!("owner lab of {domainname} set to {n} by {actor} (its admins get sudo)"),
+            None => format!("owner lab of {domainname} removed by {actor}"),
         };
         db::add_lab_log(&mut *tx, None, &labs, &content, None).await?;
     }
@@ -453,6 +472,10 @@ pub struct PkP {
 
 pub async fn delete_server(State(st): State<Shared>, _a: Admin, Params(p): Params<PkP>) -> ApiResult<Json<Value>> {
     let pk = p.pk.ok_or_else(|| ApiError::bad("missing_fields"))?;
+    remove(&st, pk).await
+}
+
+async fn remove(st: &Shared, pk: i64) -> ApiResult<Json<Value>> {
     let mut tx = st.pool.begin().await?;
     let n = sqlx::query("DELETE FROM servers WHERE id = $1").bind(pk).execute(&mut *tx).await?.rows_affected();
     if n == 0 {
@@ -470,6 +493,10 @@ pub async fn delete_server(State(st): State<Shared>, _a: Admin, Params(p): Param
 
 pub async fn rotate_key(State(st): State<Shared>, _a: Admin, Params(p): Params<PkP>) -> ApiResult<Json<Value>> {
     let pk = p.pk.ok_or_else(|| ApiError::bad("missing_fields"))?;
+    rotate(&st, pk).await
+}
+
+async fn rotate(st: &Shared, pk: i64) -> ApiResult<Json<Value>> {
     let key = crypto::random_token();
     let n = sqlx::query("UPDATE servers SET api_key_hash = $2 WHERE id = $1")
         .bind(pk)
@@ -484,6 +511,106 @@ pub async fn rotate_key(State(st): State<Shared>, _a: Admin, Params(p): Params<P
 }
 
 // ---------------------------------------------------------------------------------------------
+// group admins: the servers their groups own (`/api/lab/servers`, `/api/lab/server`)
+
+/// Groups the user administers; a group admin is required.
+async fn my_groups(conn: &mut PgConnection, user: &CurrentUser) -> ApiResult<Vec<i64>> {
+    if !user.is_groupadmin {
+        return Err(ApiError::forbidden());
+    }
+    Ok(sqlx::query_scalar("SELECT group_id FROM group_admins WHERE user_id = $1").bind(user.id).fetch_all(conn).await?)
+}
+
+/// The server exists and is owned by one of `mine`.
+async fn own_server(conn: &mut PgConnection, pk: i64, mine: &[i64]) -> ApiResult<()> {
+    let lab: Option<Option<i64>> =
+        sqlx::query_scalar("SELECT lab_group_id FROM servers WHERE id = $1").bind(pk).fetch_optional(conn).await?;
+    match lab {
+        None => Err(ApiError::not_found()),
+        Some(Some(l)) if mine.contains(&l) => Ok(()),
+        Some(_) => Err(ApiError::forbidden()),
+    }
+}
+
+pub async fn lab_servers(State(st): State<Shared>, Authed(s): Authed) -> ApiResult<Json<Vec<ServerOut>>> {
+    let mine = my_groups(&mut *st.pool.acquire().await?, &s.user).await?;
+    list_servers(&st, Some(&mine)).await
+}
+
+pub async fn lab_servers_stats(State(st): State<Shared>, Authed(s): Authed) -> ApiResult<Json<Value>> {
+    let mine = my_groups(&mut *st.pool.acquire().await?, &s.user).await?;
+    stats_of(&st, Some(&mine)).await
+}
+
+/// Add or edit a compute / desktop server owned by one of the user's groups. Login groups outside
+/// the user's groups that an admin set are kept; site, NFS address and home removal stay as the
+/// admins set them.
+pub async fn lab_save_server(State(st): State<Shared>, Authed(s): Authed, Params(mut p): Params<ServerP>) -> ApiResult<Json<Value>> {
+    let mut conn = st.pool.acquire().await?;
+    let mine = my_groups(&mut conn, &s.user).await?;
+    let server_type = p.server_type.clone().unwrap_or_else(|| "compute".into());
+    if server_type != "compute" && server_type != "desktop" {
+        return Err(ApiError::bad("invalid_server_type"));
+    }
+    let Some(Some(lab)) = p.lab_group_pk else { return Err(ApiError::bad("lab_required")) };
+    if !mine.contains(&lab) {
+        return Err(ApiError::forbidden());
+    }
+    let requested = group_ids(&mut conn, &p.allowed_groups.clone().unwrap_or_default()).await?;
+    if requested.iter().any(|g| !mine.contains(g)) {
+        return Err(ApiError::forbidden());
+    }
+    let mut keep: Vec<String> = Vec::new();
+    if let Some(pk) = p.pk {
+        own_server(&mut conn, pk, &mine).await?;
+        keep = sqlx::query_scalar(
+            "SELECT g.name FROM server_allowed_groups sg JOIN linux_groups g ON g.id = sg.group_id
+             WHERE sg.server_id = $1 AND NOT (g.id = ANY($2))",
+        )
+        .bind(pk)
+        .bind(&mine)
+        .fetch_all(&mut *conn)
+        .await?;
+    }
+    let mut names = p.allowed_groups.take().unwrap_or_default();
+    let lab_name: String = sqlx::query_scalar("SELECT name FROM linux_groups WHERE id = $1").bind(lab).fetch_one(&mut *conn).await?;
+    if !names.contains(&lab_name) {
+        names.push(lab_name);
+    }
+    names.extend(keep);
+    drop(conn);
+    p.allowed_groups = Some(names);
+    p.site_pk = None;
+    p.nfs_ip = None;
+    p.home_removal_days = None;
+    p.server_type = Some(server_type);
+    save(&st, &format!("group admin {}", s.user.username), p).await
+}
+
+pub async fn lab_delete_server(State(st): State<Shared>, Authed(s): Authed, Params(p): Params<PkP>) -> ApiResult<Json<Value>> {
+    let pk = p.pk.ok_or_else(|| ApiError::bad("missing_fields"))?;
+    let mut conn = st.pool.acquire().await?;
+    let mine = my_groups(&mut conn, &s.user).await?;
+    own_server(&mut conn, pk, &mine).await?;
+    let (name, lab): (String, Option<i64>) =
+        sqlx::query_as("SELECT domainname, lab_group_id FROM servers WHERE id = $1").bind(pk).fetch_one(&mut *conn).await?;
+    drop(conn);
+    let out = remove(&st, pk).await?;
+    let labs: Vec<i64> = lab.into_iter().collect();
+    db::add_lab_log(&st.pool, s.user.id, &labs, &format!("server {name} deleted by group admin {}", s.user.username), None).await?;
+    Ok(out)
+}
+
+pub async fn lab_rotate_key(State(st): State<Shared>, Authed(s): Authed, Params(p): Params<PkP>) -> ApiResult<Json<Value>> {
+    let pk = p.pk.ok_or_else(|| ApiError::bad("missing_fields"))?;
+    let mut conn = st.pool.acquire().await?;
+    let mine = my_groups(&mut conn, &s.user).await?;
+    own_server(&mut conn, pk, &mine).await?;
+    drop(conn);
+    rotate(&st, pk).await
+}
+
+// ---------------------------------------------------------------------------------------------
 // NFS shares
 
 #[derive(Serialize)]
@@ -495,6 +622,8 @@ pub struct ShareOut {
     mount_point: String,
     allowed_groups: Vec<String>,
     allowed_servers: Vec<String>,
+    /// group admins: only shares of their groups alone (servers and groups editable, paths not)
+    editable: bool,
 }
 
 #[derive(FromRow)]
@@ -506,15 +635,27 @@ struct ShareRow {
     mount_point: String,
     groups: Option<Vec<String>>,
     servers: Option<Vec<String>>,
+    editable: bool,
 }
 
-pub async fn nfsshares(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Vec<ShareOut>>> {
+/// Admins: every share. Group admins: the shares of their groups.
+pub async fn nfsshares(State(st): State<Shared>, viewer: Viewer) -> ApiResult<Json<Vec<ShareOut>>> {
+    let mine: Option<Vec<i64>> = match &viewer {
+        Viewer::Admin => None,
+        Viewer::User(s) => Some(my_groups(&mut *st.pool.acquire().await?, &s.user).await?),
+    };
     let rows: Vec<ShareRow> = sqlx::query_as(
         "SELECT n.id, n.name, n.server_ip, n.export_path, n.mount_point,
+                ($1::bigint[] IS NULL OR NOT EXISTS (SELECT 1 FROM nfs_share_groups ng WHERE ng.share_id = n.id
+                     AND NOT (ng.group_id = ANY($1)))) AS editable,
                 (SELECT array_agg(g.name ORDER BY g.name) FROM nfs_share_groups ng JOIN linux_groups g ON g.id = ng.group_id WHERE ng.share_id = n.id) AS groups,
                 (SELECT array_agg(s.domainname ORDER BY s.domainname) FROM nfs_share_servers ns JOIN servers s ON s.id = ns.server_id WHERE ns.share_id = n.id) AS servers
-         FROM nfs_shares n ORDER BY n.id",
+         FROM nfs_shares n
+         WHERE $1::bigint[] IS NULL
+            OR EXISTS (SELECT 1 FROM nfs_share_groups ng WHERE ng.share_id = n.id AND ng.group_id = ANY($1))
+         ORDER BY n.id",
     )
+    .bind(mine)
     .fetch_all(&st.pool)
     .await?;
     Ok(Json(
@@ -527,6 +668,7 @@ pub async fn nfsshares(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Ve
                 mount_point: r.mount_point,
                 allowed_groups: r.groups.unwrap_or_default(),
                 allowed_servers: r.servers.unwrap_or_default(),
+                editable: r.editable,
             })
             .collect(),
     ))
@@ -548,7 +690,55 @@ pub struct ShareP {
     allowed_servers: Option<Vec<String>>,
 }
 
-pub async fn save_share(State(st): State<Shared>, _a: Admin, Params(p): Params<ShareP>) -> ApiResult<Json<Value>> {
+/// Admins create and edit any share. A group admin edits only a share of their groups alone: its
+/// groups (theirs, at least one) and the servers mounting it (their own; others stay); its storage
+/// address and paths stay as the admins set them.
+pub async fn save_share(State(st): State<Shared>, viewer: Viewer, Params(mut p): Params<ShareP>) -> ApiResult<Json<Value>> {
+    if let Viewer::User(s) = &viewer {
+        let mut conn = st.pool.acquire().await?;
+        let mine = my_groups(&mut conn, &s.user).await?;
+        let name = p.name.clone().unwrap_or_default().trim().to_string();
+        let share: Option<(i64, IpAddr, String, String)> =
+            sqlx::query_as("SELECT id, host(server_ip)::inet, export_path, mount_point FROM nfs_shares WHERE name = $1")
+                .bind(&name)
+                .fetch_optional(&mut *conn)
+                .await?;
+        let Some((id, ip, export_path, mount_point)) = share else { return Err(ApiError::forbidden()) };
+        let foreign: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM nfs_share_groups WHERE share_id = $1 AND NOT (group_id = ANY($2)))",
+        )
+        .bind(id)
+        .bind(&mine)
+        .fetch_one(&mut *conn)
+        .await?;
+        let gids = group_ids(&mut conn, &p.allowed_groups.clone().unwrap_or_default()).await?;
+        if foreign || gids.is_empty() || gids.iter().any(|g| !mine.contains(g)) {
+            return Err(ApiError::forbidden());
+        }
+        let own: Vec<String> =
+            sqlx::query_scalar("SELECT domainname FROM servers WHERE lab_group_id = ANY($1)").bind(&mine).fetch_all(&mut *conn).await?;
+        let mut servers = p.allowed_servers.take().unwrap_or_default();
+        if servers.iter().any(|n| !own.contains(n)) {
+            return Err(ApiError::forbidden());
+        }
+        let keep: Vec<String> = sqlx::query_scalar(
+            "SELECT s.domainname FROM nfs_share_servers ns JOIN servers s ON s.id = ns.server_id
+             WHERE ns.share_id = $1 AND (s.lab_group_id IS NULL OR NOT (s.lab_group_id = ANY($2)))",
+        )
+        .bind(id)
+        .bind(&mine)
+        .fetch_all(&mut *conn)
+        .await?;
+        servers.extend(keep);
+        // no server listed means every server: not for group admins
+        if servers.is_empty() {
+            return Err(ApiError::bad("servers_required"));
+        }
+        p.allowed_servers = Some(servers);
+        p.server_ip = Some(ip.to_string());
+        p.export_path = Some(export_path);
+        p.mount_point = Some(mount_point);
+    }
     let name = p.name.unwrap_or_default().trim().to_string();
     if !is_valid_share_name(&name) {
         return Err(ApiError::bad("invalid_name"));
@@ -896,13 +1086,14 @@ pub async fn node_logins(State(st): State<Shared>, headers: HeaderMap, Params(p)
         }
         content.push('.');
         sqlx::query(
-            "INSERT INTO logs (user_id, service, content, actor, ip, failure, created_at)
-             VALUES ((SELECT user_id FROM linux_accounts WHERE username = $1 LIMIT 1), 'Linux', $2, $1, $3, false, $4)",
+            "INSERT INTO logs (user_id, service, content, actor, ip, failure, created_at, server_id)
+             VALUES ((SELECT user_id FROM linux_accounts WHERE username = $1 LIMIT 1), 'Linux', $2, $1, $3, false, $4, $5)",
         )
         .bind(&e.user)
         .bind(&content)
         .bind(ip)
         .bind(at)
+        .bind(srv.id)
         .execute(&mut *tx)
         .await?;
         stored += 1;

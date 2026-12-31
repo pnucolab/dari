@@ -7,9 +7,8 @@ export async function load({ parent }) {
     const { admin } = await parent();
     if (!admin?.lab_admin) redirect(303, '/admin/');
 
-    const [labs, servers] = await Promise.all([get('lab/mine'), get('package-requests/servers')]);
+    const labs = await get('lab/mine');
     return {
         labs: labs.ok && Array.isArray(labs.data) ? labs.data : [],
-        packageServers: servers.ok && Array.isArray(servers.data) ? servers.data : [],
     };
 }

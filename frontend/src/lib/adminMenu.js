@@ -15,18 +15,21 @@ export const ADMIN_SECTIONS = [
         label: 'admin.section.users',
         items: [
             { href: '/admin/users', icon: 'user', label: 'admin.menu.users', admin: true },
-            { href: '/admin/logs', icon: 'clipboard-list', label: 'admin.menu.logs', admin: true },
             { href: '/admin/members', icon: 'users-group', label: 'admin.menu.members', group: (a) => !!a.is_groupadmin },
+            { href: '/admin/groups', icon: 'users-group', label: 'common.group_manage', admin: true },
+            { href: '/admin/group-oauth', icon: 'key', label: 'user.oauth.menu', group: (a) => !!a.is_groupadmin },
+            { href: '/admin/lab', icon: 'flask', label: 'user.lab.menu', group: (a) => !!a.lab_admin },
         ],
     },
     {
-        key: 'groups',
-        label: 'admin.section.groups',
+        key: 'servers',
+        label: 'admin.section.servers',
         items: [
-            { href: '/admin/groups', icon: 'users-group', label: 'common.group_manage', admin: true },
+            { href: '/admin/servers', icon: 'server', label: 'admin.menu.servers', admin: true, group: (a) => !!a.is_groupadmin },
+            { href: '/admin/nfsshares', icon: 'folder', label: 'admin.menu.nfsshares', admin: true, group: (a) => !!a.is_groupadmin },
+            { href: '/admin/email', icon: 'envelope', label: 'admin.menu.email', superuser: true, group: (a) => !!a.is_groupadmin },
             { href: '/admin/packages', icon: 'archive', label: 'admin.menu.packages', admin: true },
-            { href: '/admin/group-oauth', icon: 'key', label: 'user.oauth.menu', group: (a) => !!a.is_groupadmin },
-            { href: '/admin/lab', icon: 'flask', label: 'user.lab.menu', group: (a) => !!a.lab_admin },
+            { href: '/admin/logs', icon: 'clipboard-list', label: 'admin.menu.logs', admin: true, group: (a) => !!a.is_groupadmin },
         ],
     },
     {
@@ -34,14 +37,11 @@ export const ADMIN_SECTIONS = [
         label: 'admin.section.system',
         items: [
             { href: '/admin/sites', icon: 'building', label: 'admin.menu.sites', admin: true },
-            { href: '/admin/servers', icon: 'server', label: 'admin.menu.servers', admin: true },
             { href: '/admin/enroll', icon: 'server', label: 'admin.menu.enroll', admin: true },
-            { href: '/admin/nfsshares', icon: 'folder', label: 'admin.menu.nfsshares', admin: true },
             { href: '/admin/oauth', icon: 'key', label: 'admin.menu.oauth', admin: true },
             { href: '/admin/accounts', icon: 'avatar', label: 'admin.menu.accounts', admin: true },
             { href: '/admin/transfer', icon: 'user', label: 'admin.users.transfer_title', superuser: true },
             { href: '/admin/settings', icon: 'adjustments-horizontal', label: 'admin.menu.settings', superuser: true },
-            { href: '/admin/email', icon: 'envelope', label: 'admin.menu.email', superuser: true },
         ],
     },
 ];
