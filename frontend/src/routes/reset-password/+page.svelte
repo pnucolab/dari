@@ -34,7 +34,6 @@
       mismatch = false;
       submitting = true;
       const response = await post('reset-password', {
-        uid: data.uid,
         token: data.token,
         new_password: newPassword,
       });
@@ -53,7 +52,7 @@
             {#if success}
             <Alert color="green" class="mb-4">{i18n.t("reset-password.success")}</Alert>
             <Button href="/login" class="w-full" color="blue">{i18n.t("reset-password.back_to_login")}</Button>
-            {:else if !data.uid || !data.token}
+            {:else if !data.token}
             <Alert color="red" class="mb-4">{i18n.t("reset-password.failed")}</Alert>
             <Button href="/login" class="w-full" color="blue">{i18n.t("reset-password.back_to_login")}</Button>
             {:else}

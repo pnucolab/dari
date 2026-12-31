@@ -1,6 +1,6 @@
 /** @type {import('./$types').PageLoad} */
 export async function load({ url }) {
-    const uid = url.searchParams.get('uid');
+    // the e-mail link: /reset-password?token=…
     const token = url.searchParams.get('token');
-    return { uid, token };
+    return { token };
 }
