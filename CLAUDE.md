@@ -292,7 +292,8 @@ Homes: `/mnt/dari-home/<user>` (dev `./dari-home`), archives `/mnt/archive` (dev
 
 ### Client / node requirements
 VPN clients: OpenVPN ≥ 2.6.14 / 2.7 with OpenSSL ≥ 3.5 (profile has no `tls-groups`). Nodes: Debian
-13 / Ubuntu 26.04+ (libldap + curl on OpenSSL 3.5); Ubuntu 24.04 cannot do PQ LDAPS.
+13 / Ubuntu 26.04+ use libldap + curl on OpenSSL 3.5 (`transport` native); older systems use the
+static dari-node (`dari-node api`, `dari-ldap-relay.service` = `dari-node ldap-relay`; transport relay).
 
 ## Testing
 

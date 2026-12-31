@@ -52,6 +52,7 @@ resvg = { version = "0.51.0", default-features = false, features = ["raster-imag
 # dari-node (node helper): HTTPS with post-quantum key exchange only
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 rustls-native-certs = "0.8.5"
+tokio-rustls = { version = "0.26.6", default-features = false }
 
 [profile.release]
 opt-level = 3

@@ -1,11 +1,11 @@
 Package: dari-client
-Version: 2.3.0
+Version: 2.4.0
 Architecture: amd64
 Maintainer: DARI Admin <admin@dari.com>
 Pre-Depends: debconf
 Replaces: dari-compute-node (<< 2.3.0)
 Breaks: dari-compute-node (<< 2.3.0)
-Depends: nslcd, libnss-ldapd, libpam-ldapd, libldap2 (>= 2.6.10), libssl3t64 (>= 3.5) | libssl3 (>= 3.5), openssl (>= 3.5), autofs, nfs-common, iproute2, curl, jq, sudo, zsh, acl, ca-certificates
+Depends: nslcd, libnss-ldapd, libpam-ldapd, openssl, autofs, nfs-common, iproute2, curl, jq, sudo, zsh, acl, ca-certificates
 Recommends: all-smi
 Section: admin
 Priority: optional
@@ -17,4 +17,5 @@ Description: DARI client: connects a server to DARI
  sudo for the admins of the server's owner lab, approved package requests, a local scratch
  directory and GPU monitoring (all-smi).
  Formerly dari-compute-node.
- Requires Debian 13 / Ubuntu 26.04 or newer (OpenSSL >= 3.5).
+ With OpenSSL >= 3.5 (Debian 13, Ubuntu 26.04) LDAPS and the API use the system TLS stack;
+ older systems use the bundled static dari-node for both.

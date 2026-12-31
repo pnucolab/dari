@@ -17,12 +17,26 @@ Storage servers use the companion package [`dari-storage-node`](../storage-node/
 
 ## Requirements
 
-- **Debian 13 (trixie) / Ubuntu 26.04 or newer.** DARI's LDAPS server and API accept only TLS 1.3
-  with hybrid ML-KEM key exchange (X25519MLKEM768, …) and present ML-DSA-65 certificates (LDAP).
-  This needs OpenSSL ≥ 3.5 and a `libldap` built against OpenSSL. Ubuntu 24.04 (libldap with
-  GnuTLS 3.8) cannot connect; the package refuses to install there (`preinst` checks the OS
-  release and `openssl version`, `postinst` checks that `libldap.so.2` links `libssl.so.3`).
-- The node is registered in the DARI admin panel (**Admin > Servers**, type *compute*). Creating
+- **Debian/Ubuntu with systemd** (also derivatives such as Pop!_OS). DARI's LDAPS server and API
+  accept only TLS 1.3 with hybrid ML-KEM key exchange (X25519MLKEM768, …) and present ML-DSA-65
+  certificates (LDAP). How the node gets there is the **transport** (`transport` in
+  `/etc/dari/client.conf`: `auto` (default), `native` or `relay`):
+  - **native** (OpenSSL ≥ 3.5 with a `libldap` built against it: Debian 13, Ubuntu 26.04 or
+    newer): nslcd speaks LDAPS itself and node-sync uses curl.
+  - **relay** (older systems: OpenSSL < 3.5, or libldap with GnuTLS, e.g. Ubuntu 22.04/24.04):
+    the bundled static `dari-node` (rustls + aws-lc-rs) makes node-sync's API calls
+    (`dari-node api`), and `dari-ldap-relay.service` (`dari-node ldap-relay`) carries nslcd's
+    LDAP connections: nslcd connects to `ldap://127.0.0.1:3389…` (one local port per LDAP server,
+    in failover order, listed in `/etc/dari/ldap-relay`), the relay connects to the LDAP servers
+    over TLS 1.3 with ML-KEM only and checks their certificates against the pinned CA bundle
+    `/etc/dari/ldap-ca.crt`. The relay runs as a dynamic user without capabilities and listens on
+    127.0.0.1 only.
+
+  `auto` picks native when `openssl version` is ≥ 3.5 and the `libldap` library links
+  `libssl.so.3`, else relay; node-sync re-checks every minute (an OS upgrade switches to native
+  and stops the relay).
+- The node is registered in the DARI admin panel (**Admin > Servers**, type *compute* or
+  *desktop*). Creating
   the server (or **Rotate key**) shows its API key **once**.
 - The node has an NFS IP in its site (**Admin > Servers**; the site's subnet in **Admin >
   Sites**). Every server that mounts or exports NFS must belong to a site.

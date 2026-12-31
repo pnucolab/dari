@@ -76,8 +76,9 @@ There is **no classical fallback** on the VPN and LDAPS: old clients fail the ha
 
 - VPN: **OpenVPN ≥ 2.6.14 or 2.7 built with OpenSSL ≥ 3.5** (OpenVPN Connect only if built on
   OpenSSL ≥ 3.5). The profile has no `tls-groups` line; OpenSSL 3.5 offers ML-KEM by default.
-- Compute/storage nodes: **Debian 13 / Ubuntu 26.04 or newer** (their `libldap` and `curl` use
-  OpenSSL 3.5). Ubuntu 24.04 (libldap with GnuTLS) cannot connect.
+- Compute/desktop/storage nodes: Debian/Ubuntu with systemd. With OpenSSL ≥ 3.5 (Debian 13,
+  Ubuntu 26.04) `libldap` and `curl` connect directly; older systems (e.g. Ubuntu 22.04/24.04)
+  go through the packages' static `dari-node` (API) and `dari-ldap-relay` (LDAP).
 - LDAP clients outside the packages: OpenLDAP `libldap` with OpenSSL ≥ 3.5.
 
 ## Quick start

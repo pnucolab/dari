@@ -27,3 +27,4 @@ rustix = { workspace = true, features = ["net", "termios"] }
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 rustls.workspace = true
 rustls-native-certs.workspace = true
+tokio-rustls.workspace = true

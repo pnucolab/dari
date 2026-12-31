@@ -11,9 +11,10 @@ Compute nodes use [`dari-client`](../client/README.md).
 
 ## Requirements
 
-- **Debian 13 / Ubuntu 26.04 or newer** (OpenSSL ≥ 3.5): the DARI API and LDAPS accept only
-  TLS 1.3 with hybrid ML-KEM key exchange. `preinst` refuses older systems; `postinst` checks that
-  `libldap.so.2` links OpenSSL.
+- **Debian/Ubuntu with systemd.** The DARI API and LDAPS accept only TLS 1.3 with hybrid ML-KEM
+  key exchange. With OpenSSL ≥ 3.5 (Debian 13, Ubuntu 26.04) the system TLS stack is used; older
+  systems use the bundled `dari-node` for the API and `dari-ldap-relay.service` for LDAP — the
+  same **transport** setting as the dari-client package (see its README).
 - The server is registered in **Admin > Servers** as type *storage*; its API key is shown once.
   Set its site and NFS IP there (required for NFS).
 - HTTPS to DARI, TCP 636 to the site satellite (LDAP replica) and the central DARI LDAP, NFS (TCP

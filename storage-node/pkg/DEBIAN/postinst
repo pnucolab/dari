@@ -13,12 +13,7 @@ confval() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONF" 2>/de
 
 case "$1" in
     configure)
-        # libldap (nslcd) must be built against OpenSSL >= 3.5 (GnuTLS has no ML-KEM)
-        lib=$(ldconfig -p | awk '/libldap\.so\.2 / { print $NF; exit }')
-        if [ -n "$lib" ] && ! grep -q 'libssl\.so\.3' <<< "$(ldd "$lib")"; then
-            echo "dari-storage-node: $lib is not linked against OpenSSL 3; post-quantum LDAPS is impossible on this system" >&2
-            exit 1
-        fi
+        # libldap without post-quantum TLS (OpenSSL < 3.5, GnuTLS): node-sync uses dari-ldap-relay
 
         db_get dari-storage-node/api_url; API_URL="$RET"
         db_get dari-storage-node/api_key; API_KEY="$RET"

@@ -5,6 +5,7 @@ NSSWITCH_BACKUP=/etc/nsswitch.conf.dari-backup
 
 case "$1" in
     remove|purge)
+        systemctl disable --now dari-ldap-relay.service 2>/dev/null || true
         systemctl stop dari-storage-update.timer 2>/dev/null || true
         systemctl disable dari-storage-update.timer 2>/dev/null || true
         systemctl stop dari-storage-update.service 2>/dev/null || true

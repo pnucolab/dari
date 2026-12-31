@@ -1,9 +1,9 @@
 Package: dari-storage-node
-Version: 2.2.0
+Version: 2.3.0
 Architecture: amd64
 Maintainer: DARI Admin <admin@dari.com>
 Pre-Depends: debconf
-Depends: nfs-kernel-server, nslcd, libnss-ldapd, libldap2 (>= 2.6.10), libssl3t64 (>= 3.5) | libssl3 (>= 3.5), openssl (>= 3.5), iproute2, curl, jq, acl, ca-certificates
+Depends: nfs-kernel-server, nslcd, libnss-ldapd, openssl, iproute2, curl, jq, acl, ca-certificates
 Section: admin
 Priority: optional
 Description: DARI storage node provisioning package
@@ -12,4 +12,5 @@ Description: DARI storage node provisioning package
  (other buildings are routed, without NAT, through the site satellites' WireGuard tunnels);
  sec=sys with root_squash. Runs the lab admins' nfssudo operations and the home directory
  operations for DARI.
- Requires Debian 13 / Ubuntu 26.04 or newer (OpenSSL >= 3.5).
+ With OpenSSL >= 3.5 (Debian 13, Ubuntu 26.04) LDAPS and the API use the system TLS stack;
+ older systems use the bundled static dari-node for both.

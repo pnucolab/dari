@@ -20,6 +20,10 @@ ROUTE_PROTO=222
 LDAP_CA_MAX=8
 # DARI API transport: TLS 1.3 with hybrid ML-KEM key exchange only (override with tls_groups)
 DEFAULT_TLS_GROUPS=X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024
+DARI_NODE=/usr/lib/dari/dari-node
+# relay transport: "<local port> <host> <port>" per LDAP server, read by dari-ldap-relay.service
+LDAP_RELAY_SPEC=$DARI_DIR/ldap-relay
+LDAP_RELAY_PORT=3389                     # first local port (127.0.0.1 only)
 
 : "${PKG:=dari-$ROLE-node}" "${LOG_TAG:=dari-$ROLE}"
 log() { logger -t "$LOG_TAG" -- "$*" 2>/dev/null || true; echo "$LOG_TAG: $*" >&2; }
@@ -123,13 +127,41 @@ load_api() {
     valid_api_key "$API_KEY" || die "invalid API key in $API_KEY_FILE"
     TLS_GROUPS=$(conf_get tls_groups "$DEFAULT_TLS_GROUPS")
     valid_tls_groups "$TLS_GROUPS" || die "invalid tls_groups in $CONF"
+    TRANSPORT=$(pq_transport)
     return 0
+}
+
+# pq_transport -> "native" (the system's libldap and curl do post-quantum TLS: OpenSSL >= 3.5,
+# libldap built against it) or "relay" (older systems: the static dari-node makes the API calls
+# and, as dari-ldap-relay.service, carries nslcd's LDAP connections over PQ TLS).
+# `transport = native|relay` in $CONF overrides the detection.
+pq_transport() {
+    local t ver lib
+    t=$(conf_get transport auto)
+    case "$t" in
+        native | relay) printf '%s' "$t"; return 0 ;;
+        auto) ;;
+        *) log "invalid transport in $CONF (auto, native or relay); detecting" ;;
+    esac
+    ver=$(openssl version 2>/dev/null | awk '{print $2}')
+    lib=$(ldconfig -p 2>/dev/null | awk '/libldap(-2\.[0-9]+)?\.so\.[0-9]+ / { print $NF; exit }')
+    if [ -n "$ver" ] && dpkg --compare-versions "${ver%%[a-z-]*}" ge 3.5 \
+            && [ -n "$lib" ] && ldd "$lib" 2>/dev/null | grep -q 'libssl\.so\.3'; then
+        printf native
+    else
+        printf relay
+    fi
 }
 
 # api <GET|POST> <path> [json body] -> response body on stdout
 # The key is passed to curl on stdin (-K -), never on the command line or in the URL.
 api() {
     local method=$1 path=$2 body=${3:-}
+    if [ "$TRANSPORT" = relay ]; then
+        # same api_url and key file; dari-node reads the body from stdin
+        printf '%s' "$body" | "$DARI_NODE" api "$method" "$path"
+        return
+    fi
     local args=(--proto "=https" --tlsv1.3 --curves "$TLS_GROUPS" -sS --fail --max-time 30
         --max-filesize 4194304 -X "$method" -H "Accept: application/json")
     [ -n "$body" ] && args+=(-H "Content-Type: application/json" --data-binary "$body")
@@ -265,11 +297,54 @@ ldap_uris() {
     printf '%s\n' "${out[@]}"
 }
 
+# relay_spec <ldaps:// URIs> -> RELAY_SPEC: "<local port> <host> <port>" lines, local ports
+# counted up from LDAP_RELAY_PORT in failover order (the URIs are validated by ldap_uris)
+relay_spec() {
+    local u hp host port p=$LDAP_RELAY_PORT
+    RELAY_SPEC=""
+    while read -r u; do
+        [ -n "$u" ] || continue
+        hp=${u#ldaps://}
+        if [[ "$hp" == \[* ]]; then host=${hp%%]*}]; else host=${hp%%:*}; fi
+        port=${hp#"$host"}; port=${port#:}; [ -n "$port" ] || port=636
+        valid_port "$port" || return 1
+        RELAY_SPEC+="$p $host $port"$'\n'
+        p=$((p + 1))
+    done <<< "$1"
+    RELAY_SPEC=${RELAY_SPEC%$'\n'}
+    [ -n "$RELAY_SPEC" ]
+}
+
+# relay_uris <ldaps:// URIs> -> the matching ldap://127.0.0.1:<local port> URIs
+relay_uris() {
+    local n=0 u
+    while read -r u; do
+        [ -n "$u" ] || continue
+        printf 'ldap://127.0.0.1:%s\n' $((LDAP_RELAY_PORT + n))
+        n=$((n + 1))
+    done <<< "$1"
+}
+
+# relay_service <spec changed 0|1>: run dari-ldap-relay in relay mode (restarted when its
+# servers or the pinned CA changed), stop it otherwise
+relay_service() {
+    if [ "$TRANSPORT" = relay ]; then
+        systemctl enable dari-ldap-relay.service >/dev/null 2>&1 || true
+        if [ "$1" = 1 ] || [ "$CA_CHANGED" = 1 ] || ! systemctl is-active --quiet dari-ldap-relay.service; then
+            systemctl restart dari-ldap-relay.service 2>/dev/null || log "could not start dari-ldap-relay"
+        fi
+    elif [ -e "$LDAP_RELAY_SPEC" ]; then
+        systemctl disable --now dari-ldap-relay.service >/dev/null 2>&1 || true
+        rm -f "$LDAP_RELAY_SPEC"
+        log "post-quantum TLS available natively: dari-ldap-relay stopped"
+    fi
+}
+
 # ldap_sync <node config json> <repin 0|1> <rotate 0|1>
 # PQ-only LDAPS, pinned CA bundle, per-node bind DN + password, replica/central failover.
 # Fails (leaving the current nslcd configuration in place) on invalid data from DARI.
 ldap_sync() {
-    local cfg=$1 repin_ca=$2 rotate=$3 base_dn cred bind_dn bind_pw nslcd uris u
+    local cfg=$1 repin_ca=$2 rotate=$3 base_dn cred bind_dn bind_pw nslcd uris u nslcd_uris tls relay_changed=0
     base_dn=$(jq -r '.ldap_base_dn // empty' <<< "$cfg")
     valid_dn "$base_dn" || { log "invalid ldap_base_dn from DARI; LDAP configuration unchanged"; return 1; }
     uris=$(ldap_uris "$cfg") || { log "no valid LDAP URI; LDAP configuration unchanged"; return 1; }
@@ -296,6 +371,22 @@ ldap_sync() {
     bind_dn=$(sed -n 1p "$LDAP_BIND")
     bind_pw=$(sed -n 2p "$LDAP_BIND")
 
+    if [ "$TRANSPORT" = relay ]; then
+        relay_spec "$uris" || return 1
+        nslcd_uris=$(relay_uris "$uris")
+        write_if_changed "$LDAP_RELAY_SPEC" 644 "$(printf '# managed by %s: LDAP servers of dari-ldap-relay.service (local port, host, port)\n%s' "$PKG" "$RELAY_SPEC")" && relay_changed=1
+        tls="# this system's TLS stack cannot do post-quantum TLS: nslcd reaches the LDAP servers through
+# dari-ldap-relay (127.0.0.1 only), which uses TLS 1.3 with ML-KEM and the pinned CA bundle
+ssl off"
+    else
+        nslcd_uris=$uris
+        tls="# post-quantum LDAPS only (the servers offer ML-KEM key exchange and ML-DSA-65 certificates);
+# the CA bundle is pinned (central CA + site replica CA)
+ssl on
+tls_reqcert demand
+tls_cacertfile $LDAP_CA"
+    fi
+
     nslcd="# managed by $PKG (regenerated every minute; edit $CONF)
 uid nslcd
 gid nslcd
@@ -303,7 +394,7 @@ gid nslcd
 # tried in order: this site's LDAP replica (satellite) first, then the central DARI LDAP
 "
     while read -r u; do nslcd+="uri $u
-"; done <<< "$uris"
+"; done <<< "$nslcd_uris"
     nslcd+="bind_timelimit 5
 base $base_dn
 base passwd ou=users,$base_dn
@@ -312,11 +403,7 @@ base group ou=groups,$base_dn
 binddn $bind_dn
 bindpw $bind_pw
 
-# post-quantum LDAPS only (the servers offer ML-KEM key exchange and ML-DSA-65 certificates);
-# the CA bundle is pinned (central CA + site replica CA)
-ssl on
-tls_reqcert demand
-tls_cacertfile $LDAP_CA
+$tls
 
 # DARI accounts start at uid/gid 70000; lower ids stay local
 nss_min_uid 70000
@@ -325,6 +412,7 @@ filter group (&(objectClass=posixGroup)(gidNumber>=70000))
 pagesize 500
 # deactivated (ppolicy-locked) accounts cannot log in
 pam_authc_ppolicy yes"
+    relay_service "$relay_changed"
     if write_if_changed "$NSLCD_CONF" 600 "$nslcd"; then
         chown root:root "$NSLCD_CONF"
         systemctl restart nslcd 2>/dev/null || true
