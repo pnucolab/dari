@@ -276,10 +276,11 @@ pub async fn save_server(State(st): State<Shared>, Admin(me): Admin, Params(p): 
     }
     let ip = parse_ip(p.ip.as_deref().unwrap_or_default()).ok_or_else(|| ApiError::bad("invalid_ip"))?;
     let server_type = p.server_type.unwrap_or_else(|| "compute".into());
-    if server_type != "compute" && server_type != "storage" {
+    if !matches!(server_type.as_str(), "compute" | "desktop" | "storage") {
         return Err(ApiError::bad("invalid_server_type"));
     }
-    let compute = server_type == "compute";
+    // desktop servers are connected exactly like compute servers
+    let compute = server_type != "storage";
     let port: Option<i32> = if server_type == "storage" {
         None
     } else {

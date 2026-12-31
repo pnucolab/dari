@@ -154,7 +154,7 @@
         refreshShares();
     }
 
-    let computeServers = $derived(servers ? servers.filter(s => s.server_type === 'compute') : []);
+    let computeServers = $derived(servers ? servers.filter(s => s.server_type === 'compute' || s.server_type === 'desktop') : []);
     let storageServers = $derived(servers ? servers.filter(s => s.server_type === 'storage') : []);
     let computeServerItems = $derived(computeServers.map(s => ({ name: `${s.domainname} (${s.ip})`, value: s.domainname })));
 </script>

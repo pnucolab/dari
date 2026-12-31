@@ -49,7 +49,7 @@ impl Srv {
         self.nfs_ip.map(|n| n.addr())
     }
     pub fn is_compute(&self) -> bool {
-        self.server_type == "compute"
+        matches!(self.server_type.as_str(), "compute" | "desktop")
     }
     pub fn is_storage(&self) -> bool {
         self.server_type == "storage"

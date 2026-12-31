@@ -32,6 +32,8 @@
     let refreshInterval;
 
     let addServerType = $state('compute');
+    // compute and desktop servers are set up the same way
+    const isClient = (t) => t === 'compute' || t === 'desktop';
     let serverModal = $state(false);
     let serverModifying = $state(false);
 
@@ -185,7 +187,7 @@
             formError = i18n.t('admin.servers.error_ip');
             return;
         }
-        if (addServerType === 'compute' && port !== undefined && !(Number.isInteger(port) && port >= 1 && port <= 65535)) {
+        if (isClient(addServerType) && port !== undefined && !(Number.isInteger(port) && port >= 1 && port <= 65535)) {
             formError = i18n.t('admin.servers.error_port');
             return;
         }
@@ -202,7 +204,7 @@
         }
         const scratchDir = editScratchDir.trim();
         const purgeDays = Number(editPurgeDays === '' || editPurgeDays === null ? 0 : editPurgeDays);
-        if (addServerType === 'compute') {
+        if (isClient(addServerType)) {
             if (!validScratchDir(scratchDir)) {
                 formError = i18n.t('common.error.invalid_scratch_dir');
                 return;
@@ -217,12 +219,12 @@
             domainname,
             ip,
             server_type: addServerType,
-            allowed_groups: addServerType === 'compute' ? editAllowedGroups.join(', ') : '',
+            allowed_groups: isClient(addServerType) ? editAllowedGroups.join(', ') : '',
         };
-        if (addServerType === 'compute' && port !== undefined) body.port = port;
+        if (isClient(addServerType) && port !== undefined) body.port = port;
         body.site_pk = editSitePk === '' ? null : Number(editSitePk);
         body.nfs_ip = nfsIp;
-        if (addServerType === 'compute') {
+        if (isClient(addServerType)) {
             // an owner lab that is no longer among the allowed groups is cleared
             body.lab_group_pk = selectedLab ? Number(selectedLab.pk) : null;
             body.scratch_dir = scratchDir;
@@ -254,12 +256,13 @@
     let nfsIpOutside = $derived(selectedSite !== null && editNfsIp.trim() !== '' && ipInCidr(editNfsIp.trim(), selectedSite.nfs_subnet) === false);
 
     let computeServers = $derived(servers ? servers.filter(s => s.server_type === 'compute') : null);
+    let desktopServers = $derived(servers ? servers.filter(s => s.server_type === 'desktop') : null);
     let storageServers = $derived(servers ? servers.filter(s => s.server_type === 'storage') : null);
 </script>
 
 <Modal bind:open={serverModal} size="md" autoclose={false} class="w-full">
     <form id="server-form" class="space-y-4" onsubmit={handleSubmit}>
-        <h3 class="mb-4 text-xl font-medium text-gray-900 dark:text-white">{i18n.t(`admin.servers.${serverModifying ? 'edit' : 'add'}_${addServerType === 'storage' ? 'storage' : 'compute'}`)}</h3>
+        <h3 class="mb-4 text-xl font-medium text-gray-900 dark:text-white">{i18n.t(`admin.servers.${serverModifying ? 'edit' : 'add'}_${addServerType}`)}</h3>
         <div class="flex gap-3 mb-3">
             <Label class="w-full space-y-2">
                 <span>{i18n.t('admin.servers.domainname')}</span>
@@ -269,14 +272,14 @@
                 <span>IP</span>
                 <Input type="text" name="ip" bind:value={editIp} placeholder="10.0.0.11" />
             </Label>
-            {#if addServerType === 'compute'}
+            {#if isClient(addServerType)}
             <Label class="space-y-2" style="min-width:100px">
                 <span>{i18n.t('admin.servers.ssh_port')}</span>
                 <Input type="number" name="port" min="1" max="65535" placeholder="22" bind:value={editPort} />
             </Label>
             {/if}
         </div>
-        {#if addServerType === 'compute'}
+        {#if isClient(addServerType)}
         <div class="mb-3">
             <Label class="w-full space-y-2">
                 <span>{i18n.t('admin.allowed_groups_hint')}</span>
@@ -300,7 +303,7 @@
             </Label>
         </div>
         <p class="text-sm {nfsIpOutside ? 'text-red-600' : 'text-gray-500'}">{selectedSite ? i18n.t('admin.servers.nfs_ip_hint', { subnet: selectedSite.nfs_subnet }) : i18n.t('admin.servers.no_site_hint')}</p>
-        {#if addServerType === 'compute'}
+        {#if isClient(addServerType)}
         <div class="mb-3">
             <Label class="w-full space-y-2">
                 <span>{i18n.t('admin.servers.owner_lab')}</span>
@@ -349,70 +352,8 @@
 </Modal>
 
 <div class="grid grid-cols-1 gap-4 p-4 w-full">
-    <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
-        <div class="flex justify-between">
-            <h5 class="mb-5 text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{i18n.t('admin.servers.compute')}</h5>
-            <Button class="h-10 w-10" size="xs" color="blue" onclick={() => openAddModal('compute')}><Icon name="plus" /></Button>
-        </div>
-        <Table class="text-center">
-            <TableHead>
-                <TableHeadCell>{i18n.t('admin.servers.domainname')}</TableHeadCell>
-                <TableHeadCell>IP</TableHeadCell>
-                <TableHeadCell>{i18n.t('admin.servers.ssh_port')}</TableHeadCell>
-                <TableHeadCell>{i18n.t('admin.allowed_groups')}</TableHeadCell>
-                <TableHeadCell>{i18n.t('admin.servers.site')}</TableHeadCell>
-                <TableHeadCell>{i18n.t('admin.servers.owner_lab')}</TableHeadCell>
-                <TableHeadCell>{i18n.t('admin.servers.api_key')}</TableHeadCell>
-                <TableHeadCell>{i18n.t('admin.servers.temperature')}</TableHeadCell>
-                <TableHeadCell>{i18n.t('admin.servers.cpu')}</TableHeadCell>
-                <TableHeadCell>{i18n.t('admin.servers.memory')}</TableHeadCell>
-                <TableHeadCell width="100px">{i18n.t('common.actions')}</TableHeadCell>
-            </TableHead>
-            <TableBody class="divide-y">
-                {#if !computeServers}
-                <TableBodyRow>
-                    <TableBodyCell colspan="11" class="text-center">{i18n.t('admin.servers.loading')}</TableBodyCell>
-                </TableBodyRow>
-                {:else if computeServers.length === 0}
-                <TableBodyRow>
-                    <TableBodyCell colspan="11" class="text-center">{i18n.t('admin.servers.no_compute')}</TableBodyCell>
-                </TableBodyRow>
-                {:else}
-                {#each computeServers as server}
-                <TableBodyRow>
-                    <TableBodyCell>{server.domainname}</TableBodyCell>
-                    <TableBodyCell>{server.ip}</TableBodyCell>
-                    <TableBodyCell>{server.port || '-'}</TableBodyCell>
-                    <TableBodyCell>{server.allowed_groups && server.allowed_groups.length > 0 ? server.allowed_groups.join(', ') : i18n.t('common.all')}</TableBodyCell>
-                    <TableBodyCell>{@render siteCell(server)}</TableBodyCell>
-                    <TableBodyCell>
-                        {#if server.lab_group}
-                        <span class="rounded bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700" title={i18n.t('admin.servers.owner_lab_sudo_title')}>{server.lab_group}</span>
-                        {:else}
-                        <span class="text-gray-400">{i18n.t('admin.servers.shared')}</span>
-                        {/if}
-                    </TableBodyCell>
-                    <TableBodyCell><span class="text-xs">{server.has_api_key ? '••••••••' : '-'}</span></TableBodyCell>
-                    {#if stats[server.pk]}
-                    <TableBodyCell>{stats[server.pk].t}</TableBodyCell>
-                    <TableBodyCell>{stats[server.pk].c}</TableBodyCell>
-                    <TableBodyCell>{stats[server.pk].m}</TableBodyCell>
-                    {:else}
-                    <TableBodyCell colspan="3" class="text-center">{i18n.t('admin.servers.no_info')}</TableBodyCell>
-                    {/if}
-                    <TableBodyCell>
-                        <div class="flex gap-1 justify-center">
-                            <Button size="sm" color="alternative" class="border-0" onclick={() => openEditModal(server)}><Icon name="edit" class="w-4 h-4" /></Button>
-                            <Button size="sm" color="alternative" class="border-0" title={i18n.t('admin.servers.rotate_key')} aria-label={i18n.t('admin.servers.rotate_key')} onclick={() => askRotate(server)}><Icon name="key" class="w-4 h-4" /></Button>
-                            <Button size="sm" color="alternative" class="border-0" onclick={() => deleteServer(server.pk)}><Icon name="trash-bin" class="w-4 h-4" /></Button>
-                        </div>
-                    </TableBodyCell>
-                </TableBodyRow>
-                {/each}
-                {/if}
-            </TableBody>
-        </Table>
-    </Card>
+    {@render clientCard('compute', computeServers)}
+    {@render clientCard('desktop', desktopServers)}
     <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
         <div class="flex justify-between">
             <h5 class="mb-5 text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{i18n.t('admin.servers.storage')}</h5>
@@ -466,6 +407,73 @@
         </Table>
     </Card>
 </div>
+
+{#snippet clientCard(type, list)}
+    <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
+        <div class="flex justify-between">
+            <h5 class="mb-5 text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{i18n.t(`admin.servers.${type}`)}</h5>
+            <Button class="h-10 w-10" size="xs" color="blue" onclick={() => openAddModal(type)}><Icon name="plus" /></Button>
+        </div>
+        <Table class="text-center">
+            <TableHead>
+                <TableHeadCell>{i18n.t('admin.servers.domainname')}</TableHeadCell>
+                <TableHeadCell>IP</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.servers.ssh_port')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.allowed_groups')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.servers.site')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.servers.owner_lab')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.servers.api_key')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.servers.temperature')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.servers.cpu')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.servers.memory')}</TableHeadCell>
+                <TableHeadCell width="100px">{i18n.t('common.actions')}</TableHeadCell>
+            </TableHead>
+            <TableBody class="divide-y">
+                {#if !list}
+                <TableBodyRow>
+                    <TableBodyCell colspan="11" class="text-center">{i18n.t('admin.servers.loading')}</TableBodyCell>
+                </TableBodyRow>
+                {:else if list.length === 0}
+                <TableBodyRow>
+                    <TableBodyCell colspan="11" class="text-center">{i18n.t(`admin.servers.no_${type}`)}</TableBodyCell>
+                </TableBodyRow>
+                {:else}
+                {#each list as server}
+                <TableBodyRow>
+                    <TableBodyCell>{server.domainname}</TableBodyCell>
+                    <TableBodyCell>{server.ip}</TableBodyCell>
+                    <TableBodyCell>{server.port || '-'}</TableBodyCell>
+                    <TableBodyCell>{server.allowed_groups && server.allowed_groups.length > 0 ? server.allowed_groups.join(', ') : i18n.t('common.all')}</TableBodyCell>
+                    <TableBodyCell>{@render siteCell(server)}</TableBodyCell>
+                    <TableBodyCell>
+                        {#if server.lab_group}
+                        <span class="rounded bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700" title={i18n.t('admin.servers.owner_lab_sudo_title')}>{server.lab_group}</span>
+                        {:else}
+                        <span class="text-gray-400">{i18n.t('admin.servers.shared')}</span>
+                        {/if}
+                    </TableBodyCell>
+                    <TableBodyCell><span class="text-xs">{server.has_api_key ? '••••••••' : '-'}</span></TableBodyCell>
+                    {#if stats[server.pk]}
+                    <TableBodyCell>{stats[server.pk].t}</TableBodyCell>
+                    <TableBodyCell>{stats[server.pk].c}</TableBodyCell>
+                    <TableBodyCell>{stats[server.pk].m}</TableBodyCell>
+                    {:else}
+                    <TableBodyCell colspan="3" class="text-center">{i18n.t('admin.servers.no_info')}</TableBodyCell>
+                    {/if}
+                    <TableBodyCell>
+                        <div class="flex gap-1 justify-center">
+                            <Button size="sm" color="alternative" class="border-0" onclick={() => openEditModal(server)}><Icon name="edit" class="w-4 h-4" /></Button>
+                            <Button size="sm" color="alternative" class="border-0" title={i18n.t('admin.servers.rotate_key')} aria-label={i18n.t('admin.servers.rotate_key')} onclick={() => askRotate(server)}><Icon name="key" class="w-4 h-4" /></Button>
+                            <Button size="sm" color="alternative" class="border-0" onclick={() => deleteServer(server.pk)}><Icon name="trash-bin" class="w-4 h-4" /></Button>
+                        </div>
+                    </TableBodyCell>
+                </TableBodyRow>
+                {/each}
+                {/if}
+            </TableBody>
+        </Table>
+    </Card>
+{/snippet}
 
 {#snippet siteCell(server)}
     {#if server.site_name}

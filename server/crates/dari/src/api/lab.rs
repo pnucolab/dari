@@ -85,7 +85,7 @@ pub async fn activity(State(st): State<Shared>, viewer: Viewer, Params(p): Param
 /// Shared compute servers (no owner lab) a lab admin may request packages on: the server's allowed
 /// groups include a lab they administer (any lab admin when the server is unrestricted).
 const REQUESTABLE_SQL: &str = "SELECT s.id, s.domainname FROM servers s
-    WHERE s.server_type = 'compute' AND s.lab_group_id IS NULL
+    WHERE s.server_type IN ('compute', 'desktop') AND s.lab_group_id IS NULL
       AND EXISTS (SELECT 1 FROM group_admins ga WHERE ga.user_id = $1)
       AND (NOT EXISTS (SELECT 1 FROM server_allowed_groups sg WHERE sg.server_id = s.id)
            OR EXISTS (SELECT 1 FROM server_allowed_groups sg JOIN group_admins ga ON ga.group_id = sg.group_id
@@ -227,7 +227,7 @@ pub async fn create(State(st): State<Shared>, Authed(s): Authed, Params(p): Para
             .fetch_optional(&mut *tx)
             .await?;
     let Some((domainname, kind, owner)) = server else { return Err(ApiError::not_found()) };
-    if kind != "compute" {
+    if kind != "compute" && kind != "desktop" {
         return Err(ApiError::not_found());
     }
     if owner.is_some() {
