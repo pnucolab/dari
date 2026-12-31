@@ -272,7 +272,7 @@ PAM file format written to /etc/qr/<user> (root:root 0400):
 - auto-update.sh: jq + Go templates, no python.
 - .env.example: new vars (PUBLIC_URL, INIT_TOKEN optional, WG_SUBNET, WG_ENDPOINT, WG_PORT …), remove
   RabbitMQ/Celery vars, strong-secret instructions (`openssl rand -base64 48`).
-- Docs: README.md, CLAUDE.md, compute-node/README.md updated to the new architecture.
+- Docs: README.md, CLAUDE.md, client/README.md updated to the new architecture.
 - Tests: cargo tests for security-critical pure functions (validation, password policy, PKCE, token
   hashing, ACL builder, legacy pbkdf2 verify, TOTP file format); compose smoke test at the end.
 
@@ -321,7 +321,7 @@ dari serve runs as uid:gid 10001:10001. Subcommands: `dari serve`, `dari agent`,
   source-compatible (adding fields is allowed only by coordinating via the final report).
 - Frontend (F): `frontend/**` (SPA). Not the web image Dockerfile.
 - Infra (I): `ldap/**`, `vpn/**`, `caddy/**`, `web/**` (new: web image = SPA build + Caddy), `compose.yml`,
-  `compose-dev.yml`, `compute-node/**`, `storage-node/**`, `auto-update.sh`, `install-auto-update.sh`,
+  `compose-dev.yml`, `client/**`, `storage-node/**`, `auto-update.sh`, `install-auto-update.sh`,
   `.env.example`, `README.md`, `CLAUDE.md`.
 - Deleting `backend/` and final integration: lead (not the workstreams).
 
@@ -472,7 +472,7 @@ Endpoints (node bearer key, compute servers only):
 ## 9. dari-node (new crate `server/crates/dari-node`, static musl binary, multicall)
 - argv0 `nfssudo` → CLI. Subcommands `dari-node labd` (compute, root, socket-activated `dari-nfssudo.socket` at
   `/run/dari/nfssudo.sock` 0666), `dari-node ops` (all nodes, root service), `dari-node sudo-forward` (compute).
-- Config: reads `/etc/dari/compute-node.conf` or `/etc/dari/storage-node.conf` (existing files: DARI URL + key path).
+- Config: reads `/etc/dari/client.conf` or `/etc/dari/storage-node.conf` (existing files: DARI URL + key path).
   HTTPS client: rustls with aws-lc-rs, key exchange groups restricted to X25519MLKEM768 / SecP256r1MLKEM768 /
   SecP384r1MLKEM1024 (only those rustls supports; at least X25519MLKEM768), TLS 1.3 only, system roots (the public web
   cert is classical ECDSA — fine, only KEX must be PQ). Never fall back.

@@ -5,4 +5,4 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/lib/dari/compute/node-sync
+ExecStart=/usr/lib/dari/client/node-sync

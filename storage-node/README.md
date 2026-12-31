@@ -7,7 +7,7 @@ may use them — always to their NFS IPs: within a site directly, from other bui
 `root_squash`. It also
 executes the lab admins' `nfssudo` operations and DARI's home directory operations.
 
-Compute nodes use [`dari-compute-node`](../compute-node/README.md).
+Compute nodes use [`dari-client`](../client/README.md).
 
 ## Requirements
 
@@ -38,7 +38,7 @@ debconf asks for `api_url` (e.g. `https://dari.example.com/api`) and `api_key` (
 1. **LDAP** (`GET /api/node/config`, `POST /api/node/ldap-credential`): nslcd + libnss-ldapd with
    the same PQ-only LDAPS setup as compute nodes (site replica first, central as failover;
    pinned CA bundle with the central CA as anchor; per-node service account; `/etc/nslcd.conf`
-   0600 — see the compute-node README for the pinning rule); `ldap` is appended to `passwd`/`group` in `/etc/nsswitch.conf`
+   0600 — see the dari-client README for the pinning rule); `ldap` is appended to `passwd`/`group` in `/etc/nsswitch.conf`
    (original saved as `/etc/nsswitch.conf.dari-backup`). Storage nodes see all DARI users and
    groups (uid/gid ≥ 70000). Re-pin the CA or rotate the LDAP password with
    `/usr/lib/dari/storage/node-sync --repin-ca` / `--rotate-ldap-credential`.
@@ -94,7 +94,7 @@ reports with `POST /api/node/ops/result`:
 The client uses rustls, TLS 1.3 only, ML-KEM hybrid key exchange only (no classical fallback).
 
 API calls of node-sync use `curl --proto =https --tlsv1.3 --curves X25519MLKEM768:…` with the
-bearer key passed on stdin; all values are validated before use (see the compute-node README).
+bearer key passed on stdin; all values are validated before use (see the dari-client README).
 
 Security note: `sec=sys` means root on a compute node can act as any uid whose files that node
 mounts. Exports are therefore scoped per node: shares to the nodes allowed to use them, homes to
@@ -135,7 +135,7 @@ From 2.0: the package now installs nslcd/libnss-ldapd (configured from DARI), mo
 /etc/nslcd.conf                  generated (0600)
 /var/lib/dari/routes             last good list of routes to the other sites ("subnet via")
 /var/lib/dari/home-root          home root of this node (when it hosts the DARI homes)
-/usr/lib/dari/storage/node-sync  synchronisation script (+ common.sh, shared with compute-node)
+/usr/lib/dari/storage/node-sync  synchronisation script (+ common.sh, shared with dari-client)
 /usr/lib/dari/dari-node          node ops executor (static binary)
 /usr/lib/systemd/system/dari-storage-update.{service,timer}, dari-node-ops.service
 ```
@@ -143,6 +143,6 @@ From 2.0: the package now installs nslcd/libnss-ldapd (configured from DARI), mo
 ## Building
 
 ```bash
-./build.sh        # copies common.sh from ../compute-node, builds dari-node in docker, needs dpkg-deb
+./build.sh        # copies common.sh from ../client, builds dari-node in docker, needs dpkg-deb
 DARI_NODE_BIN=/path/to/dari-node ./build.sh   # use a prebuilt static dari-node instead
 ```

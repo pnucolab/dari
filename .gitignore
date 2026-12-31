@@ -14,3 +14,6 @@ frontend/build
 .svelte-kit
 .pnpm-store
 compose.override.yml
+
+# built packages
+*.deb

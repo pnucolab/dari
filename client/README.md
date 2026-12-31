@@ -1,6 +1,6 @@
-# dari-compute-node
+# dari-client
 
-Debian package that connects a compute node to DARI:
+Debian package that connects a server to DARI (formerly `dari-compute-node`):
 
 1. **LDAP logins** (nslcd + pam_ldap) over post-quantum LDAPS — the building's **LDAP replica**
    (site satellite) first, the central DARI LDAP as failover
@@ -37,8 +37,19 @@ Storage servers use the companion package [`dari-storage-node`](../storage-node/
 ## Installation
 
 ```bash
-sudo apt install ./dari-compute-node_2.2.1_amd64.deb
+sudo apt install ./dari-client_2.3.0_amd64.deb
 ```
+
+Upgrading a server that has `dari-compute-node` (< 2.3.0): install both packages built by
+`build.sh` together, so the old package is upgraded to the empty transitional package instead of
+being removed (its removal scripts would undo the LDAP and autofs setup):
+
+```bash
+sudo apt install ./dari-client_2.3.0_amd64.deb ./dari-compute-node_2.3.0_all.deb
+sudo apt remove dari-compute-node   # optional, afterwards
+```
+
+`/etc/dari/compute-node.conf` is moved to `/etc/dari/client.conf`.
 
 debconf asks for:
 
@@ -49,10 +60,10 @@ debconf asks for:
 | `ldap_uri` | optional override: space-separated `ldaps://host[:port]` URIs, tried in order (default: the URIs announced by DARI) |
 | `allsmi_port` | all-smi API port (default 9100) |
 
-Unattended installs can preseed `dari-compute-node/api_url` (string) and
-`dari-compute-node/api_key` (password) with `debconf-set-selections`.
+Unattended installs can preseed `dari-client/api_url` (string) and
+`dari-client/api_key` (password) with `debconf-set-selections`.
 
-Reconfigure with `sudo dpkg-reconfigure dari-compute-node` (or `dari-compute-setup`). On
+Reconfigure with `sudo dpkg-reconfigure dari-client` (or `dari-client-setup`). On
 reconfigure two more questions appear: **re-pin the LDAP CAs** (only after the central DARI LDAP
 CA was regenerated) and **rotate the LDAP service password**. An empty API key keeps the installed key.
 
@@ -60,7 +71,7 @@ CA was regenerated) and **rotate the LDAP service password**. An empty API key k
 
 ### Synchronisation
 
-`dari-update.timer` runs `/usr/lib/dari/compute/node-sync` every minute (and `postinst` runs it
+`dari-update.timer` runs `/usr/lib/dari/client/node-sync` every minute (and `postinst` runs it
 once). Every API call is
 
 ```
@@ -69,7 +80,7 @@ curl --proto =https --tlsv1.3 --curves X25519MLKEM768:SecP256r1MLKEM768:SecP384r
 ```
 
 with the bearer header passed to curl on stdin, so the key never appears in a URL or in the
-process list. `tls_groups` in `/etc/dari/compute-node.conf` overrides the group list (only needed
+process list. `tls_groups` in `/etc/dari/client.conf` overrides the group list (only needed
 if the DARI API sits behind a proxy with a different ML-KEM group set; classical groups are
 refused by DARI anyway).
 
@@ -78,7 +89,7 @@ Every value received from the API is validated before it is written anywhere: DN
 (strict), route subnets (IPv4 network address with host bits zero, prefix 8–32), CA certificates
 (CA:TRUE, at most 8), export paths and mount points (`^/[A-Za-z0-9._/-]+$`, no `..`, not `/`; mount points
 must not be under `/bin /boot /dev /etc /home /lib* /proc /root /run /sbin /sys /usr /var /tmp`).
-Invalid entries are skipped and logged (`journalctl -t dari-compute`).
+Invalid entries are skipped and logged (`journalctl -t dari-client`).
 
 API endpoints used: `GET /api/node/config`, `POST /api/node/ldap-credential`; by `dari-node`: `/api/node/nfssudo/*`, `/api/node/ops/*`,
 `POST /api/node/audit`.
@@ -101,7 +112,7 @@ API endpoints used: `GET /api/node/config`, `POST /api/node/ldap-credential`; by
     single CA pinned by 2.1.x as the anchor.
   - later bundles are taken over automatically **only while they still contain the anchor**: site
     CAs may be added (satellite registered), renewed or removed, but a bundle without the pinned
-    central CA is refused with a warning (`journalctl -t dari-compute`) and the pinned bundle is
+    central CA is refused with a warning (`journalctl -t dari-client`) and the pinned bundle is
     kept until an admin re-pins.
   - every certificate must be a CA certificate (`CA:TRUE`), at most 8; anything else in the PEM
     is dropped, an invalid bundle is ignored.
@@ -250,7 +261,7 @@ these, classical names are ignored — there is no classical fallback).
 ## Files
 
 ```
-/etc/dari/compute-node.conf      settings (api_url, ldap_uri, mount_options, allsmi_port, tls_groups)
+/etc/dari/client.conf      settings (api_url, ldap_uri, mount_options, allsmi_port, tls_groups)
 /etc/dari/api-key                API key (0600)
 /etc/dari/ldap-ca.crt            pinned LDAP CA bundle (central CA + site replica CA)
 /etc/dari/ldap-ca.anchor         SHA-256 fingerprint of the pinned central CA
@@ -263,13 +274,13 @@ these, classical names are ignored — there is no classical fallback).
 /var/lib/dari/routes             last good list of routes to the other sites ("subnet via")
 /var/lib/dari/requested-packages packages installed through DARI package requests
 /var/lib/dari/sudo-forward.cursor journal cursor of the sudo audit forwarder
-/usr/lib/dari/compute/node-sync  synchronisation script (+ common.sh)
+/usr/lib/dari/client/node-sync  synchronisation script (+ common.sh)
 /usr/lib/dari/dari-node          nfssudo / labd / ops / sudo-forward / scratch-purge
 /usr/bin/nfssudo                 -> /usr/lib/dari/dari-node
 /usr/lib/systemd/system/dari-update.{service,timer},
     dari-node-ops.service, dari-nfssudo.{socket,service}, dari-sudo-forward.{service,timer},
     dari-scratch-purge.{service,timer}
-/usr/bin/dari-compute-setup      = dpkg-reconfigure dari-compute-node
+/usr/bin/dari-client-setup      = dpkg-reconfigure dari-client
 ```
 
 ## Upgrading from 2.1
@@ -289,7 +300,7 @@ NFS over the physical network. After the DARI server has been upgraded:
 
 1. In **Admin > Servers**, rotate the node's API key if you want a new one (the old key keeps
    working).
-2. `sudo apt install ./dari-compute-node_2.2.1_amd64.deb` — the API key moves from the config file
+2. `sudo apt install ./dari-client_2.2.1_amd64.deb` — the API key moves from the config file
    to `/etc/dari/api-key`, the new ML-DSA CA bundle is pinned from the API, the node gets its LDAP
    service account, and the maps switch to the NFS IPs from DARI (assign the node to a site with
    an NFS IP first).
@@ -297,7 +308,7 @@ NFS over the physical network. After the DARI server has been upgraded:
 ## Building
 
 ```bash
-./build.sh        # needs dpkg-deb and docker; writes dari-compute-node_<version>_<arch>.deb
+./build.sh        # needs dpkg-deb and docker; writes dari-client_<version>_<arch>.deb
 DARI_NODE_BIN=/path/to/dari-node ./build.sh   # use a prebuilt static dari-node instead
 ```
 
@@ -307,6 +318,6 @@ binary.
 
 ## Removal
 
-`sudo apt remove dari-compute-node` stops the timers and services, removes the owner-lab sudo
+`sudo apt remove dari-client` stops the timers and services, removes the owner-lab sudo
 rule and the DARI routes (protocol 222), unmounts the automounts, restores `nsswitch.conf` and
 `/home`. `purge` also deletes the API key, LDAP credential, pinned CA bundle and route list.

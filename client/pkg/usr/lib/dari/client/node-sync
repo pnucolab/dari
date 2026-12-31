@@ -1,5 +1,5 @@
 #!/bin/bash
-# dari-compute-node: synchronise this compute node with DARI (run by dari-update.timer every
+# dari-client: synchronise this server with DARI (run by dari-update.timer every
 # minute and by the package's postinst).
 #  - LDAP (nslcd): PQ-only LDAPS, this site's replica first then central (failover), pinned CA
 #    bundle, per-node bind DN + password
@@ -14,10 +14,12 @@
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 ROLE=compute  # used by common.sh
-export ROLE
-CONF=/etc/dari/compute-node.conf
+PKG=dari-client
+LOG_TAG=dari-client
+export ROLE PKG LOG_TAG
+CONF=/etc/dari/client.conf
 # shellcheck source=common.sh
-. /usr/lib/dari/compute/common.sh
+. /usr/lib/dari/client/common.sh
 
 AUTOFS_MASTER=/etc/auto.master.d/dari.autofs
 AUTO_HOME=$DARI_DIR/auto.home
@@ -33,7 +35,7 @@ for arg in "$@"; do
     esac
 done
 
-exec 9>/run/dari-compute-sync.lock
+exec 9>/run/dari-client-sync.lock
 flock -n 9 || exit 0
 
 load_api || exit 0          # not configured yet
@@ -81,7 +83,7 @@ sudo_sync() {
         log "invalid owner_lab from API; sudo rule unchanged"
         return 0
     fi
-    content="# managed by dari-compute-node: the admins of lab $lab (owner lab of this server) are root here
+    content="# managed by dari-client: the admins of lab $lab (owner lab of this server) are root here
 Defaults:%$sgrp timestamp_timeout=5, use_pty, log_output
 %$sgrp ALL=(ALL:ALL) ALL"
     if [ -f "$SUDOERS" ] && [ "$(cat "$SUDOERS")" == "$content" ]; then
@@ -160,7 +162,7 @@ mount_opts() {
     fi
 }
 
-master="# DARI automounter - managed by dari-compute-node"
+master="# DARI automounter - managed by dari-client"
 home_addr=$(jq -r '.home_server_address // .home_server_ip // empty' <<< "$CFG")
 home_same=$(jq -r 'if has("home_server_same_site") then (.home_server_same_site | tostring) else "" end' <<< "$CFG")
 home_root=$(jq -r '.home_root // "/dari-home"' <<< "$CFG")

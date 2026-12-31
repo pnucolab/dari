@@ -17,7 +17,7 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 ROLE=storage  # used by common.sh
 export ROLE
 CONF=/etc/dari/storage-node.conf
-# shellcheck source=../../../../../../compute-node/pkg/usr/lib/dari/compute/common.sh
+# shellcheck source=../../../../../../client/pkg/usr/lib/dari/client/common.sh
 . /usr/lib/dari/storage/common.sh
 
 EXPORTS=/etc/exports.d/dari.exports

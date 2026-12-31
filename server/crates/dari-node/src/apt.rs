@@ -623,7 +623,7 @@ localonly:
     #[test]
     fn protected_packages() {
         for p in [
-            "dari-compute-node",
+            "dari-client",
             "nslcd",
             "openssh-server",
             "systemd-resolved",

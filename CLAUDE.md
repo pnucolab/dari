@@ -89,7 +89,7 @@ Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend 
    new flows from `tun+`. The VPN name of a user is the Linux username, for guests without one the
    guest ID (`api::common::vpn_name` / `VPN_NAME_SQL`); guests reach only servers without group
    restriction.
-6. **Nodes**: `compute-node/` and `storage-node/` Debian packages call `GET /api/node/config`,
+6. **Nodes**: `client/` and `storage-node/` Debian packages call `GET /api/node/config`,
    `POST /api/node/ldap-credential`, `GET /api/storage/config`, the node ops and nfssudo endpoints
    with `Authorization: Bearer <key>` (`POST /api/node/wireguard` → 410 `gone` since Phase 4).
    Node config carries `ldap_uris` (own site's replica first, then central), `ldap_ca_pem` (central
@@ -209,8 +209,8 @@ Removed in v2: backend (Django), celery_worker, celery_beat, rabbitmq, frontend 
   (public), `caddy/Caddyfile.admin` + `caddy/admin-start.sh` (admin site; validates `ADMIN_BIND`/
   `ADMIN_HOSTNAMES`) — baked into the image; CSP snippet `/etc/caddy/csp.caddy` generated at build.
 - `scripts/port-check.sh` — compares listening sockets with the expected published ports.
-- `compute-node/`, `storage-node/` — Debian packages (`build.sh`); shared helpers in
-  `compute-node/pkg/usr/lib/dari/compute/common.sh` (copied into the storage package at build).
+- `client/`, `storage-node/` — Debian packages (`build.sh`); shared helpers in
+  `client/pkg/usr/lib/dari/client/common.sh` (copied into the storage package at build).
 - `auto-update.sh` / `install-auto-update.sh` — host security updates (bash + jq + Go templates).
 
 ## Development Commands
@@ -228,7 +228,7 @@ cd frontend && pnpm run build && pnpm run check
 
 docker compose exec db psql -U dari -d dari
 docker compose exec ldap ldapsearch -Q -Y EXTERNAL -H ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi -b <base>
-compute-node/build.sh; storage-node/build.sh       # .deb packages (dpkg-deb)
+client/build.sh; storage-node/build.sh       # .deb packages (dpkg-deb)
 ```
 
 Useful checks after infra changes:

@@ -1,9 +1,10 @@
 # shellcheck shell=bash
-# Shared helpers of the DARI node packages (dari-compute-node, dari-storage-node):
+# Shared helpers of the DARI node packages (dari-client, dari-storage-node):
 # configuration, DARI API access, strict validation of every value received from the API,
 # LDAP (nslcd with replica/central failover and a pinned CA bundle) and the static routes to the
 # other sites' NFS subnets (via this building's DARI site satellite; nodes run no WireGuard).
-# Sourced by the role scripts; expects ROLE (compute|storage) and CONF to be set.
+# Sourced by the role scripts; expects ROLE (compute|storage) and CONF to be set, optionally
+# PKG (package name, default dari-$ROLE-node) and LOG_TAG (default dari-$ROLE).
 # shellcheck disable=SC2153
 
 DARI_DIR=/etc/dari
@@ -20,7 +21,8 @@ LDAP_CA_MAX=8
 # DARI API transport: TLS 1.3 with hybrid ML-KEM key exchange only (override with tls_groups)
 DEFAULT_TLS_GROUPS=X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024
 
-log() { logger -t "dari-$ROLE" -- "$*" 2>/dev/null || true; echo "dari-$ROLE: $*" >&2; }
+: "${PKG:=dari-$ROLE-node}" "${LOG_TAG:=dari-$ROLE}"
+log() { logger -t "$LOG_TAG" -- "$*" 2>/dev/null || true; echo "$LOG_TAG: $*" >&2; }
 die() { log "error: $*"; exit 1; }
 
 # --- configuration (/etc/dari/<role>-node.conf, "key = value" lines) --------------------------
@@ -232,7 +234,7 @@ ca_sync() {
                 log "LDAP CA bundle updated ($n certificate(s), central CA $anchor unchanged)"
             fi
         else
-            log "warning: DARI announces an LDAP CA bundle without the pinned central CA $anchor; keeping the pinned bundle. Re-pin with 'dpkg-reconfigure dari-$ROLE-node' or '$0 --repin-ca'"
+            log "warning: DARI announces an LDAP CA bundle without the pinned central CA $anchor; keeping the pinned bundle. Re-pin with 'dpkg-reconfigure $PKG' or '$0 --repin-ca'"
         fi
     fi
     rm -rf "$dir"
@@ -294,7 +296,7 @@ ldap_sync() {
     bind_dn=$(sed -n 1p "$LDAP_BIND")
     bind_pw=$(sed -n 2p "$LDAP_BIND")
 
-    nslcd="# managed by dari-$ROLE-node (regenerated every minute; edit /etc/dari/$ROLE-node.conf)
+    nslcd="# managed by $PKG (regenerated every minute; edit $CONF)
 uid nslcd
 gid nslcd
 

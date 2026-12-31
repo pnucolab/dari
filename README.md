@@ -317,7 +317,7 @@ Details:
 
 Register the server in **Admin > Servers** (the API key is shown once), then install the package:
 
-- [compute-node/README.md](compute-node/README.md) — nslcd (PQ LDAPS, pinned CA, per-node bind
+- [client/README.md](client/README.md) — nslcd (PQ LDAPS, pinned CA, per-node bind
   DN, `nss_min_uid 70000`, the building's replica first), autofs homes/shares, routes to the
   other buildings, all-smi
 - [storage-node/README.md](storage-node/README.md) — NFS exports to the clients' NFS addresses
@@ -326,7 +326,7 @@ Register the server in **Admin > Servers** (the API key is shown once), then ins
 Nodes no longer run WireGuard themselves (packages ≥ 2.2.0); `POST /api/node/wireguard` answers
 `410 Gone`.
 
-Build the packages with `compute-node/build.sh` / `storage-node/build.sh`. Both ship the
+Build the packages with `client/build.sh` / `storage-node/build.sh`. Both ship the
 `dari-node` helper (node ops executor, `nfssudo`, sudo audit forwarder).
 
 ## Sites, NFS and lab admins
@@ -502,7 +502,7 @@ Named volumes: `ldap_run` (ldapi socket), `vpn_run` (OpenVPN management sockets)
   or was revoked; enable OTP again in the portal.
 - **VPN: connected but servers unreachable** — check `db/vpn_policy/acl` contains the user and
   the server IP (server allowed groups), and `docker compose exec vpn ipset list vpn_allow`.
-- **Node: `getent passwd <user>` empty** — `journalctl -t dari-compute`; the user must be in one of
+- **Node: `getent passwd <user>` empty** — `journalctl -t dari-client`; the user must be in one of
   the server's allowed groups; `openssl s_client -connect <dari>:636` from the node must show
   `X25519MLKEM768`.
 - **LDAP account locked** after failed logins — wait 15 minutes or have an admin reset the password.

@@ -3,9 +3,12 @@ set -e
 
 . /usr/share/debconf/confmodule
 
-CONF=/etc/dari/compute-node.conf
+CONF=/etc/dari/client.conf
 KEY_FILE=/etc/dari/api-key
 NSSWITCH_BACKUP=/etc/nsswitch.conf.dari-backup
+# dari-compute-node (<< 2.3.0) kept its configuration in compute-node.conf
+LEGACY_CONF=/etc/dari/compute-node.conf
+[ -f "$CONF" ] || [ ! -f "$LEGACY_CONF" ] || mv "$LEGACY_CONF" "$CONF"
 OLD_DEFAULT_MOUNT_OPTIONS="rw,soft,intr,timeo=30"
 DEFAULT_MOUNT_OPTIONS="rw,hard,timeo=600,retrans=2"
 
@@ -16,20 +19,20 @@ case "$1" in
         # libldap must be built against OpenSSL >= 3.5 (GnuTLS has no ML-KEM)
         lib=$(ldconfig -p | awk '/libldap\.so\.2 / { print $NF; exit }')
         if [ -n "$lib" ] && ! ldd "$lib" | grep -q 'libssl\.so\.3'; then
-            echo "dari-compute-node: $lib is not linked against OpenSSL 3; post-quantum LDAPS is impossible on this system" >&2
+            echo "dari-client: $lib is not linked against OpenSSL 3; post-quantum LDAPS is impossible on this system" >&2
             exit 1
         fi
 
-        db_get dari-compute-node/api_url; API_URL="$RET"
-        db_get dari-compute-node/api_key; API_KEY="$RET"
-        db_get dari-compute-node/ldap_uri; LDAP_URI="$RET"
-        db_get dari-compute-node/allsmi_port; ALLSMI_PORT="$RET"
-        db_get dari-compute-node/repin_ldap_ca; REPIN="$RET"
-        db_get dari-compute-node/rotate_ldap_credential; ROTATE="$RET"
+        db_get dari-client/api_url; API_URL="$RET"
+        db_get dari-client/api_key; API_KEY="$RET"
+        db_get dari-client/ldap_uri; LDAP_URI="$RET"
+        db_get dari-client/allsmi_port; ALLSMI_PORT="$RET"
+        db_get dari-client/repin_ldap_ca; REPIN="$RET"
+        db_get dari-client/rotate_ldap_credential; ROTATE="$RET"
         # secrets and one-shot actions are not kept in the debconf database
-        db_set dari-compute-node/api_key ""
-        db_set dari-compute-node/repin_ldap_ca false
-        db_set dari-compute-node/rotate_ldap_credential false
+        db_set dari-client/api_key ""
+        db_set dari-client/repin_ldap_ca false
+        db_set dari-client/rotate_ldap_credential false
 
         mkdir -p /etc/dari
         chmod 755 /etc/dari
@@ -43,7 +46,7 @@ case "$1" in
                 ip link delete dari 2>/dev/null || true
             fi
             rm -f /etc/wireguard/dari.conf /etc/wireguard/dari.key /etc/dari/guard.nft /run/dari/wg-peers
-            echo "dari-compute-node: removed the node-level WireGuard interface of 2.1.x (NFS between buildings now goes through the site satellites)"
+            echo "dari-client: removed the node-level WireGuard interface of 2.1.x (NFS between buildings now goes through the site satellites)"
         fi
         if command -v nft >/dev/null 2>&1; then nft delete table inet dari_guard 2>/dev/null || true; fi
         rm -f /etc/systemd/system/sysinit.target.wants/dari-compute-guard.service
@@ -54,7 +57,7 @@ case "$1" in
         fi
         if [ -n "$API_KEY" ]; then
             if ! [[ "$API_KEY" =~ ^[A-Za-z0-9._~+/=-]{16,256}$ ]]; then
-                echo "dari-compute-node: the API key contains invalid characters" >&2
+                echo "dari-client: the API key contains invalid characters" >&2
                 exit 1
             fi
             (umask 077 && printf '%s\n' "$API_KEY" > "$KEY_FILE")
@@ -68,7 +71,7 @@ case "$1" in
         TLS_GROUPS=$(confval tls_groups)
 
         cat > "$CONF.tmp" <<CONF
-# DARI compute node configuration (written by the package; dpkg-reconfigure dari-compute-node)
+# DARI client configuration (written by the package; dpkg-reconfigure dari-client)
 # The API key is kept in /etc/dari/api-key (0600).
 
 # DARI API (HTTPS, TLS 1.3 with ML-KEM key exchange only)
@@ -94,7 +97,7 @@ CONF
 
         # Free /home for autofs: move existing local home directories to /home.local
         if [ -d /home ] && [ ! -L /home ] && [ ! -d /home.local ]; then
-            echo "dari-compute-node: Migrating existing home directories to /home.local..."
+            echo "dari-client: Migrating existing home directories to /home.local..."
             mkdir -p /home.local
             for dir in /home/*/; do
                 [ -d "$dir" ] || continue
@@ -120,9 +123,9 @@ CONF
             args=()
             [ "$REPIN" = true ] && args+=(--repin-ca)
             [ "$ROTATE" = true ] && args+=(--rotate-ldap-credential)
-            if ! /usr/lib/dari/compute/node-sync "${args[@]}"; then
-                echo "dari-compute-node: initial synchronisation failed; see 'journalctl -t dari-compute'." >&2
-                echo "dari-compute-node: the timer retries every minute." >&2
+            if ! /usr/lib/dari/client/node-sync "${args[@]}"; then
+                echo "dari-client: initial synchronisation failed; see 'journalctl -t dari-client'." >&2
+                echo "dari-client: the timer retries every minute." >&2
             fi
         fi
 
@@ -133,7 +136,7 @@ CONF
         systemctl try-restart dari-nfssudo.service 2>/dev/null || true
 
         echo ""
-        echo "dari-compute-node configured. To reconfigure: sudo dpkg-reconfigure dari-compute-node"
+        echo "dari-client configured. To reconfigure: sudo dpkg-reconfigure dari-client"
         echo ""
         ;;
 esac

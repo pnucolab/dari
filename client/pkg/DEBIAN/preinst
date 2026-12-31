@@ -7,13 +7,13 @@ case "$1" in
         if [ -r /etc/os-release ]; then
             . /etc/os-release
             case "$ID" in
-                debian) [ -z "${VERSION_ID:-}" ] || dpkg --compare-versions "${VERSION_ID:-0}" ge 13 || { echo "dari-compute-node: Debian 13 or newer is required" >&2; exit 1; } ;;
-                ubuntu) dpkg --compare-versions "${VERSION_ID:-0}" ge 26.04 || { echo "dari-compute-node: Ubuntu 26.04 or newer is required" >&2; exit 1; } ;;
+                debian) [ -z "${VERSION_ID:-}" ] || dpkg --compare-versions "${VERSION_ID:-0}" ge 13 || { echo "dari-client: Debian 13 or newer is required" >&2; exit 1; } ;;
+                ubuntu) dpkg --compare-versions "${VERSION_ID:-0}" ge 26.04 || { echo "dari-client: Ubuntu 26.04 or newer is required" >&2; exit 1; } ;;
             esac
         fi
         if command -v openssl >/dev/null; then
             ver=$(openssl version | awk '{print $2}')
-            dpkg --compare-versions "${ver%%[a-z-]*}" ge 3.5 || { echo "dari-compute-node: OpenSSL >= 3.5 is required (found $ver)" >&2; exit 1; }
+            dpkg --compare-versions "${ver%%[a-z-]*}" ge 3.5 || { echo "dari-client: OpenSSL >= 3.5 is required (found $ver)" >&2; exit 1; }
         fi
         ;;
 esac

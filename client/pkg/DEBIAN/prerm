@@ -30,7 +30,7 @@ case "$1" in
 
         # Restore /home from /home.local
         if [ -d /home.local ]; then
-            echo "dari-compute-node: Restoring home directories from /home.local..."
+            echo "dari-client: Restoring home directories from /home.local..."
             for dir in /home.local/*/; do
                 [ -d "$dir" ] || continue
                 username=$(basename "$dir")
@@ -48,7 +48,7 @@ case "$1" in
         systemctl restart nslcd 2>/dev/null || true
         systemctl start autofs 2>/dev/null || true
         systemctl daemon-reload 2>/dev/null || true
-        echo "dari-compute-node removed."
+        echo "dari-client removed."
         ;;
 esac
 

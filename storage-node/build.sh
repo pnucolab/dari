@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the dari-storage-node deb package (needs dpkg-deb and docker for the static dari-node
 # binary; set DARI_NODE_BIN=/path/to/dari-node to use a prebuilt one). The shared helpers
-# (common.sh) and the binary build live in the compute-node tree.
+# (common.sh) and the binary build live in the client tree.
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -9,8 +9,8 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
 cp -a pkg "$stage/pkg"
-cp ../compute-node/pkg/usr/lib/dari/compute/common.sh "$stage/pkg/usr/lib/dari/storage/common.sh"
-../compute-node/build-dari-node.sh "$stage/bin"
+cp ../client/pkg/usr/lib/dari/client/common.sh "$stage/pkg/usr/lib/dari/storage/common.sh"
+../client/build-dari-node.sh "$stage/bin"
 install -D -m 755 "$stage/bin/dari-node" "$stage/pkg/usr/lib/dari/dari-node"
 install -D -m 644 README.md "$stage/pkg/usr/share/doc/dari-storage-node/README.md"
 

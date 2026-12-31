@@ -1,27 +1,27 @@
-Template: dari-compute-node/api_url
+Template: dari-client/api_url
 Type: string
 Description: DARI API URL
  The URL of the DARI API, e.g. https://dari.example.com/api (HTTPS only).
 
-Template: dari-compute-node/api_key
+Template: dari-client/api_key
 Type: password
-Description: API key for this compute node
+Description: API key for this server
  The API key shown once when the server was registered (or its key rotated) in the DARI admin
  panel (Admin > Servers). Leave empty to keep the key that is already installed.
 
-Template: dari-compute-node/ldap_uri
+Template: dari-client/ldap_uri
 Type: string
 Description: LDAP server URIs (optional)
  ldaps:// URI(s) of the LDAP servers, space-separated, tried in order. Leave empty to use the
  URIs announced by DARI (the building's satellite LDAP replica first, then the central DARI LDAP).
 
-Template: dari-compute-node/allsmi_port
+Template: dari-client/allsmi_port
 Type: string
 Default: 9100
 Description: all-smi API port
  Port of the all-smi API mode endpoint polled by DARI.
 
-Template: dari-compute-node/repin_ldap_ca
+Template: dari-client/repin_ldap_ca
 Type: boolean
 Default: false
 Description: Replace the pinned LDAP CA certificates?
@@ -29,7 +29,7 @@ Description: Replace the pinned LDAP CA certificates?
  accepted as long as DARI's bundle still contains it. Replace the pinned bundle with the one DARI
  announces now (only needed after the central DARI LDAP CA was regenerated)?
 
-Template: dari-compute-node/rotate_ldap_credential
+Template: dari-client/rotate_ldap_credential
 Type: boolean
 Default: false
 Description: Request a new LDAP service password for this node?
