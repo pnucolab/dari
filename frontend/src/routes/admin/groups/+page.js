@@ -5,15 +5,10 @@ export async function load({ depends }) {
     // re-run with invalidate('app:groups') after a change
     depends('app:groups');
 
-    const [response, response2] = await Promise.all([get('groups'), get('groupadmins')]);
-    if (!response.ok || !response2.ok) {
-        return {
-            error: (!response.ok ? response : response2).status
-        };
-    }
-
+    const [groups, directory] = await Promise.all([get('groups'), get('user-directory')]);
+    if (!groups.ok) return { error: groups.status };
     return {
-        groups: response.data,
-        admins: response2.data
+        groups: groups.data,
+        directory: directory.ok && Array.isArray(directory.data) ? directory.data : [],
     };
 }

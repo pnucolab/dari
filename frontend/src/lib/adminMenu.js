@@ -39,6 +39,7 @@ export const ADMIN_SECTIONS = [
             { href: '/admin/nfsshares', icon: 'folder', label: 'admin.menu.nfsshares', admin: true },
             { href: '/admin/oauth', icon: 'key', label: 'admin.menu.oauth', admin: true },
             { href: '/admin/accounts', icon: 'avatar', label: 'admin.menu.accounts', admin: true },
+            { href: '/admin/transfer', icon: 'user', label: 'admin.users.transfer_title', superuser: true },
             { href: '/admin/settings', icon: 'adjustments-horizontal', label: 'admin.menu.settings', superuser: true },
             { href: '/admin/email', icon: 'envelope', label: 'admin.menu.email', superuser: true },
         ],

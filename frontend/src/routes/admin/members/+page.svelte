@@ -7,81 +7,118 @@
         TableBody,
         TableBodyRow,
         TableBodyCell,
-        Input,
+        Label,
         Button,
         Modal,
         Icon,
+        Alert,
     } from '#lib/components/ui/index.js';
-    import { refreshAll } from '$app/navigation';
+    import MemberSelector from '#lib/components/MemberSelector.svelte';
+    import { invalidate } from '$app/navigation';
     import { get } from '#lib/translations.js';
     import { put } from '#lib/api.js';
+    import { errorText } from '#lib/errors.js';
 
     let { data } = $props();
 
     const i18n = get();
 
-    let searchTerm = $state('');
     let groups = $derived(data.groups ?? []);
-    let maxgid = $derived(groups.length?(Math.max(...groups.map(group => parseInt(group.gid))) + 1):1000);
-    let filteredGroups = $derived(groups.filter(group => 
-        group.name.toLowerCase().includes(searchTerm.toLowerCase())
-    ));
+    let directory = $derived(data.directory ?? []);
+    let searchTerm = $state('');
+    let filtered = $derived(groups.filter(g => {
+        const q = searchTerm.toLowerCase();
+        return g.name.toLowerCase().includes(q) || String(g.members ?? '').toLowerCase().includes(q);
+    }));
 
-    async function confirmGroupmod() {
-        const response = await put('group', {
-            pk: Number(editingGroup.pk),
-            name: editingGroup.name,
-            gid: Number(editingGroup.gid),
-            members: String(editingGroup.members ?? ''),
-        });
-        if (response.ok) {
-            refreshAll();
+    /** @param {string} csv */
+    const split = (csv) => String(csv ?? '').split(',').map(s => s.trim()).filter(Boolean);
+
+    let editModal = $state(false);
+    let editGroup = $state(null);
+    /** @type {string[]} */
+    let editMembers = $state([]);
+    /** @type {string | null} */
+    let formError = $state(null);
+    let saving = $state(false);
+
+    function openEdit(g) {
+        editGroup = g;
+        editMembers = split(g.members);
+        formError = null;
+        editModal = true;
+    }
+
+    /** @param {SubmitEvent} event */
+    async function save(event) {
+        event.preventDefault();
+        if (!editGroup) return;
+        formError = null;
+        saving = true;
+        const response = await put('group', { pk: Number(editGroup.pk), members: editMembers.join(',') });
+        saving = false;
+        if (!response.ok) {
+            formError = errorText(i18n, response.data?.error, 'admin.groups.error', response.status);
+            return;
         }
+        editModal = false;
+        invalidate('app:groups');
     }
-
-    function cancelGroupmod() {
-        editingGroup = null;
-    }
-
-    let confirmModal = $state(false);
-    let editingGroup = $state(null);
 </script>
 
-<Modal title={i18n.t('common.confirm')} bind:open={confirmModal} size="xs" autoclose>
-    <div class="text-center">
-        <Icon name="exclamation-circle" class="mx-auto mb-4 text-gray-400 w-12 h-12 dark:text-gray-200" />
-        <h3 class="mb-5 text-lg font-normal text-gray-500 dark:text-gray-400">{i18n.t('common.confirm_edit')}</h3>
-        <Button color="red" onclick={confirmGroupmod}>{i18n.t('common.yes')}</Button>
-        <Button color="alternative" onclick={cancelGroupmod}>{i18n.t('common.no')}</Button>
-    </div>
+<Modal bind:open={editModal} size="md" autoclose={false} class="w-full">
+    <form id="members-form" class="space-y-4" onsubmit={save}>
+        <h3 class="mb-4 text-xl font-medium text-gray-900">{editGroup?.name ?? ''}</h3>
+        <Label class="w-full space-y-2">
+            <span>{i18n.t('common.members')} ({editMembers.length})</span>
+            <MemberSelector users={directory} bind:selected={editMembers} />
+        </Label>
+        {#if formError}
+        {#key formError}
+        <Alert color="red" dismissable>{formError}</Alert>
+        {/key}
+        {/if}
+    </form>
+    {#snippet footer()}
+        <Button color="blue" type="submit" form="members-form" disabled={saving}>{i18n.t('common.save')}</Button>
+        <Button color="alternative" onclick={() => editModal = false}>{i18n.t('common.cancel')}</Button>
+    {/snippet}
 </Modal>
 
-<div class="grid grid-cols-1 lg:grid-cols-2 gap-4 p-4 w-full">
-    <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400 lg:col-span-2">
-        <TableSearch placeholder={i18n.t('common.search_group_name')} class="text-center" hoverable={true} bind:inputValue={searchTerm}>
+<div class="grid grid-cols-1 gap-4 p-4 w-full">
+    {#if data.error}
+    <Alert color="red">{errorText(i18n, null, 'admin.groups.error', data.error)}</Alert>
+    {/if}
+    <Card size="xl" class="p-4 sm:p-6 text-gray-500">
+        <h5 class="mb-5 text-2xl font-bold tracking-tight text-gray-900">{i18n.t('admin.menu.members')}</h5>
+        <TableSearch placeholder={i18n.t('common.search_group_name')} hoverable={true} bind:inputValue={searchTerm}>
             <TableHead>
                 <TableHeadCell width="15%">{i18n.t('common.group_name')}</TableHeadCell>
-                <TableHeadCell width="15%">GID</TableHeadCell>
+                <TableHeadCell width="10%">GID</TableHeadCell>
                 <TableHeadCell>{i18n.t('common.members')}</TableHeadCell>
-                <TableHeadCell width="100px">{i18n.t('common.actions')}</TableHeadCell>
+                <TableHeadCell width="80px">{i18n.t('common.actions')}</TableHeadCell>
             </TableHead>
             <TableBody class="divide-y">
-                {#if filteredGroups.length === 0}
-                    <TableBodyRow>
-                        <TableBodyCell colspan="4" class="text-center">{i18n.t('common.no_groups')}</TableBodyCell>
-                    </TableBodyRow>
+                {#if filtered.length === 0}
+                <TableBodyRow>
+                    <TableBodyCell colspan="4" class="text-center">{i18n.t('common.no_groups')}</TableBodyCell>
+                </TableBodyRow>
                 {/if}
-                {#each filteredGroups as group}
-                    <TableBodyRow>
-                        <TableBodyCell>{group.name}</TableBodyCell>
-                        <TableBodyCell>{group.gid}</TableBodyCell>
-                        <TableBodyCell><Input type="text" bind:value={group.members} /></TableBodyCell>
-                        <TableBodyCell>
-                            <Button pill outline size="xs" color="blue" onclick={() => {editingGroup = group; confirmModal = true;}}>
-                                {i18n.t('common.apply')}
-                            </Button>
-                        </TableBodyCell>
-                    </TableBodyRow>
+                {#each filtered as g (g.pk)}
+                <TableBodyRow>
+                    <TableBodyCell class="font-medium text-gray-900">{g.name}</TableBodyCell>
+                    <TableBodyCell>{g.gid}</TableBodyCell>
+                    <TableBodyCell class="whitespace-normal">
+                        <div class="flex flex-wrap gap-1">
+                            {#each split(g.members) as m (m)}
+                            <span class="rounded bg-gray-100 px-2 py-0.5 text-xs text-gray-700">{m}</span>
+                            {/each}
+                        </div>
+                    </TableBodyCell>
+                    <TableBodyCell>
+                        <Button size="sm" color="alternative" class="border-0" title={i18n.t('common.edit')} aria-label={i18n.t('common.edit')} onclick={() => openEdit(g)}><Icon name="edit" class="w-4 h-4" /></Button>
+                    </TableBodyCell>
+                </TableBodyRow>
                 {/each}
             </TableBody>
         </TableSearch>

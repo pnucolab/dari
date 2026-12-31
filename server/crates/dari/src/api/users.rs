@@ -617,6 +617,30 @@ pub async fn logs(State(st): State<Shared>, Authed(s): Authed, Params(p): Params
 }
 
 // ---------------------------------------------------------------------------------------------
+// GET /api/user-directory: Linux user names and names of active users (member pickers)
+
+#[derive(Serialize, FromRow)]
+pub struct DirectoryOut {
+    username: String,
+    name: String,
+}
+
+pub async fn user_directory(State(st): State<Shared>, viewer: crate::web::admin::Viewer) -> ApiResult<Json<Vec<DirectoryOut>>> {
+    if let crate::web::admin::Viewer::User(s) = &viewer
+        && !s.user.is_groupadmin
+    {
+        return Err(ApiError::forbidden());
+    }
+    let rows = sqlx::query_as(
+        "SELECT l.username, u.name FROM linux_accounts l JOIN users u ON u.id = l.user_id
+         WHERE u.is_active ORDER BY l.username",
+    )
+    .fetch_all(&st.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+// ---------------------------------------------------------------------------------------------
 // group admins
 
 #[derive(Serialize)]
@@ -685,6 +709,9 @@ pub async fn set_groupadmin(State(st): State<Shared>, _a: Superuser, Params(p): 
         .bind(!names.is_empty())
         .execute(&mut *tx)
         .await?;
+    if names.is_empty() {
+        sqlx::query("DELETE FROM admin_accounts WHERE role = 'group' AND ldap_user = $1").bind(&linux).execute(&mut *tx).await?;
+    }
     crate::labadm::sync_labs(&mut tx, &st.ldap, labs).await?;
     tx.commit().await?;
     Ok(success())
@@ -697,6 +724,8 @@ pub async fn delete_groupadmin(State(st): State<Shared>, _a: Superuser, Params(p
     let labs = crate::labadm::labs_of_user(&mut tx, user_id).await?;
     sqlx::query("DELETE FROM group_admins WHERE user_id = $1").bind(user_id).execute(&mut *tx).await?;
     sqlx::query("UPDATE users SET is_groupadmin = false WHERE id = $1").bind(user_id).execute(&mut *tx).await?;
+    // its admin account (role group) goes too; sessions cascade
+    sqlx::query("DELETE FROM admin_accounts WHERE role = 'group' AND ldap_user = $1").bind(&linux).execute(&mut *tx).await?;
     crate::labadm::sync_labs(&mut tx, &st.ldap, labs).await?;
     tx.commit().await?;
     Ok(success())

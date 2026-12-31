@@ -2,18 +2,15 @@ import { redirect } from '@sveltejs/kit';
 import { get } from '#lib/api.js';
 
 /** @type {import('./$types').PageLoad} */
-export async function load({ parent }) {
-    const data = await parent();
-    if (!data.admin?.is_groupadmin) redirect(303, '/admin/');
+export async function load({ parent, depends }) {
+    depends('app:groups');
+    const { admin } = await parent();
+    if (!admin?.is_groupadmin) redirect(303, '/admin/');
 
-    const response = await get('groups');
-    if (!response.ok || response.status !== 200) {
-        return {
-            error: response.status
-        };
-    }
-
+    const [groups, directory] = await Promise.all([get('groups'), get('user-directory')]);
     return {
-        groups: response.data
+        groups: groups.ok && Array.isArray(groups.data) ? groups.data : [],
+        directory: directory.ok && Array.isArray(directory.data) ? directory.data : [],
+        error: groups.ok ? null : groups.status,
     };
 }

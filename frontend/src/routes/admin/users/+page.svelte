@@ -167,14 +167,6 @@
         if (report(response)) guestModal = false;
     }
 
-    async function transferUser(event) {
-        event.preventDefault();
-        const f = toObject(new FormData(event.currentTarget));
-        if (report(await post('transfer', { username_from: f.username_from, username_to: f.username_to }), i18n.t('admin.users.transfer_done'))) {
-            event.currentTarget.reset();
-        }
-    }
-
     let deleteModal = $state(false);
 </script>
 
@@ -357,25 +349,6 @@
         {/key}
     </div>
     {/if}
-    <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400 lg:col-span-2">
-        <form onsubmit={transferUser}>
-            <h5 class="mb-5 text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{i18n.t('admin.users.transfer_title')}</h5>
-            <Table class="text-center mb-5" hoverable={true}>
-                <TableHead>
-                    <TableHeadCell>{i18n.t('admin.users.transfer_from')}</TableHeadCell>
-                    <TableHeadCell>{i18n.t('admin.users.transfer_to')}</TableHeadCell>
-                    <TableHeadCell width="10%" style="min-width:80px">{i18n.t('common.actions')}</TableHeadCell>
-                </TableHead>
-                <TableBody class="divide-y">
-                    <TableBodyRow>
-                        <TableBodyCell><Input type="text" name="username_from" /></TableBodyCell>
-                        <TableBodyCell><Input type="text" name="username_to" /></TableBodyCell>
-                        <TableBodyCell><Button color="blue" type="submit">{i18n.t('admin.users.transfer')}</Button></TableBodyCell>
-                    </TableBodyRow>
-                </TableBody>
-            </Table>
-        </form>
-    </Card>
     <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400 lg:col-span-2">
         <div class="flex justify-between">
             <h5 class="mb-5 text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{i18n.t('admin.menu.users')}</h5>

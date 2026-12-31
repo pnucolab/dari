@@ -20,8 +20,9 @@
         Icon,
     } from '#lib/components/ui/index.js';
     import { onMount } from 'svelte';
+    import GroupSelector from '#lib/components/GroupSelector.svelte';
     import { get } from '#lib/translations.js';
-    import { get as apiGet, post } from '#lib/api.js';
+    import { get as apiGet, post, del, qs } from '#lib/api.js';
     import { errorText } from '#lib/errors.js';
     import { formatDate, ADMIN_USERNAME_RE, MIN_PASSWORD, MAX_PASSWORD } from '#lib/utils.js';
 
@@ -44,6 +45,16 @@
     let editPassword = $state('');
     let editPasswordConfirm = $state('');
     let editSuperuser = $state(false);
+    /** 'admin': every group; 'group': the groups in `editGroups` */
+    let editRole = $state('admin');
+    /** @type {string[]} */
+    let editGroups = $state([]);
+    let editNew = $state(true);
+    /** @type {any[]} */
+    let allGroups = $state([]);
+    /** @type {any} */
+    let removeTarget = $state(null);
+    let removeModal = $state(false);
     /** @type {string | null} */
     let formError = $state(null);
     let saving = $state(false);
@@ -71,7 +82,13 @@
     /** linked accounts use the LDAP password of that user: no own password */
     let ownPassword = $derived((editPk === null || editPk === me) && editLdap.trim() === '');
 
-    onMount(refresh);
+    onMount(async () => {
+        await refresh();
+        if (superuser) {
+            const r = await apiGet('groups');
+            if (r.ok && Array.isArray(r.data)) allGroups = r.data;
+        }
+    });
 
     async function refresh() {
         const response = await apiGet('admin/accounts');
@@ -92,6 +109,9 @@
         editPasswordConfirm = '';
         editSuperuser = false;
         editLdap = '';
+        editRole = 'admin';
+        editGroups = [];
+        editNew = true;
         formError = null;
         accountModal = true;
     }
@@ -104,6 +124,9 @@
         editPasswordConfirm = '';
         editSuperuser = account.is_superuser === true;
         editLdap = account.ldap_user ?? '';
+        editRole = account.role ?? 'admin';
+        editGroups = [...(account.groups ?? [])];
+        editNew = false;
         formError = null;
         accountModal = true;
     }
@@ -113,6 +136,27 @@
         event.preventDefault();
         formError = null;
         const creating = editPk === null;
+
+        if (editRole === 'group') {
+            if (!editLdap.trim()) {
+                formError = i18n.t('admin.accounts.error_ldap_user');
+                return;
+            }
+            if (editGroups.length === 0) {
+                formError = i18n.t('admin.accounts.error_groups');
+                return;
+            }
+            saving = true;
+            const r = await post('groupadmin', { linux_username: editLdap.trim(), group_names: editGroups.join(',') });
+            saving = false;
+            if (!r.ok) {
+                formError = errorText(i18n, r.data?.error, 'admin.accounts.error', r.status);
+                return;
+            }
+            accountModal = false;
+            refresh();
+            return;
+        }
 
         if (!ADMIN_USERNAME_RE.test(editUsername)) {
             formError = i18n.t('admin.accounts.error_username');
@@ -152,6 +196,15 @@
         editPassword = '';
         editPasswordConfirm = '';
         accountModal = false;
+        refresh();
+    }
+
+    async function confirmRemove() {
+        const account = removeTarget;
+        removeTarget = null;
+        if (!account) return;
+        const r = await del(`groupadmin${qs({ linux_username: account.ldap_user })}`);
+        if (!r.ok) listError = errorText(i18n, r.data?.error, 'admin.accounts.error', r.status);
         refresh();
     }
 
@@ -199,7 +252,23 @@
 
 <Modal bind:open={accountModal} size="sm" autoclose={false} class="w-full">
     <form id="account-form" class="space-y-4" onsubmit={handleSubmit}>
-        <h3 class="mb-4 text-xl font-medium text-gray-900">{i18n.t(editPk === null ? 'admin.accounts.add_title' : 'admin.accounts.edit_title')}</h3>
+        <h3 class="mb-4 text-xl font-medium text-gray-900">{i18n.t(editNew ? 'admin.accounts.add_title' : 'admin.accounts.edit_title')}</h3>
+        {#if superuser && editNew}
+        <div class="flex gap-4">
+            <Label class="flex items-center gap-2"><input type="radio" bind:group={editRole} value="admin" class="h-4 w-4" />{i18n.t('admin.accounts.role_admin')}</Label>
+            <Label class="flex items-center gap-2"><input type="radio" bind:group={editRole} value="group" class="h-4 w-4" />{i18n.t('admin.accounts.role_group')}</Label>
+        </div>
+        {/if}
+        {#if editRole === 'group'}
+        <Label class="w-full space-y-2">
+            <span>{i18n.t('admin.accounts.ldap_user')}</span>
+            <Input type="text" name="ldap_user" bind:value={editLdap} required disabled={!editNew} autocomplete="off" />
+        </Label>
+        <Label class="w-full space-y-2">
+            <span>{i18n.t('admin.accounts.scope')}</span>
+            <GroupSelector groups={allGroups} bind:selected={editGroups} />
+        </Label>
+        {:else}
         <Label class="w-full space-y-2">
             <span>{i18n.t('admin.accounts.username')}</span>
             <Input type="text" name="username" bind:value={editUsername} required autocomplete="off" />
@@ -240,6 +309,7 @@
         {#if editPk === null}
         <p class="text-xs text-gray-500">{i18n.t('admin.accounts.mfa_note')}</p>
         {/if}
+        {/if}
         {#if formError}
         {#key formError}
         <Alert color="red" dismissable>{formError}</Alert>
@@ -276,6 +346,15 @@
     </div>
 </Modal>
 
+<Modal title={i18n.t('common.confirm')} bind:open={removeModal} size="xs" autoclose>
+    <div class="text-center">
+        <Icon name="exclamation-circle" class="mx-auto mb-4 text-gray-400 w-12 h-12" />
+        <h3 class="mb-5 text-lg font-normal text-gray-500">{i18n.t('admin.accounts.remove_group_confirm', { username: removeTarget?.username ?? '' })}</h3>
+        <Button color="red" onclick={confirmRemove}>{i18n.t('common.yes')}</Button>
+        <Button color="alternative" onclick={() => removeTarget = null}>{i18n.t('common.no')}</Button>
+    </div>
+</Modal>
+
 <Modal title={i18n.t('common.confirm')} bind:open={resetModal} size="xs" autoclose>
     <div class="text-center">
         <Icon name="exclamation-circle" class="mx-auto mb-4 text-gray-400 w-12 h-12" />
@@ -302,6 +381,7 @@
             <TableHead>
                 <TableHeadCell>{i18n.t('admin.accounts.username')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.accounts.name')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.accounts.role')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.accounts.status')}</TableHeadCell>
                 <TableHeadCell>TOTP</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.accounts.created_at')}</TableHeadCell>
@@ -311,26 +391,40 @@
             <TableBody class="divide-y">
                 {#if !accounts}
                 <TableBodyRow>
-                    <TableBodyCell colspan="7" class="text-center">{i18n.t('admin.accounts.loading')}</TableBodyCell>
+                    <TableBodyCell colspan="8" class="text-center">{i18n.t('admin.accounts.loading')}</TableBodyCell>
                 </TableBodyRow>
                 {:else if accounts.length === 0}
                 <TableBodyRow>
-                    <TableBodyCell colspan="7" class="text-center">{i18n.t('common.no_items')}</TableBodyCell>
+                    <TableBodyCell colspan="8" class="text-center">{i18n.t('common.no_items')}</TableBodyCell>
                 </TableBodyRow>
                 {:else}
-                {#each accounts as account (account.pk)}
+                {#each accounts as account (account.pk ?? `pending:${account.username}`)}
                 <TableBodyRow>
                     <TableBodyCell>
                         {account.username}
                         {#if account.pk === me}<span class="ms-1 text-xs text-gray-400">({i18n.t('admin.accounts.you')})</span>{/if}
                     </TableBodyCell>
                     <TableBodyCell>{account.name}</TableBodyCell>
+                    <TableBodyCell class="whitespace-normal">
+                        {#if account.role === 'group'}
+                        <span class="rounded-sm bg-indigo-100 px-2 py-0.5 text-xs font-medium text-indigo-800">{i18n.t('admin.accounts.role_group')}</span>
+                        <div class="mt-1 flex flex-wrap justify-center gap-1">
+                            {#each account.groups ?? [] as g (g)}
+                            <span class="rounded bg-gray-100 px-2 py-0.5 text-xs text-gray-700">{g}</span>
+                            {/each}
+                        </div>
+                        {:else}
+                        <span class="rounded-sm bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-800">{i18n.t('admin.accounts.role_admin')}</span>
+                        {/if}
+                    </TableBodyCell>
                     <TableBodyCell>
                         <div class="flex flex-wrap justify-center gap-1">
                         {#if account.is_superuser}
                         <span class="rounded-sm bg-purple-100 px-2 py-0.5 text-xs font-medium text-purple-800">{i18n.t('admin.accounts.superuser')}</span>
                         {/if}
-                        {#if account.disabled}
+                        {#if account.pk === null}
+                        <span class="rounded-sm bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">{i18n.t('admin.accounts.not_logged_in')}</span>
+                        {:else if account.disabled}
                         <span class="rounded-sm bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">{i18n.t('admin.accounts.disabled')}</span>
                         {:else}
                         <span class="rounded-sm bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">{i18n.t('admin.accounts.active')}</span>
@@ -355,7 +449,10 @@
                     <TableBodyCell>
                         <div class="flex gap-1 justify-center">
                             <Button size="sm" color="alternative" class="border-0" title={i18n.t('common.edit')} aria-label={i18n.t('common.edit')} onclick={() => openEdit(account)}><Icon name="edit" class="w-4 h-4" /></Button>
-                            {#if superuser && account.pk !== me}
+                            {#if superuser && account.role === 'group'}
+                            <Button size="sm" color="alternative" class="border-0" title={i18n.t('common.delete')} aria-label={i18n.t('common.delete')} onclick={() => { removeTarget = account; removeModal = true; }}><Icon name="trash-bin" class="w-4 h-4" /></Button>
+                            {/if}
+                            {#if superuser && account.pk !== me && account.pk !== null && account.role !== 'group'}
                             <Button size="sm" color="alternative" class="border-0" title={i18n.t('admin.accounts.reset')} aria-label={i18n.t('admin.accounts.reset')} onclick={() => { resetTarget = account; resetModal = true; }}><Icon name="key" class="w-4 h-4" /></Button>
                             <Button size="sm" color="alternative" class="border-0"
                                 title={i18n.t(account.disabled ? 'admin.accounts.enable' : 'admin.accounts.disable')}

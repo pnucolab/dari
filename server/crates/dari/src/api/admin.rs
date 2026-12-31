@@ -541,10 +541,11 @@ pub async fn me(AnyAdmin(me): AnyAdmin) -> Json<Value> {
 
 #[derive(Serialize, FromRow)]
 pub struct AccountOut {
-    pk: i64,
+    /// null: a group admin who has not logged in yet (no admin account row)
+    pk: Option<i64>,
     username: String,
     name: String,
-    created_at: DateTime<Utc>,
+    created_at: Option<DateTime<Utc>>,
     created_by: Option<String>,
     last_login_at: Option<DateTime<Utc>>,
     disabled: bool,
@@ -554,6 +555,8 @@ pub struct AccountOut {
     must_change_password: bool,
     ldap_user: Option<String>,
     role: String,
+    /// groups the linked user administers (the scope of a group admin)
+    groups: Vec<String>,
 }
 
 /// Superusers see every admin account, other admins only their own (to change their password).
@@ -563,9 +566,21 @@ pub async fn accounts(State(st): State<Shared>, Admin(me): Admin) -> ApiResult<J
                 CASE WHEN l.user_id IS NOT NULL
                      THEN EXISTS (SELECT 1 FROM vpn v WHERE v.user_id = l.user_id AND v.totp_secret_enc IS NOT NULL)
                      ELSE a.totp_secret_enc IS NOT NULL END AS mfa_enrolled,
-                COALESCE(a.locked_until > now(), false) AS locked, a.must_change_password, a.ldap_user, a.role
+                COALESCE(a.locked_until > now(), false) AS locked, a.must_change_password, a.ldap_user, a.role,
+                ARRAY(SELECT g.name FROM group_admins ga JOIN linux_groups g ON g.id = ga.group_id
+                      WHERE ga.user_id = l.user_id ORDER BY g.name) AS groups
          FROM admin_accounts a LEFT JOIN linux_accounts l ON l.username = a.ldap_user
-         WHERE $1 OR a.id = $2 ORDER BY a.username",
+         WHERE $1 OR a.id = $2
+         UNION ALL
+         SELECT NULL, l.username, COALESCE(NULLIF(u.name, ''), l.username), NULL, NULL, NULL, false, false,
+                EXISTS (SELECT 1 FROM vpn v WHERE v.user_id = u.id AND v.totp_secret_enc IS NOT NULL),
+                false, false, l.username, 'group',
+                ARRAY(SELECT g.name FROM group_admins ga JOIN linux_groups g ON g.id = ga.group_id
+                      WHERE ga.user_id = u.id ORDER BY g.name)
+         FROM users u JOIN linux_accounts l ON l.user_id = u.id
+         WHERE $1 AND u.is_groupadmin AND u.is_active
+           AND NOT EXISTS (SELECT 1 FROM admin_accounts a WHERE a.ldap_user = l.username OR a.username = l.username)
+         ORDER BY 2",
     )
     .bind(me.is_superuser)
     .bind(me.id)

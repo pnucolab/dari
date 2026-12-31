@@ -100,6 +100,7 @@ pub fn admin_router(state: Shared) -> Router {
         .route("/transfer", post(users::transfer))
         .route("/enroll-ranges", get(enroll::list).post(enroll::save).delete(enroll::delete))
         .route("/groupadmins", get(users::groupadmins))
+        .route("/user-directory", get(users::user_directory))
         .route("/groupadmin", post(users::set_groupadmin).delete(users::delete_groupadmin))
         .route("/groups", get(groups::groups))
         .route(

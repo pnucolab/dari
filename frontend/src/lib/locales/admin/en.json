@@ -374,5 +374,13 @@
     "section.users": "Users",
     "section.groups": "Groups",
     "section.system": "System",
-    "menu.members": "Group members"
+    "menu.members": "Group members",
+    "accounts.role": "Role",
+    "accounts.role_admin": "System admin",
+    "accounts.role_group": "Group admin",
+    "accounts.scope": "Groups",
+    "accounts.not_logged_in": "Not logged in yet",
+    "accounts.error_ldap_user": "Enter the Linux user.",
+    "accounts.error_groups": "Select the groups.",
+    "accounts.remove_group_confirm": "Remove the group admin rights of {{username}}?"
 }
