@@ -32,6 +32,8 @@
     let user = $derived(data.admin);
     let labs = $derived(data.labs ?? []);
     let packageServers = $derived(data.packageServers ?? []);
+    // own lab's server: runs right away
+    let selectedDirect = $derived(packageServers.some(s => String(s.pk) === String(reqServer) && s.direct));
 
     // nfssudo commands shown as examples (descriptions are translated)
     const EXAMPLES = [
@@ -156,7 +158,7 @@
         }
         reqPackages = '';
         reqReason = '';
-        reqSent = true;
+        reqSent = response.data?.direct ? 'direct' : 'request';
         refreshRequests();
     }
 
@@ -321,7 +323,6 @@
     <!-- package request form -->
     <Card size="xl" class="p-4 sm:p-6 text-gray-500">
         <h5 class="mb-2 text-2xl font-bold tracking-tight text-gray-900">{i18n.t('user.lab.request_title')}</h5>
-        <p class="mb-4 text-sm">{i18n.t('user.lab.request_intro')}</p>
         {#if packageServers.length === 0}
         <Alert color="gray">{i18n.t('user.lab.no_package_servers')}</Alert>
         {:else}
@@ -332,7 +333,7 @@
                     <Select bind:value={reqServer}>
                         <option value="" disabled>{i18n.t('user.lab.select_server')}</option>
                         {#each packageServers as server (server.pk)}
-                        <option value={server.pk}>{server.domainname}</option>
+                        <option value={server.pk}>{server.domainname}{server.direct ? '' : ` (${i18n.t('user.lab.needs_approval')})`}</option>
                         {/each}
                     </Select>
                 </Label>
@@ -365,9 +366,9 @@
             {/key}
             {/if}
             {#if reqSent}
-            <Alert color="green" dismissable onclose={() => reqSent = false}>{i18n.t('user.lab.request_sent')}</Alert>
+            <Alert color="green" dismissable onclose={() => reqSent = false}>{i18n.t(reqSent === 'direct' ? 'user.lab.run_sent' : 'user.lab.request_sent')}</Alert>
             {/if}
-            <Button type="submit" color="blue" disabled={submitting}>{i18n.t('user.lab.submit_request')}</Button>
+            <Button type="submit" color="blue" disabled={submitting}>{i18n.t(selectedDirect ? 'user.lab.submit_run' : 'user.lab.submit_request')}</Button>
         </form>
         {/if}
     </Card>

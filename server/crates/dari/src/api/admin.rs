@@ -179,9 +179,15 @@ async fn provision_group_admin(st: &Shared, username: &str, password: &str) -> A
     Ok(row)
 }
 
+/// An admin account (not a group admin) outside the designated terminals.
+fn terminal_required() -> ApiError {
+    ApiError::status(StatusCode::FORBIDDEN, "terminal_required")
+}
+
 pub async fn login(
     State(st): State<Shared>,
     ClientIp(ip): ClientIp,
+    group_net: Option<axum::Extension<adm::GroupNet>>,
     headers: HeaderMap,
     Params(p): Params<LoginP>,
 ) -> ApiResult<Response> {
@@ -225,6 +231,10 @@ pub async fn login(
     if a.disabled {
         audit(&st, &a.username, ip, "Admin login failed (account disabled).", true).await;
         return Err(invalid_credentials());
+    }
+    if group_net.is_some() && a.role != adm::ROLE_GROUP {
+        audit(&st, &a.username, ip, "Admin login refused (not a designated terminal).", true).await;
+        return Err(terminal_required());
     }
     if a.role == adm::ROLE_GROUP {
         let still = match a.ldap_user.as_deref() {
@@ -350,6 +360,7 @@ struct EnrollRow {
     must_change_password: bool,
     enrolled: bool,
     disabled: bool,
+    role: String,
 }
 
 async fn enrollment(st: &Shared, token: &str) -> ApiResult<EnrollRow> {
@@ -361,7 +372,7 @@ async fn enrollment(st: &Shared, token: &str) -> ApiResult<EnrollRow> {
                 CASE WHEN l.user_id IS NOT NULL
                      THEN EXISTS (SELECT 1 FROM vpn v WHERE v.user_id = l.user_id AND v.totp_secret_enc IS NOT NULL)
                      ELSE a.totp_secret_enc IS NOT NULL END AS enrolled,
-                a.disabled
+                a.disabled, a.role
          FROM admin_mfa_enroll e JOIN admin_accounts a ON a.id = e.admin_id
          LEFT JOIN linux_accounts l ON l.username = a.ldap_user
          WHERE e.id_hash = $1 AND e.expires_at > now()",
@@ -402,12 +413,16 @@ pub async fn mfa_enroll_get(State(st): State<Shared>, ClientIp(ip): ClientIp, Pa
 pub async fn mfa_enroll_post(
     State(st): State<Shared>,
     ClientIp(ip): ClientIp,
+    group_net: Option<axum::Extension<adm::GroupNet>>,
     headers: HeaderMap,
     Params(p): Params<EnrollP>,
 ) -> ApiResult<Response> {
     Limits::check(&st.limits.admin_login_ip, &ip)?;
     let token = p.enroll_token.as_deref().unwrap_or_default().trim().to_string();
     let e = enrollment(&st, &token).await?;
+    if group_net.is_some() && e.role != adm::ROLE_GROUP {
+        return Err(terminal_required());
+    }
     let new_hash = if e.must_change_password {
         let pw = p.new_password.unwrap_or_default();
         if pw.is_empty() {

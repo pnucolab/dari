@@ -39,6 +39,9 @@ pub struct Config {
     pub admin_origins: Vec<String>,
     /// Designated admin terminals (the admin listener accepts only these client IPs + the host)
     pub admin_terminals: Vec<crate::admin_net::Terminal>,
+    /// `ADMIN_GROUP_NETS`: networks from which group / lab admins (role `group`) use the admin
+    /// site; admin accounts still need a designated terminal. Empty = terminals only.
+    pub admin_group_nets: Vec<ipnet::IpNet>,
     /// The DARI host's own admin addresses (`ADMIN_BIND`), always allowed like loopback
     pub admin_host_ips: Vec<std::net::IpAddr>,
     pub trusted_proxies: Vec<String>,
@@ -139,6 +142,8 @@ impl Config {
         let admin_origins = admin_net::admin_origins(&admin_bind, &admin_hostnames);
         let admin_terminals = admin_net::parse_terminals(&env_or("ADMIN_TERMINALS", "")).map_err(anyhow::Error::msg)?;
         let admin_host_ips = admin_net::host_ips(&admin_bind);
+        let admin_group_nets =
+            admin_net::parse_net_list("ADMIN_GROUP_NETS", &env_or("ADMIN_GROUP_NETS", "")).map_err(anyhow::Error::msg)?;
 
         let min_password: usize = env_or("PASSWORD_MIN_LENGTH", "12").parse().context("PASSWORD_MIN_LENGTH")?;
         anyhow::ensure!((8..=64).contains(&min_password), "PASSWORD_MIN_LENGTH must be 8 to 64");
@@ -176,6 +181,7 @@ impl Config {
             admin_socket: env_path("ADMIN_SOCKET", "/run/dari-admin/admin.sock"),
             admin_origins,
             admin_terminals,
+            admin_group_nets,
             admin_host_ips,
             trusted_proxies: env_or("TRUSTED_PROXIES", "caddy")
                 .split(',')

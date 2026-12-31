@@ -29,7 +29,7 @@
     "users.guest_id": "Guest ID",
     "users.orig_institute": "Home institution",
     "users.no_guests": "No guests found.",
-    "users.deactivated_title": "Deactivated users (data is deleted automatically after 6 months)",
+    "users.deactivated_title": "Deactivated users",
     "groups.add_group": "Add group",
     "groups.add_admin": "Add group admin",
     "groups.admins_title": "Group admin management",

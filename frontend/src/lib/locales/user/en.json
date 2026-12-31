@@ -162,7 +162,7 @@
     "lab.refresh": "Refresh",
     "lab.time": "Time",
     "lab.content": "Details",
-    "lab.request_title": "Request packages",
+    "lab.request_title": "Packages",
     "lab.request_intro": "Request the installation or removal of system packages (apt) on a shared compute server. Once the administrators approve it, the server runs it automatically; the result shows in the list.",
     "lab.no_package_servers": "There is no shared server you can request on (on a lab-owned server, install with sudo yourself).",
     "lab.server": "Server",
@@ -198,5 +198,8 @@
     "oauth.self_registered": "Self-registered",
     "oauth.no_clients": "No apps",
     "oauth.none": "No API scopes to manage",
-    "oauth.error": "The request failed."
+    "oauth.error": "The request failed.",
+    "lab.needs_approval": "approval needed",
+    "lab.submit_run": "Run",
+    "lab.run_sent": "Started. The result appears in the list."
 }

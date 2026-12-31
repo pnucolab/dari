@@ -145,5 +145,6 @@
     "error.invalid_ldap_user": "활성 상태의 리눅스 계정이 아닙니다.",
     "error.ldap_password": "LDAP 계정에 연결된 계정은 포털에서 비밀번호를 바꿉니다.",
     "error.invalid_range": "IP 범위 형식이 올바르지 않습니다.",
-    "error.range_overlap": "다른 범위와 겹칩니다."
+    "error.range_overlap": "다른 범위와 겹칩니다.",
+    "error.terminal_required": "관리자 계정은 지정된 관리 단말에서만 로그인할 수 있습니다."
 }

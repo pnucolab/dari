@@ -35,6 +35,7 @@ x-dari-env: &dari-env
   ADMIN_BIND: ${ADMIN_BIND:-127.0.0.1:9443}
   ADMIN_HOSTNAMES: ${ADMIN_HOSTNAMES:-}
   ADMIN_TERMINALS: ${ADMIN_TERMINALS:-}
+  ADMIN_GROUP_NETS: ${ADMIN_GROUP_NETS:-}
   TZ: ${TZ:-Asia/Seoul}
   RUST_LOG: ${RUST_LOG:-info}
 
@@ -212,6 +213,7 @@ services:
     environment:
       ADMIN_BIND: ${ADMIN_BIND:-127.0.0.1:9443}
       ADMIN_TERMINALS: ${ADMIN_TERMINALS:-}
+      ADMIN_GROUP_NETS: ${ADMIN_GROUP_NETS:-}
       LDAPS_ALLOWED: ${LDAPS_ALLOWED:-}
       ROUTES_FILE: /vpn_policy/routes
       RUST_LOG: ${RUST_LOG:-info}

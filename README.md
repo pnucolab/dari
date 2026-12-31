@@ -141,6 +141,7 @@ See [.env.example](.env.example). Main variables:
 | `INIT_TOKEN` | token for creating the first admin account on the admin address (optional; generated and logged if empty) |
 | `ADMIN_BIND` | local address(es) of the admin site, comma-separated `ip[:port]` (default `127.0.0.1:9443`; never a wildcard) |
 | `ADMIN_HOSTNAMES` | optional internal DNS names of the admin site |
+| `ADMIN_GROUP_NETS` | networks (IPs/CIDRs) from which group and lab admins (role `group`) use the admin site; admin accounts still need a designated terminal, and `/api/init` stays terminal-only; empty = terminals only |
 | `ADMIN_TERMINALS` | designated admin terminals (≤ 256), comma-separated `ip` or `ip@mac` (IPv4/IPv6); empty = only the DARI host itself (loopback and its `ADMIN_BIND` addresses); invalid = dari and host-guard refuse to start |
 | `LDAPS_ALLOWED` | optional IPs/CIDRs allowed to reach LDAPS 636 (host guard); empty = open |
 | `TRUSTED_PROXIES` | who may set `X-Forwarded-For` for dari (default `caddy`) |

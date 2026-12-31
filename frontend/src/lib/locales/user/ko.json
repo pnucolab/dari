@@ -162,7 +162,7 @@
     "lab.refresh": "새로 고침",
     "lab.time": "시각",
     "lab.content": "내용",
-    "lab.request_title": "패키지 설치 요청",
+    "lab.request_title": "패키지 설치",
     "lab.request_intro": "공용 컴퓨트 서버에 시스템 패키지(apt) 설치 또는 제거를 요청합니다. 관리자가 승인하면 서버에서 자동으로 실행되며, 결과는 오른쪽 목록에서 볼 수 있습니다.",
     "lab.no_package_servers": "요청할 수 있는 공용 서버가 없습니다 (연구실 전용 서버에서는 sudo로 직접 설치합니다).",
     "lab.server": "서버",
@@ -198,5 +198,8 @@
     "oauth.self_registered": "자가 등록",
     "oauth.no_clients": "등록된 앱 없음",
     "oauth.none": "관리할 API 범위 없음",
-    "oauth.error": "요청에 실패했습니다."
+    "oauth.error": "요청에 실패했습니다.",
+    "lab.needs_approval": "승인 필요",
+    "lab.submit_run": "실행",
+    "lab.run_sent": "실행했습니다. 결과는 목록에서 볼 수 있습니다."
 }

@@ -30,6 +30,8 @@ pub struct GuardCfg {
     pub admin_ports: BTreeSet<u16>,
     pub terminals: Vec<Terminal>,
     pub ldaps_allowed: Vec<IpNet>,
+    /// `ADMIN_GROUP_NETS`: also reach the admin port(s) (dari admits only group admins from there)
+    pub group_nets: Vec<IpNet>,
 }
 
 fn env(key: &str) -> String {
@@ -44,11 +46,17 @@ impl GuardCfg {
             admin_ports: binds.iter().map(|b| b.port()).collect(),
             terminals: admin_net::parse_terminals(terminals).map_err(anyhow::Error::msg)?,
             ldaps_allowed: admin_net::parse_net_list("LDAPS_ALLOWED", ldaps_allowed).map_err(anyhow::Error::msg)?,
+            group_nets: Vec::new(),
         })
     }
 
+    pub fn with_group_nets(mut self, nets: &str) -> anyhow::Result<Self> {
+        self.group_nets = admin_net::parse_net_list("ADMIN_GROUP_NETS", nets).map_err(anyhow::Error::msg)?;
+        Ok(self)
+    }
+
     pub fn from_env() -> anyhow::Result<Self> {
-        Self::parse(&env("ADMIN_BIND"), &env("ADMIN_TERMINALS"), &env("LDAPS_ALLOWED"))
+        Self::parse(&env("ADMIN_BIND"), &env("ADMIN_TERMINALS"), &env("LDAPS_ALLOWED"))?.with_group_nets(&env("ADMIN_GROUP_NETS"))
     }
 
     /// One atomic nft transaction (all values come from the strict parsers above).
@@ -69,6 +77,14 @@ impl GuardCfg {
                 Some(mac) => r.push_str(&format!("    {fam} saddr {} ether saddr {mac} accept\n", t.ip)),
                 None => r.push_str(&format!("    {fam} saddr {} accept\n", t.ip)),
             }
+        }
+        let gv4: Vec<String> = self.group_nets.iter().filter(|n| matches!(n, IpNet::V4(_))).map(IpNet::to_string).collect();
+        let gv6: Vec<String> = self.group_nets.iter().filter(|n| matches!(n, IpNet::V6(_))).map(IpNet::to_string).collect();
+        if !gv4.is_empty() {
+            r.push_str(&format!("    ip saddr {{ {} }} accept\n", gv4.join(", ")));
+        }
+        if !gv6.is_empty() {
+            r.push_str(&format!("    ip6 saddr {{ {} }} accept\n", gv6.join(", ")));
         }
         r.push_str("    limit rate 10/minute burst 20 packets log prefix \"dari-guard admin drop: \" level warn\n");
         r.push_str("    drop\n  }\n");
@@ -95,10 +111,11 @@ impl GuardCfg {
         let with_mac = self.terminals.iter().filter(|t| t.mac.is_some()).count();
         let ips: BTreeSet<IpAddr> = self.terminals.iter().map(|t| t.ip).collect();
         format!(
-            "admin port(s) {:?}: {} terminal entr(ies) ({} IPs, {with_mac} with MAC); LDAPS: {}",
+            "admin port(s) {:?}: {} terminal entr(ies) ({} IPs, {with_mac} with MAC), {} group-admin network(s); LDAPS: {}",
             self.admin_ports,
             self.terminals.len(),
             ips.len(),
+            self.group_nets.len(),
             if self.ldaps_allowed.is_empty() { "open".to_string() } else { format!("{} allowed source(s)", self.ldaps_allowed.len()) }
         )
     }
@@ -180,5 +197,10 @@ mod tests {
         assert!(GuardCfg::parse("", "", "nonsense").is_err());
         // default bind
         assert_eq!(GuardCfg::parse("", "", "").unwrap().admin_ports, BTreeSet::from([9443]));
+        let g = GuardCfg::parse("", "10.0.0.9", "").unwrap().with_group_nets("10.1.0.0/16 fd00::/64").unwrap();
+        let rs = g.ruleset();
+        assert!(rs.contains("ip saddr { 10.1.0.0/16 } accept"), "{rs}");
+        assert!(rs.contains("ip6 saddr { fd00::/64 } accept"), "{rs}");
+        assert!(GuardCfg::parse("", "", "").unwrap().with_group_nets("junk").is_err());
     }
 }

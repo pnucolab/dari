@@ -78,6 +78,11 @@ pub async fn group_scope_user(pool: &PgPool, username: &str) -> sqlx::Result<Opt
 #[derive(Clone, Copy, Debug)]
 pub struct AdminListener;
 
+/// Marker: the request comes from an `ADMIN_GROUP_NETS` address, not a designated terminal (only
+/// group / lab admins are served).
+#[derive(Clone, Copy, Debug)]
+pub struct GroupNet;
+
 /// Absolute lifetime 8 h, idle timeout 30 min.
 pub fn session_valid(created_at: DateTime<Utc>, last_seen: DateTime<Utc>, now: DateTime<Utc>) -> bool {
     (now - created_at).num_seconds() < ABSOLUTE_SECS && (now - last_seen).num_seconds() < IDLE_SECS
@@ -190,10 +195,19 @@ pub fn forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
 /// Outermost middleware of the admin listener: terminal check (404 for everyone else), CSRF.
 pub async fn edge(State(state): State<Shared>, mut req: Request, next: Next) -> Response {
     let ip = forwarded_ip(req.headers());
-    let Some(ip) = ip.filter(|ip| admin_net::terminal_allowed(&state.cfg.admin_terminals, &state.cfg.admin_host_ips, *ip)) else {
+    let terminal = ip.filter(|ip| admin_net::terminal_allowed(&state.cfg.admin_terminals, &state.cfg.admin_host_ips, *ip));
+    let group_net = ip.filter(|ip| state.cfg.admin_group_nets.iter().any(|n| n.contains(ip)));
+    let Some(ip) = terminal.or(group_net) else {
         tracing::warn!(ip = ?ip, path = %req.uri().path(), "Admin: request from a non-designated terminal refused");
         return ApiError::not_found().into_response();
     };
+    if terminal.is_none() {
+        // first-run setup: designated terminals only
+        if req.uri().path() == "/api/init" {
+            return ApiError::not_found().into_response();
+        }
+        req.extensions_mut().insert(GroupNet);
+    }
     req.extensions_mut().insert(ClientIp(ip));
     req.extensions_mut().insert(AdminListener);
     if !super::csrf::admin_csrf_ok(req.method(), req.uri().path(), req.headers(), &state.cfg.admin_origins) {
@@ -206,7 +220,10 @@ pub async fn edge(State(state): State<Shared>, mut req: Request, next: Next) -> 
 /// Resolves the admin session (never the portal `dari_session`).
 pub async fn session_layer(State(state): State<Shared>, mut req: Request, next: Next) -> Response {
     if let Some(token) = token(req.headers()) {
+        let group_net = req.extensions().get::<GroupNet>().is_some();
         match lookup(&state.pool, &token).await {
+            // an admin account's session from outside the terminals: none
+            Ok(Some(ctx)) if group_net && !ctx.is_group_role() => {}
             Ok(Some(ctx)) => {
                 // a group admin's user: the portal-scoped handlers mounted on the admin router
                 if let Some(scope) = ctx.scope.clone() {

@@ -115,10 +115,35 @@ async fn request_labs(conn: &mut PgConnection, server_id: i64, user_id: Option<i
     .await
 }
 
+/// Compute servers and desktops owned by a lab the user administers: packages are installed there
+/// right away (no admin approval).
+async fn own_lab_servers(conn: &mut PgConnection, user: &CurrentUser) -> sqlx::Result<Vec<(i64, String)>> {
+    if user.is_guest() {
+        return Ok(vec![]);
+    }
+    sqlx::query_as(
+        "SELECT s.id, s.domainname FROM servers s
+         WHERE s.server_type IN ('compute', 'desktop')
+           AND s.lab_group_id IN (SELECT group_id FROM group_admins WHERE user_id = $1)
+         ORDER BY s.domainname, s.id",
+    )
+    .bind(user.id)
+    .fetch_all(conn)
+    .await
+}
+
+/// Servers for the package form: the own labs' servers (`direct`) first, then the shared ones
+/// (requests an admin approves).
 pub async fn servers(State(st): State<Shared>, Authed(s): Authed) -> ApiResult<Json<Value>> {
     let mut conn = st.pool.acquire().await?;
-    let rows = requestable(&mut conn, &s.user).await?;
-    Ok(Json(json!(rows.into_iter().map(|(pk, d)| json!({ "pk": pk, "domainname": d })).collect::<Vec<_>>())))
+    let own = own_lab_servers(&mut conn, &s.user).await?;
+    let shared = requestable(&mut conn, &s.user).await?;
+    let out: Vec<Value> = own
+        .into_iter()
+        .map(|(pk, d)| json!({ "pk": pk, "domainname": d, "direct": true }))
+        .chain(shared.into_iter().map(|(pk, d)| json!({ "pk": pk, "domainname": d, "direct": false })))
+        .collect();
+    Ok(Json(json!(out)))
 }
 
 #[derive(Serialize, FromRow)]
@@ -158,7 +183,9 @@ pub async fn list(State(st): State<Shared>, viewer: Viewer, Params(p): Params<Li
             if !is_lab_admin(&mut conn, &s.user).await? {
                 return Err(not_lab_admin());
             }
-            Some(requestable(&mut conn, &s.user).await?.into_iter().map(|(id, _)| id).collect())
+            let mut ids: Vec<i64> = requestable(&mut conn, &s.user).await?.into_iter().map(|(id, _)| id).collect();
+            ids.extend(own_lab_servers(&mut conn, &s.user).await?.into_iter().map(|(id, _)| id));
+            Some(ids)
         }
     };
     let rows: Vec<RequestOut> = sqlx::query_as(
@@ -230,27 +257,55 @@ pub async fn create(State(st): State<Shared>, Authed(s): Authed, Params(p): Para
     if kind != "compute" && kind != "desktop" {
         return Err(ApiError::not_found());
     }
-    if owner.is_some() {
-        return Err(ApiError::bad("server_has_owner_lab"));
-    }
-    if !requestable(&mut tx, &s.user).await?.iter().any(|(id, _)| *id == server_id) {
-        return Err(not_lab_admin());
-    }
+    // a server of the user's own lab: run right away; a shared one: a request for the admins
+    let direct = match owner {
+        Some(lab) => {
+            let admin: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM group_admins WHERE user_id = $1 AND group_id = $2)")
+                .bind(s.user.id)
+                .bind(lab)
+                .fetch_one(&mut *tx)
+                .await?;
+            if !admin {
+                return Err(not_lab_admin());
+            }
+            true
+        }
+        None => {
+            if !requestable(&mut tx, &s.user).await?.iter().any(|(id, _)| *id == server_id) {
+                return Err(not_lab_admin());
+            }
+            false
+        }
+    };
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO package_requests (server_id, user_id, action, packages, reason) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        "INSERT INTO package_requests (server_id, user_id, action, packages, reason, status, decided_by, decided_at)
+         VALUES ($1, $2, $3, $4, $5, CASE WHEN $6 THEN 'approved' ELSE 'pending' END,
+                 CASE WHEN $6 THEN $2 END, CASE WHEN $6 THEN now() END)
+         RETURNING id",
     )
     .bind(server_id)
     .bind(s.user.id)
     .bind(&action)
     .bind(&packages)
     .bind(&reason)
+    .bind(direct)
     .fetch_one(&mut *tx)
     .await?;
-    let labs = request_labs(&mut tx, server_id, Some(s.user.id)).await?;
-    let line = format!("package request #{id} by {}: {action} {} on {domainname}", s.user.username, packages.join(" "));
+    let labs = match owner {
+        Some(lab) => vec![lab],
+        None => request_labs(&mut tx, server_id, Some(s.user.id)).await?,
+    };
+    let line = if direct {
+        let kind = if action == "remove" { "apt.remove" } else { "apt.install" };
+        let op = nodeops::insert(&mut tx, server_id, kind, &json!({ "request_id": id, "packages": packages }), None, None).await?;
+        sqlx::query("UPDATE package_requests SET node_op_id = $2 WHERE id = $1").bind(id).bind(op).execute(&mut *tx).await?;
+        format!("package #{id} by {}: {action} {} on {domainname} (lab server, run directly)", s.user.username, packages.join(" "))
+    } else {
+        format!("package request #{id} by {}: {action} {} on {domainname}", s.user.username, packages.join(" "))
+    };
     db::add_lab_log(&mut *tx, s.user.id, &labs, &line, None).await?;
     tx.commit().await?;
-    Ok(Json(json!({ "success": true, "pk": id })))
+    Ok(Json(json!({ "success": true, "pk": id, "direct": direct })))
 }
 
 #[derive(Deserialize)]

@@ -29,7 +29,7 @@
     "users.guest_id": "게스트아이디",
     "users.orig_institute": "원 소속기관",
     "users.no_guests": "게스트가 없습니다.",
-    "users.deactivated_title": "비활성화된 사용자 관리 (6개월 후 데이터 자동 삭제)",
+    "users.deactivated_title": "비활성화된 사용자 관리",
     "groups.add_group": "그룹 추가",
     "groups.add_admin": "관리자 추가",
     "groups.admins_title": "그룹 관리자 관리",
