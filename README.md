@@ -154,6 +154,7 @@ See [.env.example](.env.example). Main variables:
 | `VPN_SESSION_LIFETIME`, `VPN_SESSION_RENEWAL` | session token lifetime (default 12 h) and renewal (default 1 h) |
 | `VPN_MAX_DEVICES` | devices per user with a fixed VPN IP (default 5) |
 | `VPN_PORT` | VPN port published on the host (udp + tcp) and used in the client profile (default 1194) |
+| `VPN_UDP_PORT`, `VPN_TCP_PORT` | ports in the client profile when a firewall in front forwards other public ports to `VPN_PORT` (default `VPN_PORT`; `off` leaves the protocol out of the profile) |
 | `WG_SUBNET`, `WG_PORT` | site-to-site overlay (one address per satellite, default `10.250.0.0/16`) and the default WireGuard port (51820) |
 | `EMAIL_*` | SMTP defaults (can be changed in Admin > Email) |
 | `LDAP_CERT_RENEW_DAYS`, `VPN_CERT_RENEW_DAYS` | certificate renewal margin |

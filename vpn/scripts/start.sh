@@ -15,6 +15,10 @@ VPN_CERT_RENEW_DAYS=${VPN_CERT_RENEW_DAYS:-60}
 VPN_MAX_DEVICES=${VPN_MAX_DEVICES:-5}
 # port clients connect to (host port of the container's 1194), written into the profile
 VPN_PORT=${VPN_PORT:-1194}
+# ports clients connect to (behind a port-forwarding firewall they may differ from VPN_PORT);
+# "off" leaves that protocol out of the client profile
+VPN_UDP_PORT=${VPN_UDP_PORT:-$VPN_PORT}
+VPN_TCP_PORT=${VPN_TCP_PORT:-$VPN_PORT}
 PKI=/etc/openvpn/pki
 LEGACY=/etc/openvpn/legacy          # ./db/vpn_easy_rsa of the previous (easy-rsa) version, read-only
 IPMAP_DIR=$PKI/ipmap
@@ -29,6 +33,13 @@ for v in VPN_SESSION_LIFETIME VPN_SESSION_RENEWAL VPN_CERT_RENEW_DAYS VPN_MAX_DE
 done
 [[ "$VPN_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$VPN_PORT" -le 65535 ] \
     || { log "error: VPN_PORT must be a port number (1-65535)"; exit 1; }
+for p in "$VPN_UDP_PORT" "$VPN_TCP_PORT"; do
+    [ "$p" = off ] && continue
+    [[ "$p" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$p" -le 65535 ] \
+        || { log "error: VPN_UDP_PORT and VPN_TCP_PORT must be port numbers (1-65535) or off"; exit 1; }
+done
+[ "$VPN_UDP_PORT" = off ] && [ "$VPN_TCP_PORT" = off ] \
+    && { log "error: VPN_UDP_PORT and VPN_TCP_PORT cannot both be off"; exit 1; }
 
 # pam_exec does not pass the container environment to scripts/ldap-auth.sh
 printf 'LDAP_BASE_DN=%s\n' "$LDAP_BASE_DN" > /etc/openvpn/ldap-auth.conf
@@ -128,6 +139,9 @@ read -r TCP_CIDR TCP_NET TCP_POOL_FIRST TCP_POOL_LAST < <(half 1)
 # --- client profile ---------------------------------------------------------------------------
 if [ -n "${SITE_DOMAIN:-}" ]; then
     log "writing client profile $PROFILE"
+    REMOTES=""
+    [ "$VPN_UDP_PORT" = off ] || REMOTES+="remote ${SITE_DOMAIN} ${VPN_UDP_PORT} udp"$'\n'
+    [ "$VPN_TCP_PORT" = off ] || REMOTES+="remote ${SITE_DOMAIN} ${VPN_TCP_PORT} tcp"$'\n'
     cat > "$PROFILE.tmp" <<EOF
 # DARI VPN profile (post-quantum: ML-KEM key exchange, ML-DSA-65 server certificate).
 # Requires OpenVPN >= 2.6.14 or 2.7 built with OpenSSL >= 3.5 (or OpenVPN Connect built on
@@ -136,9 +150,7 @@ client
 setenv CLIENT_CERT 0
 nobind
 dev tun
-remote ${SITE_DOMAIN} ${VPN_PORT} udp
-remote ${SITE_DOMAIN} ${VPN_PORT} tcp
-server-poll-timeout 5
+${REMOTES}server-poll-timeout 5
 connect-retry 1 10
 resolv-retry infinite
 persist-tun
