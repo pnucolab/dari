@@ -18,9 +18,11 @@ use sqlx::FromRow;
 
 use crate::crypto;
 use crate::db;
+use crate::jobs;
 use crate::error::{ApiError, ApiResult, success};
 use crate::state::Shared;
 use crate::totp;
+use super::common;
 use crate::validate::check_password_policy;
 use crate::web::admin::{self as adm, AdminCtx, Superuser};
 use crate::web::params::{Params, lenient};
@@ -83,6 +85,24 @@ async fn register_failure(st: &Shared, id: i64) -> sqlx::Result<bool> {
 fn open_secret(st: &Shared, enc: &[u8]) -> ApiResult<String> {
     String::from_utf8(crypto::open(&st.keys.secretbox, AAD_ADMIN_TOTP, enc)?)
         .map_err(|_| ApiError::internal(anyhow::anyhow!("bad admin totp secret")))
+}
+
+/// The DARI user an admin account is linked to (`ldap_user`) and that user's sealed VPN TOTP secret
+/// (`AAD_TOTP`): a linked account signs in with the user's LDAP password and VPN OTP, it has no
+/// secrets of its own.
+async fn linked_user(pool: &sqlx::PgPool, ldap_user: &str) -> sqlx::Result<Option<(i64, Option<Vec<u8>>)>> {
+    sqlx::query_as(
+        "SELECT l.user_id, v.totp_secret_enc FROM linux_accounts l LEFT JOIN vpn v ON v.user_id = l.user_id
+         WHERE l.username = $1",
+    )
+    .bind(ldap_user)
+    .fetch_optional(pool)
+    .await
+}
+
+fn open_user_secret(st: &Shared, enc: &[u8]) -> ApiResult<String> {
+    String::from_utf8(crypto::open(&st.keys.secretbox, super::vpn::AAD_TOTP, enc)?)
+        .map_err(|_| ApiError::internal(anyhow::anyhow!("bad totp secret")))
 }
 
 fn now_unix() -> u64 {
@@ -169,8 +189,18 @@ pub async fn login(
         audit(&st, &a.username, ip, "Admin login failed (account disabled).", true).await;
         return Err(invalid_credentials());
     }
-    let Some(enc) = a.totp_secret_enc else {
-        // Mandatory TOTP: enroll now (the password was just verified).
+    // linked: the user's VPN OTP (same authenticator entry); else the account's own TOTP
+    let linked = match a.ldap_user.as_deref() {
+        Some(user) => linked_user(&st.pool, user).await?,
+        None => None,
+    };
+    let enc = match &linked {
+        Some((_, enc)) => enc.clone(),
+        None => a.totp_secret_enc.clone(),
+    };
+    let Some(enc) = enc else {
+        // Mandatory TOTP: enroll now (the password was just verified); for a linked account this
+        // enrolls the user's VPN OTP.
         let token = crypto::random_token();
         let secret = totp::generate_secret();
         let mut tx = st.pool.begin().await?;
@@ -197,9 +227,13 @@ pub async fn login(
     if otp.trim().is_empty() {
         return Err(ApiError::status(StatusCode::FORBIDDEN, "mfa_required"));
     }
-    let secret = open_secret(&st, &enc)?;
+    let secret = match &linked {
+        Some(_) => open_user_secret(&st, &enc)?,
+        None => open_secret(&st, &enc)?,
+    };
     let step = totp::verify(&secret, &otp, now_unix()).map(|s| i64::try_from(s).unwrap_or(i64::MAX));
-    let fresh = step.filter(|s| a.totp_last_step.is_none_or(|last| *s > last));
+    // a linked account's replay guard is the user's (shared with the portal's MFA check)
+    let fresh = step.filter(|s| linked.is_some() || a.totp_last_step.is_none_or(|last| *s > last));
     let Some(step) = fresh else {
         let locked = register_failure(&st, a.id).await?;
         let note = if locked { " Account locked for 15 minutes." } else { "" };
@@ -208,19 +242,35 @@ pub async fn login(
     };
 
     let mut tx = st.pool.begin().await?;
-    // reject a concurrent reuse of the same step
-    let updated = sqlx::query(
-        "UPDATE admin_accounts SET totp_last_step = $2, failed_logins = 0, locked_until = NULL, last_login_at = now()
-         WHERE id = $1 AND (totp_last_step IS NULL OR totp_last_step < $2)",
-    )
-    .bind(a.id)
-    .bind(step)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
+    // reject a (concurrent) reuse of the same step
+    let updated = match &linked {
+        Some((user_id, _)) => sqlx::query(
+            "UPDATE vpn SET totp_last_step = $2 WHERE user_id = $1 AND (totp_last_step IS NULL OR totp_last_step < $2)",
+        )
+        .bind(user_id)
+        .bind(step)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected(),
+        None => sqlx::query(
+            "UPDATE admin_accounts SET totp_last_step = $2 WHERE id = $1 AND (totp_last_step IS NULL OR totp_last_step < $2)",
+        )
+        .bind(a.id)
+        .bind(step)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected(),
+    };
     if updated == 0 {
+        let locked = register_failure(&st, a.id).await?;
+        let note = if locked { " Account locked for 15 minutes." } else { "" };
+        audit(&st, &a.username, ip, &format!("Admin login failed (TOTP code already used).{note}"), true).await;
         return Err(invalid_code());
     }
+    sqlx::query("UPDATE admin_accounts SET failed_logins = 0, locked_until = NULL, last_login_at = now() WHERE id = $1")
+        .bind(a.id)
+        .execute(&mut *tx)
+        .await?;
     if let Some(old) = adm::token(&headers) {
         sqlx::query("DELETE FROM admin_sessions WHERE id_hash = $1").bind(crypto::token_hash(&old)).execute(&mut *tx).await?;
     }
@@ -247,6 +297,8 @@ pub struct EnrollP {
 struct EnrollRow {
     admin_id: i64,
     username: String,
+    /// the linked DARI user, whose VPN OTP is enrolled
+    linked_user: Option<i64>,
     secret_enc: Vec<u8>,
     must_change_password: bool,
     enrolled: bool,
@@ -258,9 +310,13 @@ async fn enrollment(st: &Shared, token: &str) -> ApiResult<EnrollRow> {
         return Err(ApiError::bad("invalid_token"));
     }
     let row: Option<EnrollRow> = sqlx::query_as(
-        "SELECT e.admin_id, a.username, e.secret_enc, a.must_change_password,
-                a.totp_secret_enc IS NOT NULL AS enrolled, a.disabled
+        "SELECT e.admin_id, a.username, l.user_id AS linked_user, e.secret_enc, a.must_change_password,
+                CASE WHEN l.user_id IS NOT NULL
+                     THEN EXISTS (SELECT 1 FROM vpn v WHERE v.user_id = l.user_id AND v.totp_secret_enc IS NOT NULL)
+                     ELSE a.totp_secret_enc IS NOT NULL END AS enrolled,
+                a.disabled
          FROM admin_mfa_enroll e JOIN admin_accounts a ON a.id = e.admin_id
+         LEFT JOIN linux_accounts l ON l.username = a.ldap_user
          WHERE e.id_hash = $1 AND e.expires_at > now()",
     )
     .bind(crypto::token_hash(token))
@@ -281,7 +337,12 @@ pub async fn mfa_enroll_get(State(st): State<Shared>, ClientIp(ip): ClientIp, Pa
     let e = enrollment(&st, p.enroll_token.as_deref().unwrap_or_default().trim()).await?;
     let secret = open_secret(&st, &e.secret_enc)?;
     let names = totp::OtpNames::load(&st.pool).await?;
-    let uri = totp::otpauth_uri(&names, &format!("admin-{}", e.username), &secret);
+    // linked: the label of the user's VPN entry (one authenticator entry for both)
+    let account = match e.linked_user {
+        Some(uid) => common::vpn_name(&st.pool, uid).await?.unwrap_or_else(|| e.username.clone()),
+        None => format!("admin-{}", e.username),
+    };
+    let uri = totp::otpauth_uri(&names, &account, &secret);
     let qr = totp::qr_svg_data_url(&uri)?;
     Ok(Json(json!({
         "secret": secret,
@@ -327,18 +388,54 @@ pub async fn mfa_enroll_post(
     if consumed == 0 {
         return Err(ApiError::bad("invalid_token"));
     }
-    let updated = sqlx::query(
-        "UPDATE admin_accounts SET totp_secret_enc = $2, totp_last_step = $3, failed_logins = 0, locked_until = NULL,
-             last_login_at = now(), password_hash = COALESCE($4, password_hash), must_change_password = false
-         WHERE id = $1 AND totp_secret_enc IS NULL AND NOT disabled",
-    )
-    .bind(e.admin_id)
-    .bind(&e.secret_enc)
-    .bind(step)
-    .bind(new_hash.as_deref())
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
+    let updated = match e.linked_user {
+        // the user's VPN OTP (as /api/qr enrolls it): the VPN and the portal use it too
+        Some(uid) => {
+            let enc = crypto::seal(&st.keys.secretbox, super::vpn::AAD_TOTP, secret.as_bytes())?;
+            let n = sqlx::query(
+                "INSERT INTO vpn (user_id, totp_secret_enc, totp_last_step) VALUES ($1, $2, $3)
+                 ON CONFLICT (user_id) DO UPDATE SET totp_secret_enc = EXCLUDED.totp_secret_enc,
+                     totp_last_step = EXCLUDED.totp_last_step
+                 WHERE vpn.totp_secret_enc IS NULL",
+            )
+            .bind(uid)
+            .bind(enc)
+            .bind(step)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if n > 0 {
+                if common::vpn_name(&mut *tx, uid).await?.is_some() {
+                    jobs::enqueue(&mut *tx, jobs::AGENT, jobs::VPN_WRITE_SECRET, json!({ "user_id": uid })).await?;
+                    jobs::policy_sync(&mut *tx).await?;
+                }
+                db::add_log(&mut *tx, uid, "VPN", "OTP enrolled (admin login).").await?;
+                sqlx::query(
+                    "UPDATE admin_accounts SET failed_logins = 0, locked_until = NULL, last_login_at = now(),
+                         must_change_password = false
+                     WHERE id = $1 AND NOT disabled",
+                )
+                .bind(e.admin_id)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+            } else {
+                0
+            }
+        }
+        None => sqlx::query(
+            "UPDATE admin_accounts SET totp_secret_enc = $2, totp_last_step = $3, failed_logins = 0, locked_until = NULL,
+                 last_login_at = now(), password_hash = COALESCE($4, password_hash), must_change_password = false
+             WHERE id = $1 AND totp_secret_enc IS NULL AND NOT disabled",
+        )
+        .bind(e.admin_id)
+        .bind(&e.secret_enc)
+        .bind(step)
+        .bind(new_hash.as_deref())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected(),
+    };
     if updated == 0 {
         return Err(ApiError::conflict("already_enrolled"));
     }
@@ -390,10 +487,13 @@ pub struct AccountOut {
 /// Superusers see every admin account, other admins only their own (to change their password).
 pub async fn accounts(State(st): State<Shared>, Admin(me): Admin) -> ApiResult<Json<Vec<AccountOut>>> {
     let rows: Vec<AccountOut> = sqlx::query_as(
-        "SELECT id AS pk, username, name, created_at, created_by, last_login_at, disabled, is_superuser,
-                totp_secret_enc IS NOT NULL AS mfa_enrolled, COALESCE(locked_until > now(), false) AS locked,
-                must_change_password, ldap_user
-         FROM admin_accounts WHERE $1 OR id = $2 ORDER BY username",
+        "SELECT a.id AS pk, a.username, a.name, a.created_at, a.created_by, a.last_login_at, a.disabled, a.is_superuser,
+                CASE WHEN l.user_id IS NOT NULL
+                     THEN EXISTS (SELECT 1 FROM vpn v WHERE v.user_id = l.user_id AND v.totp_secret_enc IS NOT NULL)
+                     ELSE a.totp_secret_enc IS NOT NULL END AS mfa_enrolled,
+                COALESCE(a.locked_until > now(), false) AS locked, a.must_change_password, a.ldap_user
+         FROM admin_accounts a LEFT JOIN linux_accounts l ON l.username = a.ldap_user
+         WHERE $1 OR a.id = $2 ORDER BY a.username",
     )
     .bind(me.is_superuser)
     .bind(me.id)
