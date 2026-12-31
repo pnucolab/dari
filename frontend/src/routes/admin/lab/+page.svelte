@@ -28,7 +28,8 @@
 
     const i18n = get();
 
-    let user = $derived(data.user);
+    // a group admin's admin account is named after their Linux user
+    let user = $derived(data.admin);
     let labs = $derived(data.labs ?? []);
     let packageServers = $derived(data.packageServers ?? []);
 

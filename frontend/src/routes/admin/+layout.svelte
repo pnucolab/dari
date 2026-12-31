@@ -5,6 +5,7 @@
     import { goto } from '$app/navigation';
     import { get } from '#lib/translations.js';
     import { post, ADMIN_LOGIN } from '#lib/api.js';
+    import { sectionOf, visibleSections, visibleItems } from '#lib/adminMenu.js';
     import Sidebar from '#lib/components/ui/Sidebar.svelte';
     import SidebarItem from '#lib/components/ui/SidebarItem.svelte';
     import Icon from '#lib/components/ui/Icon.svelte';
@@ -12,13 +13,13 @@
     /** @type {{ data: import('./$types').LayoutData, children: import('svelte').Snippet }} */
     let { data, children } = $props();
 
-    // system settings and e-mail: superusers only (the server answers 403 to others)
-    let superuser = $derived(data.admin?.is_superuser === true);
-
     const i18n = get();
 
     // the login page (no admin session yet) has no sidebar
     let loginPage = $derived(page.url.pathname.replace(/\/+$/, '') === ADMIN_LOGIN);
+
+    let sections = $derived(visibleSections(data.admin));
+    let current = $derived(sectionOf(page.url.pathname) ?? sections[0] ?? null);
 
     async function logout() {
         await post('admin/logout');
@@ -31,28 +32,23 @@
 {:else}
 
 <Sidebar>
-    <ul class="space-y-2">
-        <SidebarItem href="/admin/logs" icon="clipboard-list" label={i18n.t('admin.menu.logs')} />
+    <!-- small screens: the navbar's section menu is hidden, the drawer carries it -->
+    <ul class="space-y-1 md:hidden">
+        {#each sections as s (s.key)}
+        <li>
+            <a href={visibleItems(data.admin, s)[0].href + '/'}
+                class="block rounded-sm px-2 py-1.5 text-sm font-semibold {current?.key === s.key ? 'bg-gray-100 text-gray-900' : 'text-gray-500 hover:bg-gray-100'}">{i18n.t(s.label)}</a>
+        </li>
+        {/each}
     </ul>
-    <hr class="my-2 border-gray-200" />
+    <hr class="my-2 border-gray-200 md:hidden" />
+    {#if current}
     <ul class="space-y-2">
-        <SidebarItem href="/admin/users" icon="user" label={i18n.t('admin.menu.users')} />
-        <SidebarItem href="/admin/groups" icon="users-group" label={i18n.t('common.group_manage')} />
-        <SidebarItem href="/admin/sites" icon="building" label={i18n.t('admin.menu.sites')} />
-        <SidebarItem href="/admin/servers" icon="server" label={i18n.t('admin.menu.servers')} />
-        <SidebarItem href="/admin/enroll" icon="server" label={i18n.t('admin.menu.enroll')} />
-        <SidebarItem href="/admin/nfsshares" icon="folder" label={i18n.t('admin.menu.nfsshares')} />
-        <SidebarItem href="/admin/packages" icon="archive" label={i18n.t('admin.menu.packages')} />
-        <SidebarItem href="/admin/oauth" icon="key" label={i18n.t('admin.menu.oauth')} />
+        {#each visibleItems(data.admin, current) as item (item.href)}
+        <SidebarItem href={item.href} icon={item.icon} label={i18n.t(item.label)} />
+        {/each}
     </ul>
-    <hr class="my-2 border-gray-200" />
-    <ul class="space-y-2">
-        <SidebarItem href="/admin/accounts" icon="avatar" label={i18n.t('admin.menu.accounts')} />
-        {#if superuser}
-        <SidebarItem href="/admin/settings" icon="adjustments-horizontal" label={i18n.t('admin.menu.settings')} />
-        <SidebarItem href="/admin/email" icon="envelope" label={i18n.t('admin.menu.email')} />
-        {/if}
-    </ul>
+    {/if}
     <hr class="my-2 border-gray-200" />
     <ul class="space-y-2">
         <!-- the admin origin serves only the admin panel: no way back to the portal here -->

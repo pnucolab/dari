@@ -200,6 +200,17 @@ mod tests {
         ("DELETE", "/api/site"),
         ("POST", "/api/site/rotate-key"),
         ("POST", "/api/package-requests/decide"),
+        ("GET", "/api/groups"),
+        ("PUT", "/api/group"),
+        ("GET", "/api/package-requests"),
+        ("POST", "/api/package-requests"),
+        ("DELETE", "/api/package-requests"),
+        ("GET", "/api/package-requests/servers"),
+        ("GET", "/api/lab/activity"),
+        ("GET", "/api/lab/mine"),
+        ("GET", "/api/group/oauth"),
+        ("PUT", "/api/group/oauth"),
+        ("DELETE", "/api/group/oauth"),
         ("GET", "/api/oauth/clients"),
         ("POST", "/api/oauth/clients"),
         ("PUT", "/api/oauth/clients"),
@@ -215,10 +226,6 @@ mod tests {
     const SHARED: &[(&str, &str)] = &[
         ("GET", "/api/brand"),
         ("GET", "/api/allowed-email-domains"),
-        ("GET", "/api/groups"),
-        ("PUT", "/api/group"),
-        ("GET", "/api/package-requests"),
-        ("GET", "/api/lab/activity"),
     ];
 
     /// Portal / node routes that must not exist on the admin listener.
@@ -232,9 +239,6 @@ mod tests {
         ("POST", "/api/node/enroll"),
         ("GET", "/api/site/config"),
         ("POST", "/api/oauth/consent"),
-        ("GET", "/api/group/oauth"),
-        ("PUT", "/api/group/oauth"),
-        ("DELETE", "/api/group/oauth"),
         ("GET", "/.well-known/openid-configuration"),
         ("GET", "/.well-known/oauth-authorization-server"),
         ("GET", "/health"),

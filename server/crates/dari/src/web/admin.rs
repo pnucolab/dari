@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgExecutor, PgPool};
 
-use super::session::{self, ClientIp, SessionCtx};
+use super::session::{self, ClientIp, CurrentUser, SessionCtx};
 use crate::admin_net;
 use crate::crypto;
 use crate::db;
@@ -36,8 +36,42 @@ pub struct AdminCtx {
     /// superuser: admin accounts, system settings, lab admins, sites, dari-home server
     pub is_superuser: bool,
     pub created_at: DateTime<Utc>,
+    /// `admin`: the admin panel; `group`: a group / lab admin (DARI user `ldap_user`) managing
+    /// only their own groups and labs
+    pub role: String,
+    pub ldap_user: Option<String>,
     #[sqlx(skip)]
     pub id_hash: Vec<u8>,
+    /// role `group`: the DARI user, as a portal session would carry it (scopes the shared handlers)
+    #[sqlx(skip)]
+    pub scope: Option<Arc<SessionCtx>>,
+    #[sqlx(skip)]
+    pub lab_admin: bool,
+}
+
+impl AdminCtx {
+    pub fn is_group_role(&self) -> bool {
+        self.role == ROLE_GROUP
+    }
+}
+
+pub const ROLE_GROUP: &str = "group";
+
+/// The DARI user of a group / lab admin (active regular account with a Linux account `username`)
+/// and whether they are a lab admin; `None` when they are neither a group nor a lab admin.
+pub async fn group_scope_user(pool: &PgPool, username: &str) -> sqlx::Result<Option<(CurrentUser, bool)>> {
+    let user: Option<CurrentUser> = sqlx::query_as(
+        "SELECT u.id, u.username, u.kind, u.is_active, u.is_groupadmin
+         FROM linux_accounts l JOIN users u ON u.id = l.user_id
+         WHERE l.username = $1 AND u.is_active AND u.kind = 'regular'",
+    )
+    .bind(username)
+    .fetch_optional(pool)
+    .await?;
+    let Some(user) = user else { return Ok(None) };
+    let mut conn = pool.acquire().await?;
+    let lab = crate::api::lab::is_lab_admin(&mut conn, &user).await?;
+    Ok((user.is_groupadmin || lab).then_some((user, lab)))
 }
 
 /// Marker inserted by the admin listener's edge middleware (requests of the admin router).
@@ -60,7 +94,7 @@ struct SessionRow {
 pub async fn lookup(pool: &PgPool, token: &str) -> sqlx::Result<Option<AdminCtx>> {
     let id_hash = crypto::token_hash(token);
     let row: Option<SessionRow> = sqlx::query_as(
-        "SELECT a.id, a.username, a.name, a.is_superuser, s.created_at, s.last_seen
+        "SELECT a.id, a.username, a.name, a.is_superuser, a.role, a.ldap_user, s.created_at, s.last_seen
          FROM admin_sessions s JOIN admin_accounts a ON a.id = s.admin_id
          WHERE s.id_hash = $1 AND NOT a.disabled",
     )
@@ -72,6 +106,22 @@ pub async fn lookup(pool: &PgPool, token: &str) -> sqlx::Result<Option<AdminCtx>
     if !session_valid(ctx.created_at, last_seen, now) {
         sqlx::query("DELETE FROM admin_sessions WHERE id_hash = $1").bind(&id_hash).execute(pool).await?;
         return Ok(None);
+    }
+    if ctx.is_group_role() {
+        // still a group / lab admin? (checked on every request: losing the role ends the access)
+        let scope = match ctx.ldap_user.as_deref() {
+            Some(u) => group_scope_user(pool, u).await?,
+            None => None,
+        };
+        let Some((user, lab)) = scope else { return Ok(None) };
+        ctx.lab_admin = lab;
+        ctx.scope = Some(Arc::new(SessionCtx {
+            id_hash: id_hash.clone(),
+            user,
+            created_at: ctx.created_at,
+            // the admin login verified the user's OTP
+            mfa_at: Some(ctx.created_at),
+        }));
     }
     sqlx::query("UPDATE admin_sessions SET last_seen = now() WHERE id_hash = $1").bind(&id_hash).execute(pool).await?;
     ctx.id_hash = id_hash;
@@ -158,6 +208,10 @@ pub async fn session_layer(State(state): State<Shared>, mut req: Request, next: 
     if let Some(token) = token(req.headers()) {
         match lookup(&state.pool, &token).await {
             Ok(Some(ctx)) => {
+                // a group admin's user: the portal-scoped handlers mounted on the admin router
+                if let Some(scope) = ctx.scope.clone() {
+                    req.extensions_mut().insert(scope);
+                }
                 req.extensions_mut().insert(Arc::new(ctx));
             }
             Ok(None) => {}
@@ -196,10 +250,10 @@ pub async fn audit_layer(State(state): State<Shared>, req: Request, next: Next) 
     resp
 }
 
-/// A logged-in admin account (admin listener only).
-pub struct Admin(pub Arc<AdminCtx>);
+/// Any logged-in admin session (admin listener only), group admins included.
+pub struct AnyAdmin(pub Arc<AdminCtx>);
 
-impl<S: Send + Sync> FromRequestParts<S> for Admin {
+impl<S: Send + Sync> FromRequestParts<S> for AnyAdmin {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
         // Admin sessions exist only on the admin listener; defense in depth if a route were ever
@@ -207,7 +261,21 @@ impl<S: Send + Sync> FromRequestParts<S> for Admin {
         if parts.extensions.get::<AdminListener>().is_none() {
             return Err(ApiError::not_found());
         }
-        parts.extensions.get::<Arc<AdminCtx>>().cloned().map(Admin).ok_or_else(ApiError::unauthorized)
+        parts.extensions.get::<Arc<AdminCtx>>().cloned().map(AnyAdmin).ok_or_else(ApiError::unauthorized)
+    }
+}
+
+/// A logged-in admin account with the full admin panel (not a group admin: 403 `admin_required`).
+pub struct Admin(pub Arc<AdminCtx>);
+
+impl<S: Send + Sync> FromRequestParts<S> for Admin {
+    type Rejection = ApiError;
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let AnyAdmin(a) = AnyAdmin::from_request_parts(parts, state).await?;
+        if a.is_group_role() {
+            return Err(ApiError::status(StatusCode::FORBIDDEN, "admin_required"));
+        }
+        Ok(Admin(a))
     }
 }
 
@@ -244,7 +312,13 @@ impl<S: Send + Sync> FromRequestParts<S> for Viewer {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
         if parts.extensions.get::<AdminListener>().is_some() {
-            return parts.extensions.get::<Arc<AdminCtx>>().map(|_| Viewer::Admin).ok_or_else(ApiError::unauthorized);
+            let a = parts.extensions.get::<Arc<AdminCtx>>().ok_or_else(ApiError::unauthorized)?;
+            // a group admin sees what their portal session saw: their own groups and labs
+            return match &a.scope {
+                Some(s) => Ok(Viewer::User(s.clone())),
+                None if a.is_group_role() => Err(ApiError::unauthorized()),
+                None => Ok(Viewer::Admin),
+            };
         }
         let s = session::session_of(parts).ok_or_else(ApiError::unauthorized)?;
         if !s.user.is_active {

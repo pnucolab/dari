@@ -3,8 +3,8 @@ import { get } from '#lib/api.js';
 
 /** @type {import('./$types').PageLoad} */
 export async function load({ parent }) {
-    const { user } = await parent();
-    if (!user?.profile?.is_groupadmin) redirect(303, '/');
+    const { admin } = await parent();
+    if (!admin?.is_groupadmin) redirect(303, '/admin/');
 
     const response = await get('group/oauth');
     return {

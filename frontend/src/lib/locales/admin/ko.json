@@ -370,5 +370,9 @@
     "enroll.enrolled": "등록된 서버",
     "enroll.created": "추가일",
     "enroll.delete_confirm": "{{range}} 범위를 삭제할까요?",
-    "enroll.error": "요청에 실패했습니다."
+    "enroll.error": "요청에 실패했습니다.",
+    "section.users": "사용자 관리",
+    "section.groups": "그룹 관리",
+    "section.system": "시스템 관리",
+    "menu.members": "그룹 구성원"
 }

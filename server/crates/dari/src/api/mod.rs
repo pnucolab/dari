@@ -26,7 +26,8 @@ use crate::web::session::session_layer;
 const BIG_BODY: usize = 10 * 1024 * 1024 + 64 * 1024;
 const SMALL_BODY: usize = 64 * 1024;
 
-/// Routes of the public listener (portal users, group / lab admins, nodes, satellites).
+/// Routes of the public listener (portal users, nodes, satellites); group / lab admins manage on
+/// the admin listener.
 /// **No admin-panel route is mounted here** (they answer 404 on the public site).
 pub fn public_router(state: Shared) -> Router {
     let api = Router::new()
@@ -46,9 +47,6 @@ pub fn public_router(state: Shared) -> Router {
         .route("/me", get(auth::me))
         .route("/mfa", post(auth::mfa))
         .route("/logs", get(users::logs))
-        // group admins (non-staff): their groups only
-        .route("/groups", get(groups::groups))
-        .route("/group", axum::routing::put(groups::update_group))
         .route("/myservers", get(servers::myservers))
         .route("/qr", post(vpn::qr))
         .route("/vpn/profile", get(vpn::vpn_profile))
@@ -69,12 +67,6 @@ pub fn public_router(state: Shared) -> Router {
         .route("/node/nfssudo/op", get(node::nfssudo_status).post(node::nfssudo_op))
         .route("/node/nfssudo/log", get(node::nfssudo_log))
         .route("/node/audit", post(node::node_audit))
-        // lab admins
-        .route("/lab/mine", get(lab::mine))
-        .route("/group/oauth", get(groupoauth::list).put(groupoauth::update).delete(groupoauth::block))
-        .route("/lab/activity", get(lab::activity))
-        .route("/package-requests", get(lab::list).post(lab::create).delete(lab::delete))
-        .route("/package-requests/servers", get(lab::servers))
         .layer(DefaultBodyLimit::max(SMALL_BODY))
         .layer(middleware::from_fn_with_state(state.clone(), session_layer))
         .with_state(state);
@@ -131,9 +123,13 @@ pub fn admin_router(state: Shared) -> Router {
         .route("/sites", get(sites::sites))
         .route("/site", post(sites::save_site).delete(sites::delete_site))
         .route("/site/rotate-key", post(sites::rotate_site_key))
+        // admins see everything, group / lab admins (role `group`) their own groups and labs
         .route("/lab/activity", get(lab::activity))
-        .route("/package-requests", get(lab::list))
+        .route("/package-requests", get(lab::list).post(lab::create).delete(lab::delete))
+        .route("/package-requests/servers", get(lab::servers))
         .route("/package-requests/decide", post(lab::decide))
+        .route("/lab/mine", get(lab::mine))
+        .route("/group/oauth", get(groupoauth::list).put(groupoauth::update).delete(groupoauth::block))
         .layer(DefaultBodyLimit::max(SMALL_BODY))
         .with_state(state);
     Router::new().nest("/api", api)

@@ -10,6 +10,7 @@
     import DropdownItem from '#lib/components/ui/DropdownItem.svelte';
     import Icon from '#lib/components/ui/Icon.svelte';
     import { drawerHidden } from '#lib/store.js';
+    import { sectionOf, visibleSections, visibleItems } from '#lib/adminMenu.js';
 
     /** @type {{ data: import('./$types').LayoutData, children: import('svelte').Snippet }} */
     let { data, children } = $props();
@@ -20,6 +21,8 @@
     // the admin panel (admin origin, own session): logo and account menu belong to it
     let adminArea = $derived(isAdminPath(page.url.pathname));
     let admin = $derived(adminArea ? data.admin : null);
+    let adminSections = $derived(admin ? visibleSections(admin) : []);
+    let adminSection = $derived(admin ? (sectionOf(page.url.pathname) ?? adminSections[0] ?? null) : null);
 
     async function adminLogout() {
         await post('admin/logout');
@@ -80,6 +83,14 @@
             </a>
             {#if adminArea}
             <span class="ms-3 mt-2 rounded-sm bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">{i18n.t('common.admin_badge')}</span>
+            {/if}
+            {#if admin}
+            <div class="ms-6 mt-2 hidden md:flex items-center gap-1">
+                {#each adminSections as s (s.key)}
+                <a href={visibleItems(admin, s)[0].href + '/'}
+                    class="rounded-md px-3 py-1.5 text-sm font-medium {adminSection?.key === s.key ? 'bg-gray-100 text-gray-900' : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'}">{i18n.t(s.label)}</a>
+                {/each}
+            </div>
             {/if}
         </div>
         <div class="flex items-center gap-4 pe-3">

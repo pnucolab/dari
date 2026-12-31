@@ -370,5 +370,9 @@
     "enroll.enrolled": "Enrolled servers",
     "enroll.created": "Added",
     "enroll.delete_confirm": "Delete the range {{range}}?",
-    "enroll.error": "The request failed."
+    "enroll.error": "The request failed.",
+    "section.users": "Users",
+    "section.groups": "Groups",
+    "section.system": "System",
+    "menu.members": "Group members"
 }

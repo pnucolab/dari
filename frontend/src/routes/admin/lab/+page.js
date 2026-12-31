@@ -3,9 +3,9 @@ import { get } from '#lib/api.js';
 
 /** @type {import('./$types').PageLoad} */
 export async function load({ parent }) {
-    // only for admins of at least one lab (group admins)
-    const { user } = await parent();
-    if (!user?.lab_admin) redirect(303, '/');
+    // only for admins of at least one lab (group admins, role group)
+    const { admin } = await parent();
+    if (!admin?.lab_admin) redirect(303, '/admin/');
 
     const [labs, servers] = await Promise.all([get('lab/mine'), get('package-requests/servers')]);
     return {

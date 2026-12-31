@@ -192,8 +192,16 @@ Administration happens only on the **admin site** (`caddy-admin`), never on the 
   and manage sites and the dari-home server. Other admin accounts do the day-to-day work (users,
   groups, servers, shares, packages, OAuth clients, logs) and can only edit their own account;
   superuser-only endpoints answer them 403 `superuser_required`. One enabled superuser always
-  remains, and nobody changes their own role. Lab admins themselves are portal users and manage the
-  members of their labs on the portal (`/group`, `/lab`), not on the admin site.
+  remains, and nobody changes their own role.
+- **Group and lab admins** manage their own groups and labs on the admin site (the portal has no
+  management pages): they sign in there with their LDAP password and VPN OTP; the first login
+  creates their admin account (role `group`, linked to their Linux user). They see the members of
+  their groups (Users), their groups' external OAuth access and their labs (Groups), never the
+  System section; every other admin endpoint answers them 403 `admin_required`. Losing the role
+  ends the access at the next request. An admin account linked to a Linux user (`ldap_user`) also
+  uses that user's LDAP password and VPN OTP.
+- **Menu**: the navbar has the sections Users, Groups and System; the sidebar lists the pages of
+  the current section.
 - **TOTP is mandatory**: the login page checks username + password first and asks for the 6-digit
   code on a second screen (the code is sent with the credentials again); an account without TOTP
   enrolls it at the first login (QR code / secret). 5 failed logins (password or code) lock the

@@ -1,5 +1,8 @@
 import { redirect } from '@sveltejs/kit';
+import { homeOf } from '#lib/adminMenu.js';
 
-export async function load() {
-    redirect(301, '/admin/servers/');
+/** @type {import('./$types').PageLoad} */
+export async function load({ parent }) {
+    const { admin } = await parent();
+    redirect(303, homeOf(admin));
 }

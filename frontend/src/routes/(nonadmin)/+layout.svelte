@@ -21,17 +21,7 @@
             <!-- guests (no Linux account) use the VPN and SSO only -->
             <SidebarItem href="/linux" icon="terminal" label={i18n.t('user.linux')} />
         {/if}
-        <!-- the admin panel is a separate site (local admin address, own accounts): no entry point here -->
-        {#if user.profile?.is_groupadmin || user.lab_admin}
-            <hr class="my-4" />
-        {/if}
-        {#if user.profile?.is_groupadmin}
-            <SidebarItem href="/group" icon="users-group" label={i18n.t('common.group_manage')} />
-            <SidebarItem href="/group/oauth" icon="key" label={i18n.t('user.oauth.menu')} />
-        {/if}
-        {#if user.lab_admin}
-            <SidebarItem href="/lab" icon="flask" label={i18n.t('user.lab.menu')} />
-        {/if}
+        <!-- management (admins, group and lab admins) is on the admin site: no entry point here -->
     </ul>
 </Sidebar>
 <main class="fixed start-0 md:start-64 top-16 bottom-14 right-0 overflow-y-auto">

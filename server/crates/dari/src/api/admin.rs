@@ -27,7 +27,7 @@ use crate::validate::check_password_policy;
 use crate::web::admin::{self as adm, AdminCtx, Superuser};
 use crate::web::params::{Params, lenient};
 use crate::web::ratelimit::Limits;
-use crate::web::session::{self, Admin, ClientIp};
+use crate::web::session::{self, Admin, AnyAdmin, ClientIp};
 
 pub const AAD_ADMIN_TOTP: &[u8] = b"dari:admin-totp";
 /// Failed logins (password or TOTP) before the account is locked for `LOCK_MINUTES`.
@@ -139,12 +139,45 @@ struct AccountRow {
     lock_left: Option<i64>,
     disabled: bool,
     ldap_user: Option<String>,
+    role: String,
 }
 
-const ACCOUNT_SQL: &str = "SELECT id, username, password_hash, must_change_password, totp_secret_enc, totp_last_step, ldap_user,
+const ACCOUNT_SQL: &str = "SELECT id, username, password_hash, must_change_password, totp_secret_enc, totp_last_step, ldap_user, role,
         CASE WHEN locked_until > now() THEN ceil(extract(epoch FROM locked_until - now()))::bigint END AS lock_left,
         disabled
      FROM admin_accounts";
+
+/// A group / lab admin without an admin account signs in with their LDAP password: the account
+/// (role `group`, linked to their Linux user) is created on the first successful password check.
+async fn provision_group_admin(st: &Shared, username: &str, password: &str) -> ApiResult<Option<AccountRow>> {
+    if !crate::validate::is_valid_username(username) || !is_valid_admin_username(username) {
+        return Ok(None);
+    }
+    if adm::group_scope_user(&st.pool, username).await?.is_none() || !st.ldap.check_password(username, password).await? {
+        return Ok(None);
+    }
+    let name: String = sqlx::query_scalar(
+        "SELECT COALESCE(NULLIF(u.name, ''), l.username) FROM linux_accounts l JOIN users u ON u.id = l.user_id
+         WHERE l.username = $1",
+    )
+    .bind(username)
+    .fetch_one(&st.pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO admin_accounts (username, name, password_hash, must_change_password, is_superuser, created_by, ldap_user, role)
+         VALUES ($1, $2, $3, false, false, 'group admin', $1, 'group') ON CONFLICT (username) DO NOTHING",
+    )
+    .bind(username)
+    .bind(name.chars().take(64).collect::<String>())
+    .bind(crypto::hash_password(&temp_password())?)
+    .execute(&st.pool)
+    .await?;
+    let row = sqlx::query_as(sqlx::AssertSqlSafe(format!("{ACCOUNT_SQL} WHERE username = $1")))
+        .bind(username)
+        .fetch_optional(&st.pool)
+        .await?;
+    Ok(row)
+}
 
 pub async fn login(
     State(st): State<Shared>,
@@ -162,6 +195,10 @@ pub async fn login(
         .bind(&username)
         .fetch_optional(&st.pool)
         .await?;
+    let row = match row {
+        Some(r) => Some(r),
+        None => provision_group_admin(&st, &username, &password).await?,
+    };
     let Some(a) = row else {
         crypto::dummy_verify(&password);
         audit(&st, attempted(&username), ip, "Admin login failed (unknown account).", true).await;
@@ -188,6 +225,16 @@ pub async fn login(
     if a.disabled {
         audit(&st, &a.username, ip, "Admin login failed (account disabled).", true).await;
         return Err(invalid_credentials());
+    }
+    if a.role == adm::ROLE_GROUP {
+        let still = match a.ldap_user.as_deref() {
+            Some(u) => adm::group_scope_user(&st.pool, u).await?.is_some(),
+            None => false,
+        };
+        if !still {
+            audit(&st, &a.username, ip, "Admin login failed (no longer a group or lab admin).", true).await;
+            return Err(invalid_credentials());
+        }
     }
     // linked: the user's VPN OTP (same authenticator entry); else the account's own TOTP
     let linked = match a.ldap_user.as_deref() {
@@ -461,8 +508,17 @@ pub async fn logout(
     Ok(with_cookie(json!({ "success": true }), adm::clear_cookie()))
 }
 
-pub async fn me(Admin(me): Admin) -> Json<Value> {
-    Json(json!({ "pk": me.id, "username": me.username, "name": me.name, "email": "", "is_superuser": me.is_superuser }))
+pub async fn me(AnyAdmin(me): AnyAdmin) -> Json<Value> {
+    Json(json!({
+        "pk": me.id,
+        "username": me.username,
+        "name": me.name,
+        "email": "",
+        "is_superuser": me.is_superuser,
+        "role": me.role,
+        "is_groupadmin": me.scope.as_ref().is_some_and(|s| s.user.is_groupadmin),
+        "lab_admin": me.lab_admin,
+    }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -482,6 +538,7 @@ pub struct AccountOut {
     locked: bool,
     must_change_password: bool,
     ldap_user: Option<String>,
+    role: String,
 }
 
 /// Superusers see every admin account, other admins only their own (to change their password).
@@ -491,7 +548,7 @@ pub async fn accounts(State(st): State<Shared>, Admin(me): Admin) -> ApiResult<J
                 CASE WHEN l.user_id IS NOT NULL
                      THEN EXISTS (SELECT 1 FROM vpn v WHERE v.user_id = l.user_id AND v.totp_secret_enc IS NOT NULL)
                      ELSE a.totp_secret_enc IS NOT NULL END AS mfa_enrolled,
-                COALESCE(a.locked_until > now(), false) AS locked, a.must_change_password, a.ldap_user
+                COALESCE(a.locked_until > now(), false) AS locked, a.must_change_password, a.ldap_user, a.role
          FROM admin_accounts a LEFT JOIN linux_accounts l ON l.username = a.ldap_user
          WHERE $1 OR a.id = $2 ORDER BY a.username",
     )
@@ -608,12 +665,16 @@ pub async fn save_account(State(st): State<Shared>, Admin(me): Admin, Params(p):
             Ok(Json(json!({ "success": true, "pk": pk })))
         }
         Some(pk) => {
-            let current: Option<(String, Option<String>)> =
-                sqlx::query_as("SELECT username, ldap_user FROM admin_accounts WHERE id = $1")
+            let current: Option<(String, Option<String>, String)> =
+                sqlx::query_as("SELECT username, ldap_user, role FROM admin_accounts WHERE id = $1")
                     .bind(pk)
                     .fetch_optional(&st.pool)
                     .await?;
-            let (current, cur_link) = current.ok_or_else(ApiError::not_found)?;
+            let (current, cur_link, role) = current.ok_or_else(ApiError::not_found)?;
+            // a group admin's account is theirs (its user name and link follow the Linux account)
+            if role == adm::ROLE_GROUP && (link.is_some() || p.is_superuser == Some(true) || (!username.is_empty() && username != current)) {
+                return Err(ApiError::bad("group_account"));
+            }
             let linked_after = match &link {
                 Some(l) => l.is_some(),
                 None => cur_link.is_some(),
@@ -741,7 +802,7 @@ pub async fn reset_account(State(st): State<Shared>, Superuser(me): Superuser, P
     let n = sqlx::query(
         "UPDATE admin_accounts SET password_hash = $2, must_change_password = true, totp_secret_enc = NULL,
              totp_last_step = NULL, failed_logins = 0, locked_until = NULL, ldap_user = NULL
-         WHERE id = $1",
+         WHERE id = $1 AND role = 'admin'",
     )
     .bind(pk)
     .bind(hash)
