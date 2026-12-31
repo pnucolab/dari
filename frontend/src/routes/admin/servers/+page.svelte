@@ -222,7 +222,7 @@
             domainname,
             ip,
             server_type: addServerType,
-            allowed_groups: isClient(addServerType) ? editAllowedGroups.join(', ') : '',
+            allowed_groups: editAllowedGroups.join(', '),
         };
         if (isClient(addServerType) && port !== undefined) body.port = port;
         body.site_pk = editSitePk === '' ? null : Number(editSitePk);
@@ -301,14 +301,12 @@
             </Label>
         </div>
         {/if}
-        {#if isClient(addServerType)}
         <div class="mb-3">
             <Label class="w-full space-y-2">
                 <span>{i18n.t('admin.allowed_groups_hint')}</span>
                 <GroupSelector groups={allGroups} bind:selected={editAllowedGroups} />
             </Label>
         </div>
-        {/if}
         <div class="flex gap-3 mb-3">
             <Label class="w-full space-y-2">
                 <span>{i18n.t('admin.servers.site')}</span>
