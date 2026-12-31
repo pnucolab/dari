@@ -14,6 +14,8 @@
 #          --rotate-ldap-credential (request a new per-node LDAP password)
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# the validation regexes ([!-~], [a-z] …) must not follow the locale ('[!-~]' matches no letter in en_US.UTF-8)
+export LC_ALL=C
 ROLE=storage  # used by common.sh
 export ROLE
 CONF=/etc/dari/storage-node.conf

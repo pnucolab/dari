@@ -22,7 +22,10 @@ pub const SPEC_FILE: &str = "/etc/dari/ldap-relay";
 pub const CA_FILE: &str = "/etc/dari/ldap-ca.crt";
 const MAX_ROUTES: usize = 8;
 const MAX_CONNECTIONS: usize = 256;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// per address: a name can resolve to addresses that are not reachable from here (e.g. a
+/// public address next to the internal one), so every address gets its own attempt
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_ADDRESSES: usize = 4;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,12 +144,28 @@ async fn serve(listener: TcpListener, r: Route, connector: TlsConnector, limit: 
     }
 }
 
+/// Try the resolved addresses in order, each with its own timeout.
+async fn connect(host: &str, port: u16) -> anyhow::Result<TcpStream> {
+    let addrs: Vec<std::net::SocketAddr> = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((host, port)))
+        .await
+        .context("resolving timed out")?
+        .context("resolving")?
+        .take(MAX_ADDRESSES)
+        .collect();
+    let mut last = anyhow::anyhow!("{host} has no address");
+    for a in addrs {
+        match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(a)).await {
+            Ok(Ok(s)) => return Ok(s),
+            Ok(Err(e)) => last = anyhow::Error::from(e).context(format!("connect {a}")),
+            Err(_) => last = anyhow::anyhow!("connect {a} timed out"),
+        }
+    }
+    Err(last)
+}
+
 async fn relay_one(mut down: TcpStream, r: &Route, name: ServerName<'static>, connector: &TlsConnector) -> anyhow::Result<()> {
     let _ = down.set_nodelay(true);
-    let up = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((r.host.as_str(), r.port)))
-        .await
-        .context("connect timed out")?
-        .context("connect")?;
+    let up = connect(&r.host, r.port).await?;
     let _ = up.set_nodelay(true);
     let mut tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, connector.connect(name, up))
         .await
@@ -162,9 +181,9 @@ mod tests {
 
     #[test]
     fn spec() {
-        let r = parse_spec("# x\n3389 gate.example.org 16360\n3390 10.0.0.5 636\n3391 [fd00::5] 636\n").unwrap();
+        let r = parse_spec("# x\n16389 gate.example.org 16360\n16390 10.0.0.5 636\n16391 [fd00::5] 636\n").unwrap();
         assert_eq!(r.len(), 3);
-        assert_eq!(r[0], Route { listen: 3389, host: "gate.example.org".into(), port: 16360 });
+        assert_eq!(r[0], Route { listen: 16389, host: "gate.example.org".into(), port: 16360 });
         assert_eq!(r[2].host, "fd00::5");
         for bad in [
             "",

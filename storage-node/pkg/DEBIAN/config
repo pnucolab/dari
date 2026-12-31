@@ -1,5 +1,6 @@
 #!/bin/bash
 set -e
+export LC_ALL=C  # byte-wise regex ranges (validation)
 . /usr/share/debconf/confmodule
 
 CONF=/etc/dari/storage-node.conf

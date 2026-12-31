@@ -26,7 +26,7 @@ Storage servers use the companion package [`dari-storage-node`](../storage-node/
   - **relay** (older systems: OpenSSL < 3.5, or libldap with GnuTLS, e.g. Ubuntu 22.04/24.04):
     the bundled static `dari-node` (rustls + aws-lc-rs) makes node-sync's API calls
     (`dari-node api`), and `dari-ldap-relay.service` (`dari-node ldap-relay`) carries nslcd's
-    LDAP connections: nslcd connects to `ldap://127.0.0.1:3389…` (one local port per LDAP server,
+    LDAP connections: nslcd connects to `ldap://127.0.0.1:16389…` (one local port per LDAP server,
     in failover order, listed in `/etc/dari/ldap-relay`), the relay connects to the LDAP servers
     over TLS 1.3 with ML-KEM only and checks their certificates against the pinned CA bundle
     `/etc/dari/ldap-ca.crt`. The relay runs as a dynamic user without capabilities and listens on

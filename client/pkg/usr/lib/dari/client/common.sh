@@ -23,7 +23,7 @@ DEFAULT_TLS_GROUPS=X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024
 DARI_NODE=/usr/lib/dari/dari-node
 # relay transport: "<local port> <host> <port>" per LDAP server, read by dari-ldap-relay.service
 LDAP_RELAY_SPEC=$DARI_DIR/ldap-relay
-LDAP_RELAY_PORT=3389                     # first local port (127.0.0.1 only)
+LDAP_RELAY_PORT=16389                    # first local port (127.0.0.1 only; 3389 would collide with RDP)
 
 : "${PKG:=dari-$ROLE-node}" "${LOG_TAG:=dari-$ROLE}"
 log() { logger -t "$LOG_TAG" -- "$*" 2>/dev/null || true; echo "$LOG_TAG: $*" >&2; }

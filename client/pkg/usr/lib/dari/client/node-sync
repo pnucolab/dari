@@ -13,6 +13,8 @@
 #          --rotate-ldap-credential (request a new per-node LDAP password)
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# the validation regexes ([!-~], [a-z] …) must not follow the locale ('[!-~]' matches no letter in en_US.UTF-8)
+export LC_ALL=C
 ROLE=compute  # used by common.sh
 PKG=dari-client
 LOG_TAG=dari-client
