@@ -118,9 +118,10 @@ struct AccountRow {
     totp_last_step: Option<i64>,
     lock_left: Option<i64>,
     disabled: bool,
+    ldap_user: Option<String>,
 }
 
-const ACCOUNT_SQL: &str = "SELECT id, username, password_hash, must_change_password, totp_secret_enc, totp_last_step,
+const ACCOUNT_SQL: &str = "SELECT id, username, password_hash, must_change_password, totp_secret_enc, totp_last_step, ldap_user,
         CASE WHEN locked_until > now() THEN ceil(extract(epoch FROM locked_until - now()))::bigint END AS lock_left,
         disabled
      FROM admin_accounts";
@@ -150,7 +151,15 @@ pub async fn login(
         audit(&st, &a.username, ip, "Admin login refused (account locked).", true).await;
         return Err(ApiError::extra(StatusCode::FORBIDDEN, "account_locked", json!({ "retry_after": left.max(1) })));
     }
-    if !crypto::verify_password_hash(&password, &a.password_hash).0 {
+    // linked to a directory account: its LDAP password (bind as that user; its ppolicy lock applies)
+    let password_ok = match a.ldap_user.as_deref() {
+        Some(user) => {
+            crypto::dummy_verify(&password);
+            st.ldap.check_password(user, &password).await?
+        }
+        None => crypto::verify_password_hash(&password, &a.password_hash).0,
+    };
+    if !password_ok {
         let locked = register_failure(&st, a.id).await?;
         let note = if locked { " Account locked for 15 minutes." } else { "" };
         audit(&st, &a.username, ip, &format!("Admin login failed (invalid password).{note}"), true).await;
@@ -375,6 +384,7 @@ pub struct AccountOut {
     mfa_enrolled: bool,
     locked: bool,
     must_change_password: bool,
+    ldap_user: Option<String>,
 }
 
 /// Superusers see every admin account, other admins only their own (to change their password).
@@ -382,7 +392,7 @@ pub async fn accounts(State(st): State<Shared>, Admin(me): Admin) -> ApiResult<J
     let rows: Vec<AccountOut> = sqlx::query_as(
         "SELECT id AS pk, username, name, created_at, created_by, last_login_at, disabled, is_superuser,
                 totp_secret_enc IS NOT NULL AS mfa_enrolled, COALESCE(locked_until > now(), false) AS locked,
-                must_change_password
+                must_change_password, ldap_user
          FROM admin_accounts WHERE $1 OR id = $2 ORDER BY username",
     )
     .bind(me.is_superuser)
@@ -404,6 +414,30 @@ pub struct AccountP {
     password: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_bool")]
     is_superuser: Option<bool>,
+    /// Linux user name whose LDAP password the account uses ("" = own password again); superusers only.
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    ldap_user: Option<String>,
+}
+
+/// `Some(Some(name))` link, `Some(None)` unlink, `None` unchanged. The user must be an active
+/// regular DARI account with a Linux account.
+async fn ldap_link(pool: &sqlx::PgPool, v: Option<String>) -> ApiResult<Option<Option<String>>> {
+    let Some(v) = v else { return Ok(None) };
+    let v = v.trim().to_string();
+    if v.is_empty() {
+        return Ok(Some(None));
+    }
+    let ok: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM linux_accounts l JOIN users u ON u.id = l.user_id
+          WHERE l.username = $1 AND u.is_active AND u.kind = 'regular')",
+    )
+    .bind(&v)
+    .fetch_one(pool)
+    .await?;
+    if !ok || !crate::validate::is_valid_username(&v) {
+        return Err(ApiError::bad("invalid_ldap_user"));
+    }
+    Ok(Some(Some(v)))
 }
 
 /// At least one enabled superuser other than `except` (call inside a transaction holding
@@ -439,34 +473,54 @@ pub async fn save_account(State(st): State<Shared>, Admin(me): Admin, Params(p):
     let name = clean_name(p.name)?;
     let username = p.username.unwrap_or_default().trim().to_string();
     let password = p.password.filter(|pw| !pw.is_empty());
+    if p.ldap_user.is_some() && !me.is_superuser {
+        return Err(ApiError::status(StatusCode::FORBIDDEN, "superuser_required"));
+    }
+    let link = ldap_link(&st.pool, p.ldap_user).await?;
     match p.pk {
         None => {
             if !is_valid_admin_username(&username) {
                 return Err(ApiError::bad("invalid_username"));
             }
-            let Some(password) = password else { return Err(ApiError::bad("missing_password")) };
-            check_password_policy(&password, &username).map_err(ApiError::bad)?;
-            let hash = crypto::hash_password(&password)?;
+            let linked = link.clone().flatten();
+            let hash = match (&linked, password) {
+                // linked: the local password is never used; a random one fills the column
+                (Some(_), _) => crypto::hash_password(&temp_password())?,
+                (None, Some(password)) => {
+                    check_password_policy(&password, &username).map_err(ApiError::bad)?;
+                    crypto::hash_password(&password)?
+                }
+                (None, None) => return Err(ApiError::bad("missing_password")),
+            };
             let pk: Option<i64> = sqlx::query_scalar(
-                "INSERT INTO admin_accounts (username, name, password_hash, must_change_password, is_superuser, created_by)
-                 VALUES ($1, $2, $3, true, $4, $5) ON CONFLICT (username) DO NOTHING RETURNING id",
+                "INSERT INTO admin_accounts (username, name, password_hash, must_change_password, is_superuser, created_by, ldap_user)
+                 VALUES ($1, $2, $3, $6 IS NULL, $4, $5, $6) ON CONFLICT (username) DO NOTHING RETURNING id",
             )
             .bind(&username)
             .bind(&name)
             .bind(hash)
             .bind(p.is_superuser.unwrap_or(false))
             .bind(&me.username)
+            .bind(linked.as_deref())
             .fetch_optional(&st.pool)
             .await?;
             let pk = pk.ok_or_else(|| ApiError::conflict("user_exists"))?;
             Ok(Json(json!({ "success": true, "pk": pk })))
         }
         Some(pk) => {
-            let current: Option<String> = sqlx::query_scalar("SELECT username FROM admin_accounts WHERE id = $1")
-                .bind(pk)
-                .fetch_optional(&st.pool)
-                .await?;
-            let current = current.ok_or_else(ApiError::not_found)?;
+            let current: Option<(String, Option<String>)> =
+                sqlx::query_as("SELECT username, ldap_user FROM admin_accounts WHERE id = $1")
+                    .bind(pk)
+                    .fetch_optional(&st.pool)
+                    .await?;
+            let (current, cur_link) = current.ok_or_else(ApiError::not_found)?;
+            let linked_after = match &link {
+                Some(l) => l.is_some(),
+                None => cur_link.is_some(),
+            };
+            if password.is_some() && linked_after {
+                return Err(ApiError::bad("ldap_password"));
+            }
             let username = if username.is_empty() { current.clone() } else { username };
             if !is_valid_admin_username(&username) {
                 return Err(ApiError::bad("invalid_username"));
@@ -486,7 +540,9 @@ pub async fn save_account(State(st): State<Shared>, Admin(me): Admin, Params(p):
             }
             sqlx::query(
                 "UPDATE admin_accounts SET username = $2, name = $3, password_hash = COALESCE($4, password_hash),
-                     is_superuser = COALESCE($5, is_superuser)
+                     is_superuser = COALESCE($5, is_superuser),
+                     ldap_user = CASE WHEN $6 THEN $7 ELSE ldap_user END,
+                     must_change_password = CASE WHEN $6 AND $7 IS NOT NULL THEN false ELSE must_change_password END
                  WHERE id = $1",
             )
             .bind(pk)
@@ -494,6 +550,8 @@ pub async fn save_account(State(st): State<Shared>, Admin(me): Admin, Params(p):
             .bind(&name)
             .bind(hash.as_deref())
             .bind(p.is_superuser)
+            .bind(link.is_some())
+            .bind(link.clone().flatten())
             .execute(&mut *tx)
             .await
             .map_err(|e| match ApiError::from(e) {
@@ -582,7 +640,7 @@ pub async fn reset_account(State(st): State<Shared>, Superuser(me): Superuser, P
     let mut tx = st.pool.begin().await?;
     let n = sqlx::query(
         "UPDATE admin_accounts SET password_hash = $2, must_change_password = true, totp_secret_enc = NULL,
-             totp_last_step = NULL, failed_logins = 0, locked_until = NULL
+             totp_last_step = NULL, failed_logins = 0, locked_until = NULL, ldap_user = NULL
          WHERE id = $1",
     )
     .bind(pk)

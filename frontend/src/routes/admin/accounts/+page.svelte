@@ -67,7 +67,9 @@
     /** superusers manage all accounts; other admins see and edit only their own */
     let superuser = $derived(data.admin?.is_superuser === true);
     /** passwords of other accounts change only through a reset */
-    let ownPassword = $derived(editPk === null || editPk === me);
+    let editLdap = $state('');
+    /** linked accounts use the LDAP password of that user: no own password */
+    let ownPassword = $derived((editPk === null || editPk === me) && editLdap.trim() === '');
 
     onMount(refresh);
 
@@ -89,6 +91,7 @@
         editPassword = '';
         editPasswordConfirm = '';
         editSuperuser = false;
+        editLdap = '';
         formError = null;
         accountModal = true;
     }
@@ -100,6 +103,7 @@
         editPassword = '';
         editPasswordConfirm = '';
         editSuperuser = account.is_superuser === true;
+        editLdap = account.ldap_user ?? '';
         formError = null;
         accountModal = true;
     }
@@ -119,7 +123,7 @@
             return;
         }
         // a new account needs a password; on edit (own account only) an empty password means "unchanged"
-        if (creating || (ownPassword && editPassword !== '')) {
+        if ((creating && ownPassword) || (ownPassword && editPassword !== '')) {
             if (editPassword.length < MIN_PASSWORD || editPassword.length > MAX_PASSWORD) {
                 formError = i18n.t('admin.accounts.error_password_length', { min: MIN_PASSWORD });
                 return;
@@ -136,6 +140,7 @@
         if (ownPassword && editPassword !== '') body.password = editPassword;
         // the role: superusers set it for other accounts (never their own)
         if (superuser && editPk !== me) body.is_superuser = editSuperuser;
+        if (superuser) body.ldap_user = editLdap.trim();
 
         saving = true;
         const response = await post('admin/account', body);
@@ -204,7 +209,14 @@
             <span>{i18n.t('admin.accounts.name')}</span>
             <Input type="text" name="name" bind:value={editName} required />
         </Label>
-        {#if ownPassword}
+        {#if superuser}
+        <Label class="w-full space-y-2">
+            <span>{i18n.t('admin.accounts.ldap_user')}</span>
+            <Input type="text" name="ldap_user" bind:value={editLdap} autocomplete="off" />
+        </Label>
+        {/if}
+        {#if editLdap.trim() !== ''}
+        {:else if ownPassword}
         <Label class="w-full space-y-2">
             <span>{i18n.t('admin.accounts.password')}</span>
             <Input type="password" name="password" bind:value={editPassword} required={editPk === null} autocomplete="new-password" />
@@ -326,7 +338,10 @@
                         {#if account.locked}
                         <span class="rounded-sm bg-yellow-100 px-2 py-0.5 text-xs font-medium text-yellow-800">{i18n.t('admin.accounts.locked')}</span>
                         {/if}
-                        {#if account.must_change_password}
+                        {#if account.ldap_user}
+                        <span class="rounded-sm bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800">LDAP: {account.ldap_user}</span>
+                        {/if}
+                        {#if account.must_change_password && !account.ldap_user}
                         <span class="rounded-sm bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">{i18n.t('admin.accounts.must_change_password')}</span>
                         {/if}
                         </div>

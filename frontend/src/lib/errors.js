@@ -2,6 +2,8 @@ import { MIN_PASSWORD } from './utils.js';
 
 // Error codes the API returns as `{ "error": "<code>" }`, mapped to `common.error.<code>` translations.
 const KNOWN = [
+    'invalid_ldap_user',
+    'ldap_password',
     'weak_password',
     'rate_limited',
     'csrf',

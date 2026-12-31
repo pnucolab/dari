@@ -355,5 +355,6 @@
     "login.new_password_hint": "{{min}}~256자, 아이디와 같지 않고 흔한 비밀번호가 아니어야 합니다.",
     "login.new_password_confirm": "새 비밀번호 확인",
     "login.error_password_length": "비밀번호는 {{min}}자 이상 256자 이하여야 합니다.",
-    "login.error_password_mismatch": "새 비밀번호가 일치하지 않습니다."
+    "login.error_password_mismatch": "새 비밀번호가 일치하지 않습니다.",
+    "accounts.ldap_user": "LDAP 계정 (리눅스 아이디)"
 }
