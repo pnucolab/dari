@@ -277,7 +277,7 @@ pub async fn patch_user(State(st): State<Shared>, _a: Admin, Params(p): Params<P
             if u.is_superuser {
                 return Err(ApiError::bad("cannot_deactivate"));
             }
-            common::deactivate(&mut tx, &st.ldap, u.id, common::removal_date()).await?;
+            common::deactivate(&mut tx, &st.ldap, u.id, None).await?;
             db::add_log(&mut *tx, u.id, "Portal", "Account deactivated by admin.").await?;
             acl_changed = true;
         } else if active {
@@ -364,7 +364,7 @@ pub async fn delete_user(State(st): State<Shared>, Admin(me): Admin, Params(p): 
     if u.is_superuser {
         return Err(ApiError::bad("cannot_delete"));
     }
-    common::deactivate(&mut tx, &st.ldap, u.id, common::today()).await?;
+    common::deactivate(&mut tx, &st.ldap, u.id, Some(common::today())).await?;
     jobs::enqueue(&mut *tx, jobs::AGENT, jobs::USER_REMOVE, json!({ "user_id": u.id })).await?;
     jobs::regen_acl(&mut *tx).await?;
     tx.commit().await?;

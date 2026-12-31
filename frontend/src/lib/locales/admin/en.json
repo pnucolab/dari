@@ -356,5 +356,6 @@
     "login.new_password_confirm": "Confirm new password",
     "login.error_password_length": "The password must be {{min}} to 256 characters long.",
     "login.error_password_mismatch": "The new passwords do not match.",
-    "accounts.ldap_user": "LDAP account (Linux user name)"
+    "accounts.ldap_user": "LDAP account (Linux user name)",
+    "servers.home_removal_days": "Remove homes of deactivated users (days, 0 = never)"
 }

@@ -10,7 +10,7 @@ runtime, and uses **post-quantum cryptography only** for the VPN and LDAPS.
 ## Features
 
 - **Users and approvals**: registration with e-mail verification, admin approval, guests with
-  expiry dates, group admins, automatic deactivation and removal (home archived) of expired users
+  expiry dates, group admins, automatic deactivation of expired users (accounts are never removed automatically; the home of a deactivated user on the dari-home storage server is archived and removed after that server's `home_removal_days`, 0 = never, the default)
 - **LDAP directory** (OpenLDAP) for Linux logins: `{ARGON2}` password hashes, password policy
   (lockout after failed logins, deactivation = account lock), per-node read ACLs
 - **VPN**: OpenVPN with LDAP password + TOTP, session tokens for reconnects, fixed per-device IPs,

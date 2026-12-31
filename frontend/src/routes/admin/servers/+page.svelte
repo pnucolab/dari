@@ -52,6 +52,7 @@
     let editScratchDir = $state('/scratch');
     /** @type {number | string | null} */
     let editPurgeDays = $state(0);
+    let editHomeRemovalDays = $state(0);
     /** @type {string | null} translated error message */
     let formError = $state(null);
 
@@ -150,6 +151,7 @@
         originalLab = null;
         editScratchDir = '/scratch';
         editPurgeDays = 0;
+        editHomeRemovalDays = 0;
         formError = null;
         serverModal = true;
     }
@@ -168,6 +170,7 @@
         originalLab = server.lab_group_pk != null ? { pk: server.lab_group_pk, name: server.lab_group ?? '' } : null;
         editScratchDir = server.scratch_dir || '/scratch';
         editPurgeDays = server.scratch_purge_days ?? 0;
+        editHomeRemovalDays = server.home_removal_days ?? 0;
         formError = null;
         serverModal = true;
     }
@@ -229,6 +232,14 @@
             body.lab_group_pk = selectedLab ? Number(selectedLab.pk) : null;
             body.scratch_dir = scratchDir;
             body.scratch_purge_days = purgeDays;
+        }
+        if (addServerType === 'storage') {
+            const homeDays = Number(editHomeRemovalDays === '' || editHomeRemovalDays === null ? 0 : editHomeRemovalDays);
+            if (!(Number.isInteger(homeDays) && homeDays >= 0 && homeDays <= 3650)) {
+                formError = i18n.t('common.error.invalid_purge_days');
+                return;
+            }
+            body.home_removal_days = homeDays;
         }
         if (serverModifying) body.pk = Number(editPk);
 
@@ -335,6 +346,12 @@
             </Label>
         </div>
         <p class="text-sm text-gray-500">{i18n.t('admin.servers.scratch_hint')}</p>
+        {/if}
+        {#if addServerType === 'storage'}
+        <Label class="space-y-2 mb-3" style="max-width:240px">
+            <span>{i18n.t('admin.servers.home_removal_days')}</span>
+            <Input type="number" name="home_removal_days" min="0" max="3650" step="1" bind:value={editHomeRemovalDays} />
+        </Label>
         {/if}
         <p class="text-sm text-gray-500">{i18n.t('admin.servers.hint')}</p>
         <div class="mb-5">

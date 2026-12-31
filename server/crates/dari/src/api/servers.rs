@@ -61,6 +61,7 @@ pub struct ServerOut {
     lab_group: Option<String>,
     scratch_dir: String,
     scratch_purge_days: i32,
+    home_removal_days: i32,
 }
 
 #[derive(FromRow)]
@@ -79,6 +80,7 @@ struct AdminServerRow {
     lab_group: Option<String>,
     scratch_dir: String,
     scratch_purge_days: i32,
+    home_removal_days: i32,
 }
 
 pub async fn servers(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Vec<ServerOut>>> {
@@ -87,7 +89,7 @@ pub async fn servers(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Vec<
     let rows: Vec<AdminServerRow> = sqlx::query_as(
         "SELECT v.id, v.domainname, v.ip, v.port, v.visible, v.server_type, v.ldap_bind_set,
                 v.site_id, s.name AS site_name, v.nfs_ip, v.lab_group_id, g.name AS lab_group, v.scratch_dir,
-                v.scratch_purge_days
+                v.scratch_purge_days, v.home_removal_days
          FROM servers v LEFT JOIN sites s ON s.id = v.site_id LEFT JOIN linux_groups g ON g.id = v.lab_group_id
          ORDER BY v.id",
     )
@@ -112,6 +114,7 @@ pub async fn servers(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Vec<
                 lab_group: r.lab_group,
                 scratch_dir: r.scratch_dir,
                 scratch_purge_days: r.scratch_purge_days,
+                home_removal_days: r.home_removal_days,
             })
             .collect(),
     ))
@@ -224,6 +227,9 @@ pub struct ServerP {
     scratch_dir: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_i64")]
     scratch_purge_days: Option<i64>,
+    /// days after deactivation until a user's home on this server is archived and removed (0 = never)
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    home_removal_days: Option<i64>,
 }
 
 async fn group_ids(conn: &mut PgConnection, names: &[String]) -> ApiResult<Vec<i64>> {
@@ -244,6 +250,7 @@ struct ServerPhase3 {
     lab_group_id: Option<i64>,
     scratch_dir: Option<String>,
     scratch_purge_days: Option<i32>,
+    home_removal_days: Option<i32>,
 }
 
 /// Owner lab after an edit: an explicit choice must be one of the allowed groups (and only on
@@ -295,7 +302,7 @@ pub async fn save_server(State(st): State<Shared>, Admin(me): Admin, Params(p): 
 
     let old: ServerPhase3 = match p.pk {
         Some(pk) => sqlx::query_as(
-            "SELECT site_id, nfs_ip, lab_group_id, scratch_dir, scratch_purge_days FROM servers WHERE id = $1 FOR UPDATE",
+            "SELECT site_id, nfs_ip, lab_group_id, scratch_dir, scratch_purge_days, home_removal_days FROM servers WHERE id = $1 FOR UPDATE",
         )
         .bind(pk)
         .fetch_optional(&mut *tx)
@@ -358,6 +365,10 @@ pub async fn save_server(State(st): State<Shared>, Admin(me): Admin, Params(p): 
         None => old.scratch_purge_days.unwrap_or(0),
         Some(n) => i32::try_from(n).ok().filter(|n| (0..=3650).contains(n)).ok_or_else(|| ApiError::bad("invalid_purge_days"))?,
     };
+    let home_removal = match p.home_removal_days {
+        None => old.home_removal_days.unwrap_or(0),
+        Some(n) => i32::try_from(n).ok().filter(|n| (0..=3650).contains(n)).ok_or_else(|| ApiError::bad("invalid_purge_days"))?,
+    };
 
     let mut api_key = None;
     let id = match p.pk {
@@ -394,7 +405,8 @@ pub async fn save_server(State(st): State<Shared>, Admin(me): Admin, Params(p): 
         }
     };
     sqlx::query(
-        "UPDATE servers SET site_id = $2, nfs_ip = $3, lab_group_id = $4, scratch_dir = $5, scratch_purge_days = $6 WHERE id = $1",
+        "UPDATE servers SET site_id = $2, nfs_ip = $3, lab_group_id = $4, scratch_dir = $5, scratch_purge_days = $6,
+             home_removal_days = $7 WHERE id = $1",
     )
     .bind(id)
     .bind(site_id)
@@ -402,6 +414,7 @@ pub async fn save_server(State(st): State<Shared>, Admin(me): Admin, Params(p): 
     .bind(lab)
     .bind(&scratch_dir)
     .bind(purge)
+    .bind(home_removal)
     .execute(&mut *tx)
     .await?;
     sqlx::query("DELETE FROM server_allowed_groups WHERE server_id = $1").bind(id).execute(&mut *tx).await?;

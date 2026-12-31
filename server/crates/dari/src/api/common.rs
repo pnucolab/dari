@@ -2,7 +2,7 @@
 
 use axum::http::HeaderMap;
 use axum::http::header::COOKIE;
-use chrono::{DateTime, Days, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 use serde_json::json;
 use sqlx::{FromRow, PgConnection, PgExecutor};
@@ -287,13 +287,10 @@ pub fn today() -> NaiveDate {
     crate::seoul_now().date_naive()
 }
 
-pub fn removal_date() -> NaiveDate {
-    today().checked_add_days(Days::new(180)).unwrap_or_else(today)
-}
-
 /// Deactivate: DB flags, LDAP lock, VPN revoke, sessions. Caller commits (LDAP first: if the lock
-/// fails, the transaction is rolled back).
-pub async fn deactivate(conn: &mut PgConnection, ldap: &crate::ldap::Ldap, user_id: i64, removal: NaiveDate) -> ApiResult<()> {
+/// fails, the transaction is rolled back). `date_expire` becomes the deactivation date; `removal`
+/// is set only for an admin's explicit removal (accounts are never removed automatically).
+pub async fn deactivate(conn: &mut PgConnection, ldap: &crate::ldap::Ldap, user_id: i64, removal: Option<NaiveDate>) -> ApiResult<()> {
     sqlx::query("UPDATE users SET is_active = false, date_expire = $2, date_removal = $3 WHERE id = $1")
         .bind(user_id)
         .bind(today())

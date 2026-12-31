@@ -168,7 +168,9 @@ impl Agent {
         Ok(())
     }
 
-    /// Deactivate expired accounts, remove accounts whose removal date passed, clean up.
+    /// Deactivate expired accounts, remove the homes of long-deactivated users where the home
+    /// server says so (`servers.home_removal_days`), clean up. Accounts themselves are never
+    /// removed automatically (their files elsewhere keep their owner names).
     async fn lifecycle(self: &Arc<Self>) -> anyhow::Result<()> {
         let today = common::today();
         let expired: Vec<(i64, String)> = sqlx::query_as(
@@ -178,9 +180,8 @@ impl Agent {
         .fetch_all(&self.pool)
         .await?;
         for (id, username) in expired {
-            let removal = today.checked_add_days(Days::new(180)).unwrap_or(today);
             let mut tx = self.pool.begin().await?;
-            if let Err(e) = common::deactivate(&mut tx, &self.ldap, id, removal).await {
+            if let Err(e) = common::deactivate(&mut tx, &self.ldap, id, None).await {
                 tracing::error!("lifecycle: cannot deactivate {username}: {e:?}");
                 continue;
             }
@@ -189,16 +190,8 @@ impl Agent {
             tracing::info!("lifecycle: deactivated expired user {username}");
         }
 
-        let to_remove: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT id, username FROM users WHERE NOT is_active AND date_removal IS NOT NULL AND date_removal < $1",
-        )
-        .bind(today)
-        .fetch_all(&self.pool)
-        .await?;
-        for (id, username) in to_remove {
-            if let Err(e) = self.remove_user(id).await {
-                tracing::error!("lifecycle: cannot remove {username}: {e:#}");
-            }
+        if let Err(e) = self.remove_stale_homes(today).await {
+            tracing::error!("lifecycle: home removal failed: {e:#}");
         }
 
         sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(&self.pool).await?;
@@ -209,6 +202,49 @@ impl Agent {
         }
         jobs::regen_acl(&self.pool).await?;
         self.policy_sync().await
+    }
+
+    /// Homes on the dari-home storage server of users deactivated at least `home_removal_days`
+    /// of that server ago (0 = never): archived and removed there, once per user and server.
+    async fn remove_stale_homes(self: &Arc<Self>, today: chrono::NaiveDate) -> anyhow::Result<()> {
+        let (home_server, _) = {
+            let mut conn = self.pool.acquire().await?;
+            crate::topology::home_setting(&mut conn).await?
+        };
+        let Some(server) = home_server else { return Ok(()) };
+        let days: Option<(i32, String)> =
+            sqlx::query_as("SELECT home_removal_days, domainname FROM servers WHERE id = $1 AND server_type = 'storage'")
+                .bind(server)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some((days, host)) = days.filter(|(d, _)| *d > 0) else { return Ok(()) };
+        let Some(cutoff) = today.checked_sub_days(Days::new(days as u64)) else { return Ok(()) };
+        let due: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT u.id, l.username FROM users u JOIN linux_accounts l ON l.user_id = u.id
+             WHERE NOT u.is_active AND NOT u.is_superuser AND u.date_expire IS NOT NULL AND u.date_expire <= $1
+               AND NOT EXISTS (SELECT 1 FROM home_removals h WHERE h.user_id = u.id AND h.server_id = $2)",
+        )
+        .bind(cutoff)
+        .bind(server)
+        .fetch_all(&self.pool)
+        .await?;
+        for (id, username) in due {
+            if !is_valid_username(&username) {
+                continue;
+            }
+            let mut tx = self.pool.begin().await?;
+            crate::nodeops::enqueue_home(&mut tx, crate::nodeops::HomeOp::ArchiveRemove { username: username.clone() }).await?;
+            sqlx::query("INSERT INTO home_removals (user_id, server_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+                .bind(id)
+                .bind(server)
+                .execute(&mut *tx)
+                .await?;
+            crate::db::add_log(&mut *tx, id, "Portal", &format!("Home on {host} archived and removed ({days} days after deactivation)."))
+                .await?;
+            tx.commit().await?;
+            tracing::info!("lifecycle: home of {username} on {host} queued for archive + removal");
+        }
+        Ok(())
     }
 
     /// Archive + delete home, delete LDAP entry and VPN secret, delete the user.
@@ -238,9 +274,20 @@ impl Agent {
         if let Some(acct) = common::account(&self.pool, user_id).await? {
             let name = acct.username.clone();
             // homes on a dari-home storage server are archived there (node op), else here
-            let remote_home = {
+            // homes on a dari-home storage server are removed only if that server allows it
+            // (`home_removal_days` > 0); a server set to 0 keeps them
+            let (remote_home, keep_home) = {
                 let mut conn = self.pool.acquire().await?;
-                crate::topology::home_setting(&mut conn).await?.0.is_some()
+                match crate::topology::home_setting(&mut conn).await?.0 {
+                    Some(id) => {
+                        let days: Option<i32> = sqlx::query_scalar("SELECT home_removal_days FROM servers WHERE id = $1")
+                            .bind(id)
+                            .fetch_optional(&mut *conn)
+                            .await?;
+                        (true, days.unwrap_or(0) == 0)
+                    }
+                    None => (false, false),
+                }
             };
             self.blocking(move |a| {
                 if !remote_home {
@@ -252,9 +299,11 @@ impl Agent {
             .await?;
             self.ldap.delete_user(&acct.username).await?;
             let mut tx = self.pool.begin().await?;
-            if remote_home {
+            if remote_home && !keep_home {
                 crate::nodeops::enqueue_home(&mut tx, crate::nodeops::HomeOp::ArchiveRemove { username: acct.username.clone() })
                     .await?;
+            } else if keep_home {
+                tracing::info!("remove_user: home of {} kept (home server keeps homes)", acct.username);
             }
             let labs = crate::labadm::labs_of_user(&mut tx, user_id).await?;
             let groups: Vec<(i64, String, i32)> = sqlx::query_as(
