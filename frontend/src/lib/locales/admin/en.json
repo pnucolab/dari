@@ -416,5 +416,12 @@
     "servers.storage_badge": "Storage",
     "servers.access": "Access",
     "servers.access_groups": "Groups that may log in",
-    "nfs.export_options": "Export options (advanced)"
+    "nfs.export_options": "Export options (advanced)",
+    "vpn_hosts.title": "VPN hosts",
+    "vpn_hosts.name": "Name",
+    "vpn_hosts.owner": "Owner group",
+    "vpn_hosts.shared": "Shared",
+    "vpn_hosts.error_fields": "Check the name and IP.",
+    "vpn_hosts.error_owner": "Select an owner group.",
+    "vpn_hosts.delete_confirm": "Delete {name}?"
 }

@@ -1,4 +1,5 @@
 <script>
+    import VpnHosts from '#lib/components/VpnHosts.svelte';
     import StatsCells from '#lib/components/StatsCells.svelte';
     import {
         Card,
@@ -526,4 +527,7 @@
             </Table>
         </div>
     </Card>
+    {#if myGroups.length > 0}
+    <VpnHosts groups={myGroups} filter={h => scope === '' || Number(h.lab_group_pk) === Number(scope)} />
+    {/if}
 </div>

@@ -1,5 +1,6 @@
 <script>
     import StatsCells from '#lib/components/StatsCells.svelte';
+    import VpnHosts from '#lib/components/VpnHosts.svelte';
     import {
         Card,
         Table,
@@ -520,6 +521,7 @@
         </Table>
     </Card>
     {/if}
+    <VpnHosts groups={allGroups} admin filter={h => scope === '' || (scope === '-' ? !h.lab_group_pk : h.lab_group === scope || (h.allowed_groups ?? []).includes(scope))} />
     <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
         <h5 class="mb-4 text-xl font-bold leading-none text-gray-900 dark:text-white">{i18n.t('admin.servers.alerts')}</h5>
         <form class="flex flex-wrap items-end gap-3" onsubmit={saveAlerts}>

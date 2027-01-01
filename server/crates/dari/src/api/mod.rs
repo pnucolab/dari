@@ -127,6 +127,8 @@ pub fn admin_router(state: Shared) -> Router {
         .route("/server", post(servers::save_server).delete(servers::delete_server))
         .route("/server/rotate-key", post(servers::rotate_key))
         .route("/nfsshares", get(servers::nfsshares))
+        .route("/vpn-hosts", get(servers::vpn_hosts))
+        .route("/vpn-host", post(servers::save_vpn_host).delete(servers::delete_vpn_host))
         .route("/nfsshare", post(servers::save_share).delete(servers::delete_share))
         .route("/dari-home-server", get(servers::get_home_server).post(servers::set_home_server))
         .route("/storage-exports", get(servers::storage_exports))

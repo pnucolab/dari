@@ -128,20 +128,30 @@ impl Agent {
 
     pub async fn policy_sync(self: &Arc<Self>) -> anyhow::Result<()> {
         let servers: Vec<String> =
-            sqlx::query_scalar("SELECT DISTINCT host(ip) FROM servers ORDER BY 1").fetch_all(&self.pool).await?;
+            sqlx::query_scalar("SELECT DISTINCT host(ip) FROM (SELECT ip FROM servers UNION SELECT ip FROM vpn_hosts) x ORDER BY 1")
+                .fetch_all(&self.pool)
+                .await?;
         // Guests without a Linux account (VPN name guestN) have no groups: they reach the servers
         // without a group restriction.
         let acl: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT DISTINCT {name}, host(s.ip)
+            "WITH h AS (
+                 SELECT s.ip, ARRAY(SELECT sg.group_id FROM server_allowed_groups sg WHERE sg.server_id = s.id) AS g
+                 FROM servers s
+                 UNION ALL
+                 -- VPN hosts: the owner group and the allowed groups
+                 SELECT vh.ip, ARRAY(SELECT vg.group_id FROM vpn_host_groups vg WHERE vg.host_id = vh.id)
+                     || CASE WHEN vh.lab_group_id IS NULL THEN '{{}}'::bigint[] ELSE ARRAY[vh.lab_group_id] END
+                 FROM vpn_hosts vh
+             )
+             SELECT DISTINCT {name}, host(h.ip)
              FROM users u
              LEFT JOIN linux_accounts l ON l.user_id = u.id
              JOIN vpn v ON v.user_id = u.id AND v.totp_secret_enc IS NOT NULL
-             CROSS JOIN servers s
+             CROSS JOIN h
              WHERE u.is_active AND {name} IS NOT NULL AND (
-                 NOT EXISTS (SELECT 1 FROM server_allowed_groups sg WHERE sg.server_id = s.id)
-                 OR EXISTS (SELECT 1 FROM server_allowed_groups sg WHERE sg.server_id = s.id AND (
-                     sg.group_id = l.group_id
-                     OR sg.group_id IN (SELECT m.group_id FROM linux_group_members m WHERE m.username = l.username))))
+                 cardinality(h.g) = 0
+                 OR l.group_id = ANY(h.g)
+                 OR EXISTS (SELECT 1 FROM linux_group_members m WHERE m.username = l.username AND m.group_id = ANY(h.g)))
              ORDER BY 1, 2",
             name = common::VPN_NAME_SQL
         )))

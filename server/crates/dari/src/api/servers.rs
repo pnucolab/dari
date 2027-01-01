@@ -1625,3 +1625,152 @@ mod tests {
         assert_eq!(resolve_owner_lab(None, Some(3), &[3], false), Ok(None));
     }
 }
+
+// ---- VPN hosts: reachable through the VPN, not DARI servers (nothing installed on them) ----
+
+#[derive(Serialize)]
+pub struct VpnHostOut {
+    pk: i64,
+    name: String,
+    ip: String,
+    lab_group_pk: Option<i64>,
+    lab_group: Option<String>,
+    allowed_groups: Vec<String>,
+}
+
+/// Admins: every VPN host. Group admins: the hosts their groups own.
+pub async fn vpn_hosts(State(st): State<Shared>, viewer: Viewer) -> ApiResult<Json<Vec<VpnHostOut>>> {
+    let mine: Option<Vec<i64>> = match &viewer {
+        Viewer::Admin => None,
+        Viewer::User(s) => Some(my_groups(&mut *st.pool.acquire().await?, &s.user).await?),
+    };
+    type Row = (i64, String, String, Option<i64>, Option<String>, Option<Vec<String>>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT h.id, h.name, host(h.ip), h.lab_group_id, g.name,
+                (SELECT array_agg(ag.name ORDER BY ag.name) FROM vpn_host_groups vg JOIN linux_groups ag ON ag.id = vg.group_id
+                 WHERE vg.host_id = h.id)
+         FROM vpn_hosts h LEFT JOIN linux_groups g ON g.id = h.lab_group_id
+         WHERE $1::bigint[] IS NULL OR h.lab_group_id = ANY($1)
+         ORDER BY h.name",
+    )
+    .bind(mine)
+    .fetch_all(&st.pool)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|(pk, name, ip, lab_group_pk, lab_group, groups)| VpnHostOut {
+                pk,
+                name,
+                ip,
+                lab_group_pk,
+                lab_group,
+                allowed_groups: groups.unwrap_or_default(),
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct VpnHostP {
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    pk: Option<i64>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    name: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    ip: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    lab_group_pk: Option<i64>,
+    #[serde(default, deserialize_with = "lenient::opt_csv")]
+    allowed_groups: Option<Vec<String>>,
+}
+
+/// The owner group of VPN host `pk` when a group admin may manage it (one of their groups).
+async fn own_vpn_host(conn: &mut PgConnection, pk: i64, mine: &[i64]) -> ApiResult<()> {
+    let owner: Option<Option<i64>> =
+        sqlx::query_scalar("SELECT lab_group_id FROM vpn_hosts WHERE id = $1").bind(pk).fetch_optional(&mut *conn).await?;
+    match owner {
+        None => Err(ApiError::not_found()),
+        Some(Some(g)) if mine.contains(&g) => Ok(()),
+        Some(_) => Err(ApiError::forbidden()),
+    }
+}
+
+/// Admins add and edit any VPN host. Group admins: hosts owned by one of their groups, with their
+/// own groups only.
+pub async fn save_vpn_host(State(st): State<Shared>, viewer: Viewer, Params(p): Params<VpnHostP>) -> ApiResult<Json<Value>> {
+    let name = p.name.unwrap_or_default().trim().to_string();
+    if !is_valid_hostname(&name) {
+        return Err(ApiError::bad("invalid_name"));
+    }
+    let ip = parse_ip(p.ip.as_deref().unwrap_or_default()).ok_or_else(|| ApiError::bad("invalid_ip"))?;
+    let mut tx = st.pool.begin().await?;
+    let gids = group_ids(&mut tx, &p.allowed_groups.unwrap_or_default()).await?;
+    if let Some(g) = p.lab_group_pk {
+        let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM linux_groups WHERE id = $1)").bind(g).fetch_one(&mut *tx).await?;
+        if !ok {
+            return Err(ApiError::bad("unknown_group"));
+        }
+    }
+    if let Viewer::User(s) = &viewer {
+        let mine = my_groups(&mut tx, &s.user).await?;
+        if !p.lab_group_pk.is_some_and(|g| mine.contains(&g)) || gids.iter().any(|g| !mine.contains(g)) {
+            return Err(ApiError::forbidden());
+        }
+        if let Some(pk) = p.pk {
+            own_vpn_host(&mut tx, pk, &mine).await?;
+        }
+    }
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM vpn_hosts WHERE (name = $1 OR ip = $2) AND id IS DISTINCT FROM $3)
+             OR EXISTS (SELECT 1 FROM servers WHERE host(ip) = host($2))",
+    )
+    .bind(&name)
+    .bind(IpNet::from(ip))
+    .bind(p.pk)
+    .fetch_one(&mut *tx)
+    .await?;
+    if taken {
+        return Err(ApiError::bad("vpn_host_in_use"));
+    }
+    let id: i64 = match p.pk {
+        Some(pk) => sqlx::query_scalar("UPDATE vpn_hosts SET name = $2, ip = $3, lab_group_id = $4 WHERE id = $1 RETURNING id")
+            .bind(pk)
+            .bind(&name)
+            .bind(IpNet::from(ip))
+            .bind(p.lab_group_pk)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(ApiError::not_found)?,
+        None => sqlx::query_scalar("INSERT INTO vpn_hosts (name, ip, lab_group_id) VALUES ($1, $2, $3) RETURNING id")
+            .bind(&name)
+            .bind(IpNet::from(ip))
+            .bind(p.lab_group_pk)
+            .fetch_one(&mut *tx)
+            .await?,
+    };
+    sqlx::query("DELETE FROM vpn_host_groups WHERE host_id = $1").bind(id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO vpn_host_groups (host_id, group_id) SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING")
+        .bind(id)
+        .bind(&gids)
+        .execute(&mut *tx)
+        .await?;
+    jobs::policy_sync(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "success": true, "pk": id })))
+}
+
+pub async fn delete_vpn_host(State(st): State<Shared>, viewer: Viewer, Params(p): Params<PkP>) -> ApiResult<Json<Value>> {
+    let pk = p.pk.ok_or_else(|| ApiError::bad("missing_fields"))?;
+    let mut tx = st.pool.begin().await?;
+    if let Viewer::User(s) = &viewer {
+        let mine = my_groups(&mut tx, &s.user).await?;
+        own_vpn_host(&mut tx, pk, &mine).await?;
+    }
+    let n = sqlx::query("DELETE FROM vpn_hosts WHERE id = $1").bind(pk).execute(&mut *tx).await?.rows_affected();
+    if n == 0 {
+        return Err(ApiError::not_found());
+    }
+    jobs::policy_sync(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(success())
+}
