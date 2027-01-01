@@ -171,18 +171,6 @@
         selectedAllowedServers = [...(share.allowed_servers ?? [])];
     }
 
-    /** a mount a server has itself (fstab / its own autofs maps) as a new DARI share */
-    function importMount(r) {
-        openShareModal();
-        if (r.storage_pk != null) shareServer = String(r.storage_pk);
-        loadExports();
-        exportPath = r.export_path ?? '';
-        mountPoint = r.mount_point ?? '';
-        mountOptions = (r.options ?? '').split(',').filter(o => o && o !== 'defaults' && o !== '_netdev' && !o.startsWith('x-systemd') && o !== 'auto' && o !== 'noauto' && o !== 'nofail' && o !== 'user').join(',');
-        shareName = (r.mount_point ?? '').split('/').filter(Boolean).join('-').replace(/[^A-Za-z0-9._-]/g, '').slice(0, 64);
-        selectedAllowedServers = r.server ? [r.server] : [];
-    }
-
     async function handleSubmit(event) {
         event.preventDefault();
         formError = null;
@@ -391,31 +379,23 @@
         <Table class="text-center">
             <TableHead>
                 <TableHeadCell>{i18n.t('admin.nfs.server')}</TableHeadCell>
-                <TableHeadCell>{i18n.t('admin.nfs.kind')}</TableHeadCell>
+                <TableHeadCell>{i18n.t('admin.nfs.title')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.nfs.source')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.nfs.mount_point')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.nfs.mount_options')}</TableHeadCell>
-                <TableHeadCell>{i18n.t('admin.nfs.title')}</TableHeadCell>
-                <TableHeadCell width="100px">{i18n.t('common.actions')}</TableHeadCell>
             </TableHead>
             <TableBody class="divide-y">
-                {#each reports as r}
+                {#each reports.filter(r => r.share) as r}
                 <TableBodyRow>
                     <TableBodyCell>{r.server}</TableBodyCell>
-                    <TableBodyCell>{r.kind === 'fstab' ? 'fstab' : 'autofs'}</TableBodyCell>
+                    <TableBodyCell>{r.share}</TableBodyCell>
                     <TableBodyCell><code>{r.source}</code>{#if r.storage} <span class="text-xs">({r.storage})</span>{/if}</TableBodyCell>
                     <TableBodyCell><code>{r.mount_point}</code></TableBodyCell>
                     <TableBodyCell class="max-w-xs truncate" title={r.options}><code class="text-xs">{r.options}</code></TableBodyCell>
-                    <TableBodyCell>{r.share ?? '-'}</TableBodyCell>
-                    <TableBodyCell>
-                        {#if !r.share}
-                        <Button size="xs" color="blue" onclick={() => importMount(r)}>{i18n.t('admin.nfs.import')}</Button>
-                        {/if}
-                    </TableBodyCell>
                 </TableBodyRow>
                 {:else}
                 <TableBodyRow>
-                    <TableBodyCell colspan="7" class="text-center">{i18n.t('admin.nfs.no_reports')}</TableBodyCell>
+                    <TableBodyCell colspan="5" class="text-center">{i18n.t('admin.nfs.no_reports')}</TableBodyCell>
                 </TableBodyRow>
                 {/each}
             </TableBody>

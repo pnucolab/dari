@@ -101,23 +101,27 @@
     <Table hoverable={true}>
         <TableHead>
             <TableHeadCell>{i18n.t('admin.vpn_hosts.name')}</TableHeadCell>
+            <TableHeadCell>{i18n.t('admin.vpn_hosts.kind')}</TableHeadCell>
             <TableHeadCell>IP</TableHeadCell>
             <TableHeadCell>{i18n.t('admin.vpn_hosts.owner')}</TableHeadCell>
             <TableHeadCell>{i18n.t('admin.vpn_hosts.access_groups')}</TableHeadCell>
             <TableHeadCell class="w-1"></TableHeadCell>
         </TableHead>
         <TableBody>
-            {#each shown as h (h.pk)}
+            {#each shown as h (h.kind + h.pk)}
             <TableBodyRow>
                 <TableBodyCell>{h.name}</TableBodyCell>
+                <TableBodyCell>{i18n.t(`admin.vpn_hosts.kind_${h.kind}`)}</TableBodyCell>
                 <TableBodyCell>{h.ip}</TableBodyCell>
                 <TableBodyCell>{h.lab_group ?? i18n.t('admin.vpn_hosts.shared')}</TableBodyCell>
                 <TableBodyCell>{(h.allowed_groups ?? []).join(', ') || '-'}</TableBodyCell>
                 <TableBodyCell>
+                    {#if h.kind === 'manual'}
                     <div class="flex gap-1 justify-center">
                         <Button size="sm" color="alternative" class="border-0" onclick={() => openEdit(h)}><Icon name="edit" class="w-4 h-4" /></Button>
                         <Button size="sm" color="alternative" class="border-0" onclick={() => remove(h)}><Icon name="trash-bin" class="w-4 h-4" /></Button>
                     </div>
+                    {/if}
                 </TableBodyCell>
             </TableBodyRow>
             {/each}

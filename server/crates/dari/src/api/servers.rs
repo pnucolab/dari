@@ -1630,6 +1630,8 @@ mod tests {
 
 #[derive(Serialize)]
 pub struct VpnHostOut {
+    /// "server" (a DARI server: its access groups, managed on the server page) or "manual"
+    kind: &'static str,
     pk: i64,
     name: String,
     ip: String,
@@ -1638,7 +1640,8 @@ pub struct VpnHostOut {
     allowed_groups: Vec<String>,
 }
 
-/// Admins: every VPN host. Group admins: the hosts their groups own.
+/// Everything reachable through the VPN: the DARI servers (their access groups) and the manual
+/// hosts. Admins: all. Group admins: the servers and hosts of their groups.
 pub async fn vpn_hosts(State(st): State<Shared>, viewer: Viewer) -> ApiResult<Json<Vec<VpnHostOut>>> {
     let mine: Option<Vec<i64>> = match &viewer {
         Viewer::Admin => None,
@@ -1653,12 +1656,26 @@ pub async fn vpn_hosts(State(st): State<Shared>, viewer: Viewer) -> ApiResult<Js
          WHERE $1::bigint[] IS NULL OR h.lab_group_id = ANY($1)
          ORDER BY h.name",
     )
-    .bind(mine)
+    .bind(&mine)
     .fetch_all(&st.pool)
     .await?;
+    let servers: Vec<Row> = sqlx::query_as(
+        "SELECT s.id, s.domainname, host(s.ip), s.lab_group_id, g.name,
+                (SELECT array_agg(ag.name ORDER BY ag.name) FROM server_allowed_groups sg JOIN linux_groups ag ON ag.id = sg.group_id
+                 WHERE sg.server_id = s.id)
+         FROM servers s LEFT JOIN linux_groups g ON g.id = s.lab_group_id
+         WHERE $1::bigint[] IS NULL OR s.lab_group_id = ANY($1)
+            OR EXISTS (SELECT 1 FROM server_allowed_groups sg WHERE sg.server_id = s.id AND sg.group_id = ANY($1))
+         ORDER BY s.domainname",
+    )
+    .bind(&mine)
+    .fetch_all(&st.pool)
+    .await?;
+    let kinds = servers.into_iter().map(|r| ("server", r)).chain(rows.into_iter().map(|r| ("manual", r)));
     Ok(Json(
-        rows.into_iter()
-            .map(|(pk, name, ip, lab_group_pk, lab_group, groups)| VpnHostOut {
+        kinds
+            .map(|(kind, (pk, name, ip, lab_group_pk, lab_group, groups))| VpnHostOut {
+                kind,
                 pk,
                 name,
                 ip,
