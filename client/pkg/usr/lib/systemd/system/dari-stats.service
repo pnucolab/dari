@@ -1,0 +1,17 @@
+[Unit]
+Description=DARI live resource reports (temperature, CPU, memory, GPUs)
+After=network-online.target dari-allsmi.service
+Wants=network-online.target
+ConditionPathExists=/etc/dari/api-key
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/dari/client/stats-push
+Restart=always
+RestartSec=30
+Nice=10
+PrivateTmp=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

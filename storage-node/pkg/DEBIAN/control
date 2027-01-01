@@ -1,9 +1,9 @@
 Package: dari-storage-node
-Version: 2.4.2
+Version: 2.4.3
 Architecture: amd64
 Maintainer: DARI Admin <admin@dari.com>
 Pre-Depends: debconf
-Depends: nfs-kernel-server, nslcd, libnss-ldapd, openssl, iproute2, curl, jq, acl, ca-certificates
+Depends: nfs-kernel-server, nslcd, libnss-ldapd, openssl, iproute2, curl, jq, acl, ca-certificates, ethtool
 Section: admin
 Priority: optional
 Description: DARI storage node provisioning package

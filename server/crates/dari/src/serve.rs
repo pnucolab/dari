@@ -193,6 +193,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     tokio::spawn(jobs::run_worker(pool.clone(), jobs::SERVE, move |job| handle_serve_job(worker_state.clone(), job)));
     tokio::spawn(scheduler(state.clone()));
     tokio::spawn(housekeeping(state.clone()));
+    tokio::spawn(crate::alerts::run(state.clone()));
     tokio::spawn(crate::nodeops::listen(pool.clone(), state.node_ops.clone()));
     tokio::spawn(crate::nodeops::maintenance(pool.clone()));
 

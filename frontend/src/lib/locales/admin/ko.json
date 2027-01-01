@@ -405,5 +405,10 @@
     "nfs.source": "원본",
     "nfs.import": "가져오기",
     "nfs.no_reports": "보고된 마운트가 없습니다.",
-    "servers.stats_igpu": "내장 GPU 포함"
+    "servers.stats_igpu": "내장 GPU 포함",
+    "servers.wake": "켜기",
+    "servers.wake_sent": "{name}: {relay}에서 켜기 신호를 보냈습니다.",
+    "servers.alerts": "알림",
+    "servers.alert_offline": "응답 없음 (분)",
+    "servers.alert_gpu_temp": "GPU 온도 (°C)"
 }

@@ -107,6 +107,7 @@
         refreshGroups();
         refreshSites();
         refreshStats();
+        loadAlerts();
         refreshInterval = setInterval(refreshStats, 5000);
     });
 
@@ -122,6 +123,30 @@
     async function refreshStats() {
         const response = await apiGet('servers/stats');
         if (response.ok) stats = response.data;
+    }
+
+    /** @type {{ color: 'green' | 'red', text: string } | null} */
+    let notice = $state(null);
+    /** @param {any} server */
+    async function wakeServer(server) {
+        const r = await post('server/wake', { pk: server.pk });
+        notice = r.ok
+            ? { color: 'green', text: i18n.t('admin.servers.wake_sent', { name: server.domainname, relay: r.data.relay }) }
+            : { color: 'red', text: errorText(i18n, r.data?.error, 'admin.servers.error', r.status) };
+    }
+
+    let alertOffline = $state(10);
+    let alertGpuTemp = $state(85);
+    let alertMsg = $state('');
+    async function loadAlerts() {
+        const r = await apiGet('alert-settings');
+        if (r.ok) { alertOffline = r.data.offline_minutes; alertGpuTemp = r.data.gpu_temp; }
+    }
+    /** @param {SubmitEvent} e */
+    async function saveAlerts(e) {
+        e.preventDefault();
+        const r = await post('alert-settings', { offline_minutes: Number(alertOffline), gpu_temp: Number(alertGpuTemp) });
+        alertMsg = r.ok ? i18n.t('admin.settings.saved') : errorText(i18n, r.data?.error, 'admin.servers.error', r.status);
     }
 
     async function refreshGroups() {
@@ -389,6 +414,11 @@
 </Modal>
 
 <div class="grid grid-cols-1 gap-4 p-4 w-full">
+    {#if notice}
+    {#key notice}
+    <Alert color={notice.color} dismissable>{notice.text}</Alert>
+    {/key}
+    {/if}
     {@render clientCard('compute', computeServers)}
     {@render clientCard('desktop', desktopServers)}
     <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
@@ -424,7 +454,7 @@
                     <TableBodyCell>{server.ip}</TableBodyCell>
                     <TableBodyCell>{@render siteCell(server)}</TableBodyCell>
                     <TableBodyCell><span class="text-xs">{server.has_api_key ? '••••••••' : '-'}</span></TableBodyCell>
-                    <StatsCells stats={stats[server.pk]} />
+                    <StatsCells stats={stats[server.pk]} onwake={server.wakeable ? () => wakeServer(server) : null} />
                     <TableBodyCell>
                         <div class="flex gap-1 justify-center">
                             <Button size="sm" color="alternative" class="border-0" onclick={() => openEditModal(server)}><Icon name="edit" class="w-4 h-4" /></Button>
@@ -437,6 +467,21 @@
                 {/if}
             </TableBody>
         </Table>
+    </Card>
+    <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
+        <h5 class="mb-4 text-xl font-bold leading-none text-gray-900 dark:text-white">{i18n.t('admin.servers.alerts')}</h5>
+        <form class="flex flex-wrap items-end gap-3" onsubmit={saveAlerts}>
+            <Label class="space-y-2" style="width:180px">
+                <span>{i18n.t('admin.servers.alert_offline')}</span>
+                <Input type="number" min="0" max="10080" step="1" bind:value={alertOffline} />
+            </Label>
+            <Label class="space-y-2" style="width:180px">
+                <span>{i18n.t('admin.servers.alert_gpu_temp')}</span>
+                <Input type="number" min="0" max="120" step="1" bind:value={alertGpuTemp} />
+            </Label>
+            <Button type="submit" color="blue">{i18n.t('common.save')}</Button>
+            {#if alertMsg}<span class="text-sm">{alertMsg}</span>{/if}
+        </form>
     </Card>
 </div>
 
@@ -486,7 +531,7 @@
                         {/if}
                     </TableBodyCell>
                     <TableBodyCell><span class="text-xs">{server.has_api_key ? '••••••••' : '-'}</span></TableBodyCell>
-                    <StatsCells stats={stats[server.pk]} />
+                    <StatsCells stats={stats[server.pk]} onwake={server.wakeable ? () => wakeServer(server) : null} />
                     <TableBodyCell>
                         <div class="flex gap-1 justify-center">
                             <Button size="sm" color="alternative" class="border-0" onclick={() => openEditModal(server)}><Icon name="edit" class="w-4 h-4" /></Button>

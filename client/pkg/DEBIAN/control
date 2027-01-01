@@ -1,11 +1,11 @@
 Package: dari-client
-Version: 2.6.5
+Version: 2.6.6
 Architecture: amd64
 Maintainer: DARI Admin <admin@dari.com>
 Pre-Depends: debconf
 Replaces: dari-compute-node (<< 2.3.0)
 Breaks: dari-compute-node (<< 2.3.0)
-Depends: nslcd, libnss-ldapd, libpam-ldapd, openssl, autofs, nfs-common, iproute2, curl, jq, sudo, zsh, acl, ca-certificates
+Depends: nslcd, libnss-ldapd, libpam-ldapd, openssl, autofs, nfs-common, iproute2, curl, jq, sudo, zsh, acl, ca-certificates, ethtool
 Section: admin
 Priority: optional
 Description: DARI client: connects a server to DARI

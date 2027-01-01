@@ -405,5 +405,10 @@
     "nfs.source": "Source",
     "nfs.import": "Import",
     "nfs.no_reports": "No mounts reported.",
-    "servers.stats_igpu": "Include integrated GPUs"
+    "servers.stats_igpu": "Include integrated GPUs",
+    "servers.wake": "Power on",
+    "servers.wake_sent": "{name}: wake signal sent from {relay}.",
+    "servers.alerts": "Alerts",
+    "servers.alert_offline": "No response (minutes)",
+    "servers.alert_gpu_temp": "GPU temperature (°C)"
 }

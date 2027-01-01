@@ -11,7 +11,7 @@ Debian package that connects a server to DARI (formerly `dari-compute-node`):
    lab admin's own labs' entries), `sudo` for the admins of the server's **owner lab**, approved
    **package requests** on shared servers
 4. **Local scratch** directory (like `/tmp`) with optional age-based purge
-5. **Resource monitoring** with a bundled [all-smi](https://github.com/lablup/all-smi) (temperature, CPU, memory, GPUs; reported to DARI every minute)
+5. **Resource monitoring** with a bundled [all-smi](https://github.com/lablup/all-smi) (temperature, CPU, memory, GPUs; reported to DARI every 10 seconds)
 
 Storage servers use the companion package [`dari-storage-node`](../storage-node/README.md).
 
@@ -301,8 +301,9 @@ left alone and logged) and writes `/etc/dari/scratch`. `dari-scratch-purge.timer
 
 The package ships a static all-smi build (Apache-2.0, license in `/usr/share/doc/dari-client/all-smi.LICENSE`)
 run by `dari-allsmi.service` as a dynamic user, with no TCP listener: metrics are served on
-`/run/dari-allsmi/all-smi.sock`, and node-sync posts temperature, CPU and memory use and per-GPU
-utilization, memory and temperature to `POST /api/node/stats`. Integrated GPUs are reported with a flag
+`/run/dari-allsmi/all-smi.sock`, and `dari-stats.service` (`/usr/lib/dari/client/stats-push`) posts
+temperature, CPU and memory use and per-GPU utilization, memory and temperature to
+`POST /api/node/stats` every 10 seconds. Integrated GPUs are reported with a flag
 and left out of the server pages unless the server's advanced setting includes them.
 
 ### dari-node and its HTTPS client
@@ -378,3 +379,20 @@ binary.
 `sudo apt remove dari-client` stops the timers and services, removes the owner-lab sudo
 rule and the DARI routes (protocol 222), unmounts the automounts, restores `nsswitch.conf` and
 `/home`. `purge` also deletes the API key, LDAP credential, pinned CA bundle and route list.
+
+### Wake-on-LAN
+
+node-sync keeps magic-packet wake (`ethtool -s <port> wol g`) on for the physical ports behind the
+default route (through bridges, bonds and VLANs) and reports their permanent hardware addresses and
+the network to `POST /api/node/nic`. An admin can then power the machine on from the server pages:
+DARI queues a `wol.send` node op on a live node of the same network, which sends the magic packet
+to the network's broadcast address. Wake-on-LAN must also be enabled in the BIOS (and ErP / deep
+sleep off). The storage node package does the same.
+
+### Alerts
+
+DARI mails the system admins and the owner lab's admins when a compute or storage server stops
+reporting (desktops may be switched off), when a report has fewer dedicated GPUs than seen before
+(a driver that no longer loads), and when a GPU reaches the temperature limit; once more when it
+clears. The limits are on the Servers page (0 turns an alert off). Editing a server forgets the
+GPU count it learnt.

@@ -4,6 +4,7 @@
 
 mod acl;
 mod admin_net;
+mod alerts;
 mod agent;
 mod api;
 mod config;

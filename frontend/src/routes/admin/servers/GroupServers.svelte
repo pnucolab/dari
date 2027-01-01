@@ -67,6 +67,16 @@
         const r = await apiGet('lab/servers/stats');
         if (r.ok) stats = r.data;
     }
+
+    /** @type {{ color: 'green' | 'red', text: string } | null} */
+    let wakeNotice = $state(null);
+    /** @param {any} srv */
+    async function wakeServer(srv) {
+        const r = await post('lab/server/wake', { pk: srv.pk });
+        wakeNotice = r.ok
+            ? { color: 'green', text: i18n.t('admin.servers.wake_sent', { name: srv.domainname, relay: r.data.relay }) }
+            : { color: 'red', text: errorText(i18n, r.data?.error, 'admin.servers.error', r.status) };
+    }
     async function refreshGroups() {
         const r = await apiGet('groups');
         if (r.ok && Array.isArray(r.data)) myGroups = r.data;
@@ -409,6 +419,11 @@
 </Modal>
 
 <div class="grid grid-cols-1 gap-4 p-4 w-full">
+    {#if wakeNotice}
+    {#key wakeNotice}
+    <Alert color={wakeNotice.color} dismissable>{wakeNotice.text}</Alert>
+    {/key}
+    {/if}
     {#if pageError || pageOk}
     {#key pageError ?? pageOk}
     <Alert color={pageError ? 'red' : 'green'} dismissable>{pageError ?? pageOk}</Alert>
@@ -451,7 +466,7 @@
                     <TableBodyCell>{i18n.t(`admin.enroll.type_${s.server_type}`)}</TableBodyCell>
                     <TableBodyCell>{s.lab_group ?? labName(s.lab_group_pk)}</TableBodyCell>
                     <TableBodyCell class="whitespace-normal">{(s.allowed_groups ?? []).join(', ') || i18n.t('common.all')}</TableBodyCell>
-                    <StatsCells stats={stats[s.pk]} />
+                    <StatsCells stats={stats[s.pk]} onwake={s.wakeable ? () => wakeServer(s) : null} />
                     <TableBodyCell>
                         <div class="flex gap-1 justify-center">
                             <Button size="sm" color="alternative" class="border-0" title={i18n.t('common.edit')} aria-label={i18n.t('common.edit')} onclick={() => openEdit(s)}><Icon name="edit" class="w-4 h-4" /></Button>

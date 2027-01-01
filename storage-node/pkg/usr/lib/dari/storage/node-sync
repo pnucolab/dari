@@ -140,6 +140,8 @@ if write_if_changed "$EXPORTS" 644 "$content"; then
     exportfs -ra || log "exportfs -ra failed"
     log "NFS exports updated ($count export(s))"
 fi
+wol_sync || true
+
 # --- exportable directories for the admin page: file system mount points and their first-level
 # directories (every 10 minutes) -------------------------------------------------------------------
 stamp=/var/lib/dari/export-candidates.stamp

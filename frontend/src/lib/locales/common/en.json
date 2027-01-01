@@ -155,5 +155,9 @@
     "error.invalid_mount_point": "This mount directory cannot be used.",
     "error.mount_point_in_use": "Overlaps a share's mount point.",
     "error.storage_server_not_found": "Storage server not found.",
-    "error.invalid_mount_options": "Mount options may contain only letters, digits and = , . _ : -"
+    "error.invalid_mount_options": "Mount options may contain only letters, digits and = , . _ : -",
+    "error.no_wake_info": "No network details for this computer yet.",
+    "error.no_wake_relay": "No running DARI node on the same network.",
+    "error.invalid_offline_minutes": "No-response time must be 0 or 3-10080 minutes.",
+    "error.invalid_gpu_temp": "GPU temperature must be 0 or 40-120°C."
 }

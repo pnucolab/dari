@@ -117,11 +117,53 @@ pub async fn execute(role: Role, kind: &str, payload: Value) -> (bool, Value) {
         Role::Compute if kind == "apt.install" || kind == "apt.remove" => {
             apt::execute(kind, &payload).await
         }
+        _ if kind == "wol.send" => wake(&payload),
         _ => failure(format!(
             "unsupported op kind {kind:?} on a {} node",
             role_name(role)
         )),
     }
+}
+
+/// Magic packet (6 x 0xff, then the hardware address 16 times) to UDP port 9 of the network's
+/// broadcast address, for each address in `macs`.
+pub fn wake(payload: &Value) -> (bool, Value) {
+    let Some(bcast) = payload["broadcast"].as_str().and_then(|b| b.parse::<std::net::Ipv4Addr>().ok()) else {
+        return failure("invalid broadcast address");
+    };
+    let macs: Vec<[u8; 6]> = payload["macs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .take(8)
+        .filter_map(|m| {
+            let b: Vec<u8> = m.split(':').filter_map(|x| u8::from_str_radix(x, 16).ok()).collect();
+            <[u8; 6]>::try_from(b).ok()
+        })
+        .collect();
+    if macs.is_empty() {
+        return failure("no hardware address");
+    }
+    let sock = match std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.set_broadcast(true).map(|_| s)) {
+        Ok(s) => s,
+        Err(e) => return failure(format!("socket: {e}")),
+    };
+    let mut sent = 0;
+    for mac in &macs {
+        let mut pkt = vec![0xffu8; 6];
+        for _ in 0..16 {
+            pkt.extend_from_slice(mac);
+        }
+        for _ in 0..3 {
+            for dst in [bcast, std::net::Ipv4Addr::BROADCAST] {
+                if sock.send_to(&pkt, (dst, 9)).is_ok() {
+                    sent += 1;
+                }
+            }
+        }
+    }
+    (sent > 0, serde_json::json!({ "sent": sent }))
 }
 
 async fn report(api: &Api, id: i64, ok: bool, result: &Value) {

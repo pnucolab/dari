@@ -548,3 +548,48 @@ routes_apply() {
 
 # nfs_address <address> -> the address to use for NFS (always the peer's nfs_ip, as sent by DARI)
 nfs_address() { valid_ipv4 "$1" && printf '%s' "$1"; }
+
+# Wake-on-LAN: keep magic-packet wake on for the physical ports behind the default route and report
+# them (DARI wakes this machine through a live node on the same network; WoL must be on in the BIOS).
+wol_sync() {
+    local dev cidr p l sup cur mac body wol=false stamp=/var/lib/dari/nic.json
+    local queue=() phys=() macs=()
+    dev=$(ip -o -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
+    [ -n "$dev" ] && [ -e "/sys/class/net/$dev" ] || return 0
+    cidr=$(ip -o -4 addr show dev "$dev" scope global 2>/dev/null | awk '{print $4; exit}')
+    [ -n "$cidr" ] || return 0
+    # bridges, bonds and VLANs down to the physical ports
+    queue=("$dev")
+    local n=0
+    while [ ${#queue[@]} -gt 0 ] && [ $n -lt 32 ]; do
+        p=${queue[0]}; queue=("${queue[@]:1}"); n=$((n + 1))
+        if [ -e "/sys/class/net/$p/device" ]; then phys+=("$p"); continue; fi
+        for l in /sys/class/net/"$p"/lower_*; do
+            [ -e "$l" ] && queue+=("${l##*/lower_}")
+        done
+    done
+    for p in "${phys[@]}"; do
+        if command -v ethtool >/dev/null 2>&1; then
+            sup=$(ethtool "$p" 2>/dev/null | sed -n 's/^[[:space:]]*Supports Wake-on:[[:space:]]*//p')
+            if [[ "$sup" == *g* ]]; then
+                cur=$(ethtool "$p" 2>/dev/null | sed -n 's/^[[:space:]]*Wake-on:[[:space:]]*//p')
+                [[ "$cur" == *g* ]] || ethtool -s "$p" wol g 2>/dev/null || true
+                cur=$(ethtool "$p" 2>/dev/null | sed -n 's/^[[:space:]]*Wake-on:[[:space:]]*//p')
+                [[ "$cur" == *g* ]] && wol=true
+            fi
+            mac=$(ethtool -P "$p" 2>/dev/null | sed -n 's/^Permanent address:[[:space:]]*//p')
+        else
+            mac=""
+        fi
+        [[ "$mac" =~ ^[0-9a-fA-F:]{17}$ && "$mac" != 00:00:00:00:00:00 ]] || mac=$(cat "/sys/class/net/$p/address" 2>/dev/null || true)
+        [ -n "$mac" ] && macs+=("$mac")
+    done
+    [ ${#macs[@]} -gt 0 ] || macs=("$(cat "/sys/class/net/$dev/address" 2>/dev/null || true)")
+    body=$(jq -nc --arg dev "$dev" --arg cidr "$cidr" --argjson wol "$wol" '{dev: $dev, cidr: $cidr, wol: $wol, macs: $ARGS.positional}' --args "${macs[@]}") || return 0
+    # report on change, and hourly
+    if [ "$(cat "$stamp" 2>/dev/null || true)" != "$body" ] || [ -n "$(find "$stamp" -mmin +60 2>/dev/null)" ]; then
+        if api_json POST /node/nic "$body" >/dev/null; then
+            mkdir -p /var/lib/dari && printf '%s' "$body" > "$stamp"
+        fi
+    fi
+}

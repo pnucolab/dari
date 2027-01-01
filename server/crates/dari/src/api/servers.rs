@@ -64,6 +64,7 @@ pub struct ServerOut {
     scratch_purge_days: i32,
     home_removal_days: i32,
     stats_igpu: bool,
+    wakeable: bool,
 }
 
 #[derive(FromRow)]
@@ -84,6 +85,7 @@ struct AdminServerRow {
     scratch_purge_days: i32,
     home_removal_days: i32,
     stats_igpu: bool,
+    wakeable: bool,
 }
 
 pub async fn servers(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Vec<ServerOut>>> {
@@ -97,7 +99,8 @@ async fn list_servers(st: &Shared, labs: Option<&[i64]>) -> ApiResult<Json<Vec<S
     let rows: Vec<AdminServerRow> = sqlx::query_as(
         "SELECT v.id, v.domainname, v.ip, v.port, v.visible, v.server_type, v.ldap_bind_set,
                 v.site_id, s.name AS site_name, v.nfs_ip, v.lab_group_id, g.name AS lab_group, v.scratch_dir,
-                v.scratch_purge_days, v.home_removal_days, v.stats_igpu
+                v.scratch_purge_days, v.home_removal_days, v.stats_igpu,
+                COALESCE(jsonb_array_length(v.nic->'macs') > 0, false) AS wakeable
          FROM servers v LEFT JOIN sites s ON s.id = v.site_id LEFT JOIN linux_groups g ON g.id = v.lab_group_id
          WHERE $1::bigint[] IS NULL OR v.lab_group_id = ANY($1)
          ORDER BY v.id",
@@ -126,6 +129,7 @@ async fn list_servers(st: &Shared, labs: Option<&[i64]>) -> ApiResult<Json<Vec<S
                 scratch_purge_days: r.scratch_purge_days,
                 home_removal_days: r.home_removal_days,
                 stats_igpu: r.stats_igpu,
+                wakeable: r.wakeable,
             })
             .collect(),
     ))
@@ -142,10 +146,10 @@ pub async fn servers_stats(State(st): State<Shared>, _a: Admin) -> ApiResult<Jso
     stats_of(&st, None).await
 }
 
-/// The nodes' last resource reports (pushed by node-sync); older than 3 minutes counts as none.
+/// The nodes' last resource reports (pushed by node-sync); older than a minute counts as none.
 async fn stats_of(st: &Shared, labs: Option<&[i64]>) -> ApiResult<Json<Value>> {
     let rows: Vec<(i64, Option<Value>, bool)> = sqlx::query_as(
-        "SELECT id, CASE WHEN stats_at > now() - interval '3 minutes' THEN stats END, stats_igpu FROM servers
+        "SELECT id, CASE WHEN stats_at > now() - interval '1 minute' THEN stats END, stats_igpu FROM servers
          WHERE $1::bigint[] IS NULL OR lab_group_id = ANY($1) ORDER BY id",
     )
     .bind(labs)
@@ -174,6 +178,85 @@ fn num(v: &Value, k: &str) -> Value {
     }
 }
 
+fn valid_mac(m: &str) -> bool {
+    m.len() == 17
+        && m.split(':').count() == 6
+        && m.split(':').all(|b| b.len() == 2 && b.chars().all(|c| c.is_ascii_hexdigit()))
+        && m != "00:00:00:00:00:00"
+        && m != "ff:ff:ff:ff:ff:ff"
+}
+
+/// `POST /api/node/nic`: the interface behind the default route, its network and the hardware
+/// addresses of its physical ports (Wake-on-LAN through a neighbour on that network).
+pub async fn node_nic(State(st): State<Shared>, headers: HeaderMap, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
+    let srv = node_auth(&st, &headers).await?;
+    let net: Option<IpNet> = body.get("cidr").and_then(Value::as_str).and_then(|c| c.parse().ok());
+    let Some(IpNet::V4(net)) = net else { return Err(ApiError::bad("invalid_cidr")) };
+    let mut macs: Vec<String> = body
+        .get("macs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_ascii_lowercase)
+        .filter(|m| valid_mac(m))
+        .take(8)
+        .collect();
+    macs.dedup();
+    let dev: String = body.get("dev").and_then(Value::as_str).unwrap_or_default().chars().filter(|c| c.is_ascii_graphic()).take(32).collect();
+    let nic = json!({ "dev": dev, "cidr": net.to_string(), "macs": macs, "wol": body.get("wol") == Some(&Value::Bool(true)) });
+    sqlx::query("UPDATE servers SET nic = $2 WHERE id = $1").bind(srv.id).bind(nic).execute(&st.pool).await?;
+    Ok(success())
+}
+
+#[derive(Deserialize)]
+pub struct WakeP {
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    pk: Option<i64>,
+}
+
+/// Queue a magic packet for `pk` on a live node of the same network.
+async fn wake(st: &Shared, pk: i64, requested_by: Option<i64>) -> ApiResult<Json<Value>> {
+    let mut tx = st.pool.begin().await?;
+    let nic: Option<Option<Value>> =
+        sqlx::query_scalar("SELECT nic FROM servers WHERE id = $1").bind(pk).fetch_optional(&mut *tx).await?;
+    let nic = nic.ok_or_else(ApiError::not_found)?.ok_or_else(|| ApiError::bad("no_wake_info"))?;
+    let net: Option<IpNet> = nic["cidr"].as_str().and_then(|c| c.parse().ok());
+    let Some(IpNet::V4(net)) = net else { return Err(ApiError::bad("no_wake_info")) };
+    let macs: Vec<&str> = nic["macs"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|m| valid_mac(m)).collect();
+    if macs.is_empty() {
+        return Err(ApiError::bad("no_wake_info"));
+    }
+    let cands: Vec<(i64, String, Value)> = sqlx::query_as(
+        "SELECT id, domainname, nic FROM servers WHERE id <> $1 AND nic IS NOT NULL AND last_seen > now() - interval '3 minutes'
+         ORDER BY last_seen DESC",
+    )
+    .bind(pk)
+    .fetch_all(&mut *tx)
+    .await?;
+    let relay = cands.into_iter().find(|(_, _, n)| {
+        matches!(n["cidr"].as_str().and_then(|c| c.parse::<IpNet>().ok()), Some(IpNet::V4(o)) if o.trunc() == net.trunc())
+    });
+    let Some((relay_id, relay_name, _)) = relay else { return Err(ApiError::bad("no_wake_relay")) };
+    let payload = json!({ "macs": macs, "broadcast": net.broadcast().to_string() });
+    crate::nodeops::insert(&mut tx, relay_id, "wol.send", &payload, requested_by, None).await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "success": true, "relay": relay_name })))
+}
+
+pub async fn wake_server(State(st): State<Shared>, _a: Admin, Params(p): Params<WakeP>) -> ApiResult<Json<Value>> {
+    wake(&st, p.pk.ok_or_else(|| ApiError::bad("missing_pk"))?, None).await
+}
+
+pub async fn lab_wake_server(State(st): State<Shared>, Authed(s): Authed, Params(p): Params<WakeP>) -> ApiResult<Json<Value>> {
+    let mut conn = st.pool.acquire().await?;
+    let mine = my_groups(&mut conn, &s.user).await?;
+    let pk = p.pk.ok_or_else(|| ApiError::bad("missing_pk"))?;
+    own_server(&mut conn, pk, &mine).await?;
+    drop(conn);
+    wake(&st, pk, Some(s.user.id)).await
+}
+
 /// `POST /api/node/stats`: temperature, CPU and memory use, GPUs (from all-smi).
 pub async fn node_stats(State(st): State<Shared>, headers: HeaderMap, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
     let srv = node_auth(&st, &headers).await?;
@@ -195,9 +278,15 @@ pub async fn node_stats(State(st): State<Shared>, headers: HeaderMap, Json(body)
         "temp": num(&body, "temp"),
         "mem_used": num(&body, "mem_used"),
         "mem_total": num(&body, "mem_total"),
-        "gpus": gpus,
+        "gpus": gpus.clone(),
     });
-    sqlx::query("UPDATE servers SET stats = $2, stats_at = now() WHERE id = $1").bind(srv.id).bind(stats).execute(&st.pool).await?;
+    let dedicated = gpus.iter().filter(|g| g["integrated"] != Value::Bool(true)).count() as i32;
+    sqlx::query("UPDATE servers SET stats = $2, stats_at = now(), gpu_seen = GREATEST(COALESCE(gpu_seen, 0), $3) WHERE id = $1")
+        .bind(srv.id)
+        .bind(&stats)
+        .bind(dedicated)
+        .execute(&st.pool)
+        .await?;
     Ok(success())
 }
 
@@ -466,6 +555,7 @@ async fn save(st: &Shared, actor: &str, p: ServerP) -> ApiResult<Json<Value>> {
     .bind(home_removal)
     .execute(&mut *tx)
     .await?;
+    sqlx::query("UPDATE servers SET gpu_seen = NULL, alerts = alerts - 'gpu_missing' WHERE id = $1").bind(id).execute(&mut *tx).await?;
     if let Some(igpu) = p.stats_igpu {
         sqlx::query("UPDATE servers SET stats_igpu = $2 WHERE id = $1").bind(id).bind(igpu).execute(&mut *tx).await?;
     }
@@ -1016,11 +1106,16 @@ pub fn bearer(headers: &HeaderMap) -> Option<String> {
 pub async fn node_auth(st: &Shared, headers: &HeaderMap) -> ApiResult<Srv> {
     let token = bearer(headers).ok_or_else(|| ApiError::status(axum::http::StatusCode::FORBIDDEN, "invalid_api_key"))?;
     let sql = format!("SELECT {SRV_COLS} FROM servers WHERE api_key_hash = $1");
-    sqlx::query_as::<_, Srv>(sqlx::AssertSqlSafe(sql))
+    let srv = sqlx::query_as::<_, Srv>(sqlx::AssertSqlSafe(sql))
         .bind(crypto::token_hash(&token))
         .fetch_optional(&st.pool)
         .await?
-        .ok_or_else(|| ApiError::status(axum::http::StatusCode::FORBIDDEN, "invalid_api_key"))
+        .ok_or_else(|| ApiError::status(axum::http::StatusCode::FORBIDDEN, "invalid_api_key"))?;
+    sqlx::query("UPDATE servers SET last_seen = now() WHERE id = $1 AND (last_seen IS NULL OR last_seen < now() - interval '20 seconds')")
+        .bind(srv.id)
+        .execute(&st.pool)
+        .await?;
+    Ok(srv)
 }
 
 /// `owner_lab` of a compute server: its lab and the lab's admin group (only when that exists).
