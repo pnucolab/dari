@@ -165,21 +165,42 @@ mount_opts() {
     fi
 }
 
+# autofs options: the ones set in DARI (advanced), else the default (+ nconnect across sites)
+valid_mount_options() { [[ -z "$1" || ( "$1" =~ ^[A-Za-z0-9=,._:-]+$ && "$1" != -* && ${#1} -le 512 ) ]]; }
+autofs_opts() { # <options from DARI> <same_site>
+    if [ -n "$1" ]; then
+        case ",$1," in *,fstype=*) printf '%s' "$1" ;; *) printf 'fstype=nfs4,%s' "$1" ;; esac
+    else
+        printf 'fstype=nfs4,%s' "$(mount_opts "$2")"
+    fi
+}
+# mount points taken by NFS entries of /etc/fstab: never mounted over by autofs
+declare -A fstab_nfs=()
+while read -r src mp fstype _; do
+    [[ "$src" == \#* || -z "$mp" ]] && continue
+    k=${mp%/}; case "$fstype" in nfs|nfs4) fstab_nfs[${k:-/}]=1 ;; esac
+done < <(cat /etc/fstab 2>/dev/null)
+
 master="# DARI automounter - managed by dari-client"
 home_addr=$(jq -r '.home_server_address // .home_server_ip // empty' <<< "$CFG")
 home_same=$(jq -r 'if has("home_server_same_site") then (.home_server_same_site | tostring) else "" end' <<< "$CFG")
 home_root=$(jq -r '.home_root // "/dari-home"' <<< "$CFG")
 home_mount=$(jq -r '.home_mount // "/home"' <<< "$CFG")
 home_mount=${home_mount%/}
+home_opts=$(jq -r '.home_mount_options // empty' <<< "$CFG")
 if [ -n "$home_addr" ]; then
     if ! valid_path "$home_root"; then
         log "invalid home_root from API; homes not mounted"
     elif [ "$home_mount" != /home ] && ! valid_mount_point "$home_mount"; then
         log "invalid home_mount from API; homes not mounted"
+    elif ! valid_mount_options "$home_opts"; then
+        log "invalid home_mount_options from API; homes not mounted"
+    elif [ -n "${fstab_nfs[$home_mount]:-}" ]; then
+        log "$home_mount is an NFS mount in /etc/fstab; DARI homes not mounted"
     else
         valid_bool "$home_same" || home_same=""
         if addr=$(nfs_address "$home_addr"); then
-            write_if_changed "$AUTO_HOME" 644 "* -fstype=nfs4,$(mount_opts "${home_same:-false}") $addr:${home_root%/}/&" && changed=1
+            write_if_changed "$AUTO_HOME" 644 "* -$(autofs_opts "$home_opts" "${home_same:-false}") $addr:${home_root%/}/&" && changed=1
             master+="
 $home_mount $AUTO_HOME --timeout=600"
         else
@@ -195,6 +216,9 @@ for ((i = 0; i < n; i++)); do
     same=$(jq -r ".nfs_shares[$i] | if has(\"same_site\") then (.same_site | tostring) else \"\" end" <<< "$CFG")
     export_path=$(jq -r ".nfs_shares[$i].export_path // empty" <<< "$CFG")
     mount_point=$(jq -r ".nfs_shares[$i].mount_point // empty" <<< "$CFG")
+    share_opts=$(jq -r ".nfs_shares[$i].mount_options // empty" <<< "$CFG")
+    valid_mount_options "$share_opts" || { log "skipping NFS share $mount_point: invalid mount_options"; continue; }
+    [ -z "${fstab_nfs[${mount_point%/}]:-}" ] || { log "skipping NFS share $mount_point: an NFS mount in /etc/fstab"; continue; }
     if ! valid_path "$export_path" || ! valid_mount_point "$mount_point"; then
         log "skipping NFS share $i: invalid export_path or mount_point"; continue
     fi
@@ -203,7 +227,7 @@ for ((i = 0; i < n; i++)); do
     [ -z "${wanted[$mount_point]:-}" ] || { log "skipping duplicate mount point $mount_point"; continue; }
     map="$DARI_DIR/auto.dari.$(printf '%s' "$mount_point" | sha256sum | cut -c1-16)"
     wanted[$mount_point]=$map
-    write_if_changed "$map" 644 "* -fstype=nfs4,$(mount_opts "${same:-false}") $addr:${export_path%/}/&" && changed=1
+    write_if_changed "$map" 644 "* -$(autofs_opts "$share_opts" "${same:-false}") $addr:${export_path%/}/&" && changed=1
     master+="
 $mount_point $map --timeout=600"
 done
@@ -221,5 +245,34 @@ write_if_changed "$AUTOFS_MASTER" 644 "$master" && changed=1
 if [ "$changed" = 1 ]; then
     systemctl reload autofs 2>/dev/null || systemctl restart autofs 2>/dev/null || true
     log "autofs maps updated (${#wanted[@]} NFS share(s))"
+fi
+
+# --- report the NFS mounts this node has itself (fstab, autofs maps not by DARI), every 10 min --
+stamp=/var/lib/dari/mounts.stamp
+if [ ! -f "$stamp" ] || [ -n "$(find "$stamp" -mmin +10 2>/dev/null)" ]; then
+    fstab_json=$(awk '$1 !~ /^#/ && ($3 == "nfs" || $3 == "nfs4") { print $1 "\t" $2 "\t" $3 "\t" $4 }' /etc/fstab 2>/dev/null \
+        | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {source: .[0], mount_point: .[1], fstype: .[2], options: .[3]})')
+    autofs_lines=""
+    for m in /etc/auto.master /etc/auto.master.d/*.autofs; do
+        [ -f "$m" ] && [ "$m" != "$AUTOFS_MASTER" ] || continue
+        while read -r mp map opts; do
+            [[ -z "$mp" || "$mp" == \#* || "$mp" == +* ]] && continue
+            [[ "$map" == /* && -f "$map" && ! -x "$map" ]] || continue
+            mopts=""   # mount options of the master line, not the autofs daemon options (--x)
+            for t in $opts; do case "$t" in --*) ;; -*) mopts=${t#-} ;; esac; done
+            while read -r key a b; do
+                [[ -z "$key" || "$key" == \#* ]] && continue
+                if [[ "$a" == -* ]]; then o=${a#-}; loc=$b; else o=$mopts; loc=$a; fi
+                [[ "$loc" == *:/* ]] || continue
+                case "$mp" in /-) target=$key ;; *) target="${mp%/}/$key" ;; esac
+                autofs_lines+="$loc"$'\t'"$target"$'\t'"$o"$'\t'"$map"$'\n'
+            done < "$map"
+        done < "$m"
+    done
+    autofs_json=$(printf '%s' "$autofs_lines" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {source: .[0], mount_point: .[1], options: .[2], map: .[3], fstype: "autofs"})')
+    body=$(jq -nc --argjson f "${fstab_json:-[]}" --argjson a "${autofs_json:-[]}" '{fstab: $f, autofs: $a}')
+    if api_json POST /node/mounts "$body" >/dev/null; then
+        mkdir -p /var/lib/dari && touch "$stamp"
+    fi
 fi
 exit "$rc"

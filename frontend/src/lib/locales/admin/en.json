@@ -390,5 +390,19 @@
     "email.prefix_default": "Default prefix",
     "email.prefix_none": "No prefix",
     "nfs.home_share": "Home directory share",
-    "nfs.home_mount": "Mount directory"
+    "nfs.home_mount": "Mount directory",
+    "nfs.mount_preset": "Mount preset",
+    "nfs.preset_default": "Default",
+    "nfs.preset_large": "Large file storage",
+    "nfs.preset_small": "Frequent small-file I/O",
+    "nfs.preset_custom": "Custom",
+    "nfs.advanced": "Advanced",
+    "nfs.mount_options": "Mount options",
+    "nfs.edit_title": "Edit NFS share",
+    "nfs.reports_title": "Server mounts",
+    "nfs.server": "Server",
+    "nfs.kind": "Type",
+    "nfs.source": "Source",
+    "nfs.import": "Import",
+    "nfs.no_reports": "No mounts reported."
 }

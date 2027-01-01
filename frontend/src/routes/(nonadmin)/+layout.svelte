@@ -16,7 +16,7 @@
 <Sidebar>
     <ul class="space-y-2">
         <SidebarItem href="/" icon="chart-pie" label={i18n.t('user.dashboard')} />
-        <SidebarItem href="/otp" icon="lock" label={i18n.t('user.otp.title')} />
+        <SidebarItem href="/otp" icon="key" label={i18n.t('user.otp.title')} />
         <SidebarItem href="/vpn" icon="globe" label={i18n.t('user.vpn')} />
         {#if user.linux || !user.is_guest}
             <!-- guests (no Linux account) use the VPN and SSO only -->

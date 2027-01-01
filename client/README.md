@@ -219,6 +219,13 @@ re-applied from the last good list. During a building partition:
 - Mount options: `mount_options` in the config file (default `rw,hard,timeo=600,retrans=2`,
   always `nfs4`); mounts with `same_site: false` additionally get `nconnect=4` (several TCP
   flows through the satellites' tunnel).
+- Per share and for the homes, Admin > NFS shares can set the autofs options instead (presets for
+  large files and for frequent small-file I/O, or any options under Advanced; `fstype=nfs4` is
+  added unless `fstype=` is given).
+- All NFS mounts are autofs maps, never `/etc/fstab`: an unreachable server does not block the
+  boot. A mount point that `/etc/fstab` already mounts over NFS is left alone (logged).
+- Every 10 minutes the NFS entries of `/etc/fstab` and of autofs maps not written by DARI are
+  reported (`POST /api/node/mounts`); Admin > NFS shares lists them and imports one as a share.
 
 Security note: exports use `sec=sys` with `root_squash`, so root on a compute node can act as
 any uid whose files that node mounts. Exports are therefore scoped per node (shares to the nodes

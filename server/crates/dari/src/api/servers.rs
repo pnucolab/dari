@@ -620,6 +620,7 @@ pub struct ShareOut {
     server_ip: String,
     export_path: String,
     mount_point: String,
+    mount_options: String,
     allowed_groups: Vec<String>,
     allowed_servers: Vec<String>,
     /// group admins: only shares of their groups alone (servers and groups editable, paths not)
@@ -633,6 +634,7 @@ struct ShareRow {
     server_ip: IpAddr,
     export_path: String,
     mount_point: String,
+    mount_options: String,
     groups: Option<Vec<String>>,
     servers: Option<Vec<String>>,
     editable: bool,
@@ -645,7 +647,7 @@ pub async fn nfsshares(State(st): State<Shared>, viewer: Viewer) -> ApiResult<Js
         Viewer::User(s) => Some(my_groups(&mut *st.pool.acquire().await?, &s.user).await?),
     };
     let rows: Vec<ShareRow> = sqlx::query_as(
-        "SELECT n.id, n.name, n.server_ip, n.export_path, n.mount_point,
+        "SELECT n.id, n.name, n.server_ip, n.export_path, n.mount_point, n.mount_options,
                 ($1::bigint[] IS NULL OR NOT EXISTS (SELECT 1 FROM nfs_share_groups ng WHERE ng.share_id = n.id
                      AND NOT (ng.group_id = ANY($1)))) AS editable,
                 (SELECT array_agg(g.name ORDER BY g.name) FROM nfs_share_groups ng JOIN linux_groups g ON g.id = ng.group_id WHERE ng.share_id = n.id) AS groups,
@@ -666,6 +668,7 @@ pub async fn nfsshares(State(st): State<Shared>, viewer: Viewer) -> ApiResult<Js
                 server_ip: r.server_ip.to_string(),
                 export_path: r.export_path,
                 mount_point: r.mount_point,
+                mount_options: r.mount_options,
                 allowed_groups: r.groups.unwrap_or_default(),
                 allowed_servers: r.servers.unwrap_or_default(),
                 editable: r.editable,
@@ -684,6 +687,9 @@ pub struct ShareP {
     export_path: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_string")]
     mount_point: Option<String>,
+    /// advanced: autofs mount options ('' = the node default)
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    mount_options: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_csv")]
     allowed_groups: Option<Vec<String>>,
     #[serde(default, deserialize_with = "lenient::opt_csv")]
@@ -698,12 +704,12 @@ pub async fn save_share(State(st): State<Shared>, viewer: Viewer, Params(mut p):
         let mut conn = st.pool.acquire().await?;
         let mine = my_groups(&mut conn, &s.user).await?;
         let name = p.name.clone().unwrap_or_default().trim().to_string();
-        let share: Option<(i64, IpAddr, String, String)> =
-            sqlx::query_as("SELECT id, host(server_ip)::inet, export_path, mount_point FROM nfs_shares WHERE name = $1")
+        let share: Option<(i64, IpAddr, String, String, String)> =
+            sqlx::query_as("SELECT id, host(server_ip)::inet, export_path, mount_point, mount_options FROM nfs_shares WHERE name = $1")
                 .bind(&name)
                 .fetch_optional(&mut *conn)
                 .await?;
-        let Some((id, ip, export_path, mount_point)) = share else { return Err(ApiError::forbidden()) };
+        let Some((id, ip, export_path, mount_point, mount_options)) = share else { return Err(ApiError::forbidden()) };
         let foreign: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM nfs_share_groups WHERE share_id = $1 AND NOT (group_id = ANY($2)))",
         )
@@ -738,6 +744,7 @@ pub async fn save_share(State(st): State<Shared>, viewer: Viewer, Params(mut p):
         p.server_ip = Some(ip.to_string());
         p.export_path = Some(export_path);
         p.mount_point = Some(mount_point);
+        p.mount_options = Some(mount_options);
     }
     let name = p.name.unwrap_or_default().trim().to_string();
     if !is_valid_share_name(&name) {
@@ -748,6 +755,10 @@ pub async fn save_share(State(st): State<Shared>, viewer: Viewer, Params(mut p):
     let mount_point = p.mount_point.unwrap_or_default().trim().to_string();
     if !is_valid_abs_path(&export_path) || !is_valid_abs_path(&mount_point) {
         return Err(ApiError::bad("invalid_path"));
+    }
+    let mount_options = p.mount_options.unwrap_or_default().trim().to_string();
+    if !topology::valid_mount_options(&mount_options) {
+        return Err(ApiError::bad("invalid_mount_options"));
     }
     let groups = p.allowed_groups.unwrap_or_default();
     let servers = p.allowed_servers.unwrap_or_default();
@@ -762,15 +773,16 @@ pub async fn save_share(State(st): State<Shared>, viewer: Viewer, Params(mut p):
         return Err(ApiError::bad("unknown_server"));
     }
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO nfs_shares (name, server_ip, export_path, mount_point) VALUES ($1, $2, $3, $4)
+        "INSERT INTO nfs_shares (name, server_ip, export_path, mount_point, mount_options) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (name) DO UPDATE SET server_ip = EXCLUDED.server_ip, export_path = EXCLUDED.export_path,
-             mount_point = EXCLUDED.mount_point
+             mount_point = EXCLUDED.mount_point, mount_options = EXCLUDED.mount_options
          RETURNING id",
     )
     .bind(&name)
     .bind(IpNet::from(ip))
     .bind(&export_path)
     .bind(&mount_point)
+    .bind(&mount_options)
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query("DELETE FROM nfs_share_groups WHERE share_id = $1").bind(id).execute(&mut *tx).await?;
@@ -812,7 +824,9 @@ pub async fn get_home_server(State(st): State<Shared>, _a: Admin) -> ApiResult<J
         None => None,
     };
     let (pk, d) = row.map_or((None, None), |(p, d)| (Some(p), Some(d)));
-    Ok(Json(json!({ "server_pk": pk, "domainname": d, "home_root": home_root, "share_pk": share, "home_mount": mount })))
+    let options = db::get_setting(&mut *conn, topology::SETTING_HOME_MOUNT_OPTIONS).await?.unwrap_or_default();
+    Ok(Json(json!({ "server_pk": pk, "domainname": d, "home_root": home_root, "share_pk": share, "home_mount": mount,
+        "home_mount_options": options })))
 }
 
 #[derive(Deserialize)]
@@ -828,21 +842,37 @@ pub struct HomeP {
     /// where nodes mount the homes (missing = unchanged)
     #[serde(default, deserialize_with = "lenient::opt_string")]
     home_mount: Option<String>,
+    /// advanced: autofs options of the home mount (missing = unchanged, '' = the node default)
+    #[serde(default)]
+    home_mount_options: Option<String>,
 }
 
 pub async fn set_home_server(State(st): State<Shared>, _a: Superuser, Params(p): Params<HomeP>) -> ApiResult<Json<Value>> {
     let mut tx = st.pool.begin().await?;
+    if let Some(o) = p.home_mount_options.as_deref().map(str::trim) {
+        if !topology::valid_mount_options(o) {
+            return Err(ApiError::bad("invalid_mount_options"));
+        }
+        db::set_setting(&mut *tx, topology::SETTING_HOME_MOUNT_OPTIONS, o).await?;
+    }
     let mut mount_changed = false;
     if let Some(m) = p.home_mount.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
         let m = topology::clean_root(m);
         if !topology::valid_home_mount(&m) {
             return Err(ApiError::bad("invalid_mount_point"));
         }
-        // not inside or around a share's mount point
+        // not inside or around another share's mount point (the home share itself is mounted as
+        // the homes, so its own mount point does not count)
+        let home = match p.share_pk {
+            Some(s) => s,
+            None => topology::home_share(&mut tx).await?,
+        };
         let clash: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM nfs_shares WHERE mount_point = $1 OR mount_point LIKE $1 || '/%' OR $1 LIKE mount_point || '/%')",
+            "SELECT EXISTS (SELECT 1 FROM nfs_shares WHERE id IS DISTINCT FROM $2
+               AND (mount_point = $1 OR mount_point LIKE $1 || '/%' OR $1 LIKE mount_point || '/%'))",
         )
         .bind(&m)
+        .bind(home)
         .fetch_one(&mut *tx)
         .await?;
         if clash {
@@ -1014,6 +1044,7 @@ pub async fn node_config(State(st): State<Shared>, headers: HeaderMap) -> ApiRes
                 "server_ip": a.to_string(),
                 "export_path": topology::clean_root(&share.export_path),
                 "mount_point": share.mount_point,
+                "mount_options": share.mount_options,
                 "same_site": same_site(storage, &srv),
             })),
             None => tracing::info!("node config: NFS share {}: storage server has no usable address yet", share.id),
@@ -1046,6 +1077,7 @@ pub async fn node_config(State(st): State<Shared>, headers: HeaderMap) -> ApiRes
         "home_server_same_site": home_server_same_site,
         "home_root": topo.home_root,
         "home_mount": topo.home_mount,
+        "home_mount_options": db::get_setting(&mut *conn, topology::SETTING_HOME_MOUNT_OPTIONS).await?.unwrap_or_default(),
         "ldap_bind_dn": st.ldap.node_dn(srv.id),
         // central, kept for one release; nodes use ldap_uris (site replica first, then central)
         "ldap_uri": st.cfg.ldap_public_uri,
@@ -1188,6 +1220,67 @@ pub async fn node_wireguard(State(st): State<Shared>, headers: HeaderMap) -> Api
     Err(ApiError::status(axum::http::StatusCode::GONE, "gone"))
 }
 
+
+/// `POST /api/node/mounts` (compute node): the NFS mounts it has itself (fstab, own autofs maps).
+pub async fn node_mounts(State(st): State<Shared>, headers: HeaderMap, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
+    let srv = node_auth(&st, &headers).await?;
+    let clean = |v: &Value, k: &str, max: usize| -> String {
+        v.get(k).and_then(Value::as_str).unwrap_or_default().chars().filter(|c| !c.is_control()).take(max).collect()
+    };
+    let mut out = Vec::new();
+    for (kind, list) in [("fstab", body.get("fstab")), ("autofs", body.get("autofs"))] {
+        for e in list.and_then(Value::as_array).into_iter().flatten().take(200) {
+            out.push(json!({
+                "kind": kind,
+                "source": clean(e, "source", 512),
+                "mount_point": clean(e, "mount_point", 255),
+                "fstype": clean(e, "fstype", 16),
+                "options": clean(e, "options", 512),
+                "map": clean(e, "map", 255),
+            }));
+        }
+    }
+    sqlx::query("UPDATE servers SET mount_report = $2, mount_report_at = now() WHERE id = $1")
+        .bind(srv.id)
+        .bind(Value::Array(out))
+        .execute(&st.pool)
+        .await?;
+    Ok(success())
+}
+
+/// `GET /api/mount-reports`: the nodes' own NFS mounts, with the storage server of the source
+/// address and whether a DARI share already has the mount point.
+pub async fn mount_reports(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Value>> {
+    let rows: Vec<(i64, String, Option<Value>, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
+        "SELECT id, domainname, mount_report, mount_report_at FROM servers WHERE mount_report IS NOT NULL ORDER BY domainname",
+    )
+    .fetch_all(&st.pool)
+    .await?;
+    let storages: Vec<(i64, String, IpNet, Option<IpNet>)> =
+        sqlx::query_as("SELECT id, domainname, ip, nfs_ip FROM servers WHERE server_type = 'storage'").fetch_all(&st.pool).await?;
+    let shares: Vec<(String, String)> = sqlx::query_as("SELECT mount_point, name FROM nfs_shares").fetch_all(&st.pool).await?;
+    let mut out = Vec::new();
+    for (id, name, report, at) in rows {
+        for mut e in report.and_then(|r| r.as_array().cloned()).unwrap_or_default() {
+            let source = e["source"].as_str().unwrap_or_default().to_string();
+            let (host, path) = source.rsplit_once(':').map_or((String::new(), String::new()), |(h, p)| (h.trim_matches(['[', ']']).to_string(), p.to_string()));
+            let storage = host.parse::<IpAddr>().ok().and_then(|a| {
+                storages.iter().find(|(_, _, ip, nfs)| ip.addr() == a || nfs.is_some_and(|n| n.addr() == a))
+            });
+            let mp = e["mount_point"].as_str().unwrap_or_default().to_string();
+            e["server_pk"] = json!(id);
+            e["server"] = json!(name);
+            e["reported_at"] = json!(at);
+            e["host"] = json!(host);
+            e["export_path"] = json!(path);
+            e["storage_pk"] = json!(storage.map(|s| s.0));
+            e["storage"] = json!(storage.map(|s| s.1.clone()));
+            e["share"] = json!(shares.iter().find(|(m, _)| *m == mp).map(|(_, n)| n.clone()));
+            out.push(e);
+        }
+    }
+    Ok(Json(Value::Array(out)))
+}
 
 #[derive(Deserialize)]
 pub struct CandidatesP {

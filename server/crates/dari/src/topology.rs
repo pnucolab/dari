@@ -19,6 +19,13 @@ pub const SETTING_HOME_SHARE: &str = "dari_home_share";
 /// where nodes mount the homes, and users' home directory base (`<mount>/<user>`)
 pub const SETTING_HOME_MOUNT: &str = "dari_home_mount";
 pub const DEFAULT_HOME_MOUNT: &str = "/home";
+/// advanced: autofs options of the home mount ('' = the node's default)
+pub const SETTING_HOME_MOUNT_OPTIONS: &str = "dari_home_mount_options";
+
+/// autofs mount options: `a,b=c,...` (no spaces, no map syntax), at most 512 characters
+pub fn valid_mount_options(o: &str) -> bool {
+    o.len() <= 512 && o.bytes().all(|c| c.is_ascii_alphanumeric() || b"=,._:-".contains(&c)) && !o.starts_with('-')
+}
 
 #[derive(Clone, Debug, FromRow)]
 pub struct Srv {
@@ -86,6 +93,7 @@ pub struct Share {
     pub server_ip: IpAddr,
     pub export_path: String,
     pub mount_point: String,
+    pub mount_options: String,
     pub groups: Vec<i64>,
     pub servers: Vec<i64>,
 }
@@ -286,9 +294,9 @@ impl Topology {
         for (s, g) in rows {
             allowed.entry(s).or_default().push(g);
         }
-        type ShareRow = (i64, String, IpNet, String, String, Option<Vec<i64>>, Option<Vec<i64>>);
+        type ShareRow = (i64, String, IpNet, String, String, String, Option<Vec<i64>>, Option<Vec<i64>>);
         let share_rows: Vec<ShareRow> = sqlx::query_as(
-            "SELECT n.id, n.name, n.server_ip, n.export_path, n.mount_point,
+            "SELECT n.id, n.name, n.server_ip, n.export_path, n.mount_point, n.mount_options,
                     (SELECT array_agg(group_id) FROM nfs_share_groups ng WHERE ng.share_id = n.id),
                     (SELECT array_agg(server_id) FROM nfs_share_servers ns WHERE ns.share_id = n.id)
              FROM nfs_shares n ORDER BY n.id",
@@ -297,12 +305,13 @@ impl Topology {
         .await?;
         let shares = share_rows
             .into_iter()
-            .map(|(id, name, ip, export_path, mount_point, groups, servers)| Share {
+            .map(|(id, name, ip, export_path, mount_point, mount_options, groups, servers)| Share {
                 id,
                 name,
                 server_ip: ip.addr(),
                 export_path,
                 mount_point,
+                mount_options,
                 groups: groups.unwrap_or_default(),
                 servers: servers.unwrap_or_default(),
             })
@@ -425,6 +434,7 @@ pub mod tests {
             server_ip: ip.parse().unwrap(),
             export_path: export.into(),
             mount_point: mp.into(),
+            mount_options: String::new(),
             groups,
             servers,
         };

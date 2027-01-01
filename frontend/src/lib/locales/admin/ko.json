@@ -390,5 +390,19 @@
     "email.prefix_default": "기본 머리말",
     "email.prefix_none": "머리말 없음",
     "nfs.home_share": "홈 디렉토리 공유 폴더",
-    "nfs.home_mount": "마운트 디렉토리"
+    "nfs.home_mount": "마운트 디렉토리",
+    "nfs.mount_preset": "마운트 프리셋",
+    "nfs.preset_default": "기본",
+    "nfs.preset_large": "대용량 파일 저장용",
+    "nfs.preset_small": "소용량 파일 잦은 읽기·쓰기",
+    "nfs.preset_custom": "직접 설정",
+    "nfs.advanced": "고급 설정",
+    "nfs.mount_options": "마운트 옵션",
+    "nfs.edit_title": "NFS 공유 수정",
+    "nfs.reports_title": "서버 마운트 현황",
+    "nfs.server": "서버",
+    "nfs.kind": "방식",
+    "nfs.source": "원본",
+    "nfs.import": "가져오기",
+    "nfs.no_reports": "보고된 마운트가 없습니다."
 }

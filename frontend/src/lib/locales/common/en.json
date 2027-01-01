@@ -154,5 +154,6 @@
     "error.invalid_link_mode": "Invalid connection type.",
     "error.invalid_mount_point": "This mount directory cannot be used.",
     "error.mount_point_in_use": "Overlaps a share's mount point.",
-    "error.storage_server_not_found": "Storage server not found."
+    "error.storage_server_not_found": "Storage server not found.",
+    "error.invalid_mount_options": "Mount options may contain only letters, digits and = , . _ : -"
 }
