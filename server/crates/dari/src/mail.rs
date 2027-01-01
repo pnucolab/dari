@@ -198,6 +198,21 @@ pub fn verification_mail(public_url: &str, token: &str, lang: &str) -> (String, 
     }
 }
 
+pub fn otp_setup_mail(public_url: &str, token: &str, lang: &str) -> (String, String) {
+    let url = format!("{public_url}/otp-setup?key={token}");
+    if lang_ko(lang) {
+        (
+            "OTP 설정".into(),
+            format!("아래 링크에서 OTP를 설정해 주세요 (1시간 동안 유효):\n\n{url}\n\n이 요청을 하지 않았다면 이 이메일을 무시하세요. 기존 OTP는 새 OTP가 설정될 때까지 그대로 사용됩니다."),
+        )
+    } else {
+        (
+            "OTP Setup".into(),
+            format!("Please set up your OTP at the link below (valid for 1 hour):\n\n{url}\n\nIf you did not request this, please ignore this email. Your current OTP keeps working until a new one is set up."),
+        )
+    }
+}
+
 pub fn reset_mail(public_url: &str, token: &str, lang: &str) -> (String, String) {
     let url = format!("{public_url}/reset-password?token={token}");
     if lang_ko(lang) {

@@ -11,7 +11,7 @@ const BASE = '/api/';
 // Pages that work without a session: a 401 there never redirects to the login page.
 export const PUBLIC_PATHS = [
     '/init', '/login', '/register', '/verify-email', '/privacy',
-    '/forgot-password', '/reset-password', '/logout',
+    '/forgot-password', '/reset-password', '/logout', '/otp-setup',
 ];
 
 // The admin panel (`/admin*`) is served only on the local admin origin with its own session

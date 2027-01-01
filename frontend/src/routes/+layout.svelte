@@ -110,7 +110,7 @@
                     <span class="ms-2">{i18n.t('common.logout')}</span>
                 </DropdownItem>
             </Dropdown>
-            {:else if user && !adminArea}
+            {:else if user?.mfa_verified && !adminArea}
             <Dropdown label={i18n.t('common.account_menu')} triggerClass="rounded-full">
                 {#snippet trigger()}
                     <span class="flex h-8 w-8 items-center justify-center rounded-full bg-gray-100 p-1 text-gray-600 ring-2 ring-gray-300">

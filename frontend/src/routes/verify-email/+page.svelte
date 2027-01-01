@@ -1,6 +1,7 @@
 <script>
     import { Card, Alert, Button } from '#lib/components/ui/index.js';
     import { get } from '#lib/translations.js';
+    import OtpSetupKey from '#lib/components/OtpSetupKey.svelte';
 
     let { data } = $props();
 
@@ -15,7 +16,12 @@
             {:else}
             <Alert color="red" class="mb-4">{i18n.t("register.verify_failed")}</Alert>
             {/if}
+            {#if data.verified && data.otpKey}
+            <h5 class="mb-4 text-xl font-medium text-gray-900">{i18n.t('user.otp.setup_title')}</h5>
+            <OtpSetupKey otpKey={data.otpKey} />
+            {:else}
             <Button href="/login" class="w-full" color="blue">{i18n.t("register.back_to_login")}</Button>
+            {/if}
         </Card>
     </div>
 </div>

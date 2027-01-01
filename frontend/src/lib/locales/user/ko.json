@@ -211,5 +211,16 @@
     "otp.used_for": "사용처",
     "otp.used_for_value": "포털 로그인, 통합 로그인, VPN",
     "otp.reset": "재등록",
-    "otp.reset_value": "관리자에게 초기화 요청"
+    "otp.reset_value": "관리자에게 초기화 요청",
+    "otp.setup_done": "OTP가 설정되었습니다.",
+    "otp.to_login": "로그인",
+    "otp.invalid_link": "링크가 만료되었거나 올바르지 않습니다.",
+    "otp.request_again": "OTP 설정 링크 다시 받기",
+    "otp.code": "OTP 코드",
+    "otp.confirm": "확인",
+    "otp.invalid_code": "OTP 코드가 올바르지 않습니다.",
+    "otp.username": "아이디",
+    "otp.send_link": "설정 링크 받기",
+    "otp.link_sent": "등록된 이메일로 OTP 설정 링크를 보냈습니다.",
+    "otp.request_failed": "요청에 실패했습니다."
 }

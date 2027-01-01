@@ -211,5 +211,16 @@
     "otp.used_for": "Used for",
     "otp.used_for_value": "Portal sign-in, single sign-on, VPN",
     "otp.reset": "Re-enroll",
-    "otp.reset_value": "Ask an administrator to reset it"
+    "otp.reset_value": "Ask an administrator to reset it",
+    "otp.setup_done": "Your OTP is set up.",
+    "otp.to_login": "Sign in",
+    "otp.invalid_link": "The link is expired or invalid.",
+    "otp.request_again": "Get a new OTP setup link",
+    "otp.code": "OTP code",
+    "otp.confirm": "Confirm",
+    "otp.invalid_code": "Invalid OTP code.",
+    "otp.username": "ID",
+    "otp.send_link": "Get a setup link",
+    "otp.link_sent": "An OTP setup link was sent to the registered email address.",
+    "otp.request_failed": "The request failed."
 }

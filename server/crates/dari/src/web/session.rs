@@ -95,6 +95,10 @@ pub fn cookie_token(headers: &HeaderMap, name: &str) -> Option<String> {
     None
 }
 
+/// A sign-in is complete only with the OTP: a session without it lasts this long (OTP entry or
+/// setup), then the password is asked again.
+pub const PRE_MFA_SECS: i64 = 600;
+
 /// Resolve a session token. Returns the context and whether the expiry was slid forward.
 pub async fn lookup(pool: &PgPool, token: &str) -> sqlx::Result<Option<(SessionCtx, bool)>> {
     let id_hash = crypto::token_hash(token);
@@ -103,9 +107,11 @@ pub async fn lookup(pool: &PgPool, token: &str) -> sqlx::Result<Option<(SessionC
                 EXISTS (SELECT 1 FROM vpn v WHERE v.user_id = u.id AND v.totp_secret_enc IS NOT NULL) AS mfa_enrolled,
                 u.id, u.username, u.kind, u.is_active, u.is_groupadmin
          FROM sessions s JOIN users u ON u.id = s.user_id
-         WHERE s.id_hash = $1 AND s.expires_at > now()",
+         WHERE s.id_hash = $1 AND s.expires_at > now()
+           AND (s.mfa_at IS NOT NULL OR s.created_at > now() - make_interval(secs => $2))",
     )
     .bind(&id_hash)
+    .bind(PRE_MFA_SECS as f64)
     .fetch_optional(pool)
     .await?;
     let Some(row) = row else { return Ok(None) };

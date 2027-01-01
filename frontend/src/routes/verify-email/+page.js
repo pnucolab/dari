@@ -8,5 +8,5 @@ export async function load({ url }) {
     }
 
     const response = await get(`verify-email?key=${encodeURIComponent(key)}`);
-    return { verified: response.ok };
+    return { verified: response.ok, otpKey: response.ok ? (response.data?.otp_key ?? null) : null };
 }

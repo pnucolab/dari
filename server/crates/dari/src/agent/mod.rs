@@ -204,7 +204,12 @@ impl Agent {
             tracing::error!("lifecycle: home removal failed: {e:#}");
         }
 
-        sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(&self.pool).await?;
+        sqlx::query(
+            "DELETE FROM sessions WHERE expires_at < now() OR (mfa_at IS NULL AND created_at < now() - make_interval(secs => $1))",
+        )
+        .bind(crate::web::session::PRE_MFA_SECS as f64)
+        .execute(&self.pool)
+        .await?;
         sqlx::query("DELETE FROM user_tokens WHERE expires_at < now() - interval '7 days'").execute(&self.pool).await?;
         jobs::cleanup(&self.pool).await?;
         if let Err(e) = dari_oidc::purge_expired(&self.pool).await {

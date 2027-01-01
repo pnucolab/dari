@@ -25,37 +25,55 @@
     // already logged in (e.g. coming back from an OAuth authorize redirect)
     onMount(() => {
         // with `next` the form is always shown (prompt=login / max_age); without it go home
-        if (data.user && !data.next) followNext(null);
+        if (data.user?.mfa_verified && !data.next) followNext(null);
     });
 
-    async function handleSubmit(event) {
+    // step 1: ID and password (not sent yet); step 2: the OTP, sent with them in one request
+    let step = $state(1);
+    let id = $state('');
+    let pw = $state('');
+    let code = $state('');
+
+    function toOtp(event) {
         event.preventDefault();
         const formData = new FormData(event.currentTarget);
+        id = String(formData.get('id') ?? '');
+        pw = String(formData.get('pw') ?? '');
+        error = null;
+        code = '';
+        step = 2;
+    }
+
+    async function signIn() {
         submitting = true;
         error = null;
-        const response = await post('login', {
-            id: formData.get('id'),
-            pw: formData.get('pw'),
-            agree: is_agreed,
-        });
+        const response = await post('login', { id, pw, agree: is_agreed, code: code.replace(/\s+/g, '') });
         if (response.ok) {
-            // the server set the session cookie; the OTP comes next, at every sign-in
-            window.location.assign(data.next ? `/mfa?next=${encodeURIComponent(data.next)}` : '/mfa');
+            await followNext(data.next);
             return;
         }
         submitting = false;
         error = response.data?.error || (response.status === 429 ? 'rate_limited' : 'failed');
+        pw = '';
+        code = '';
+        step = 1;
         attempt++;
+    }
+    /** @param {SubmitEvent} event */
+    function handleOtp(event) {
+        event.preventDefault();
+        signIn();
     }
 </script>
   
 <div class="flex items-center justify-center bg-gray-100 fixed left-0 right-0 top-0 bottom-0">
     <div class="w-full max-w-sm">
         <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
-          <form onsubmit={handleSubmit}>
+          {#if step === 1}
+          <form onsubmit={toOtp}>
             <div class="mb-6">
               <Label for="id" class="mb-2">{i18n.t("login.id")}</Label>
-              <Input type="text" id="id" name="id" autocomplete="username" required />
+              <Input type="text" id="id" name="id" autocomplete="username" value={id} required />
             </div>
             <div class="mb-2">
               <Label for="pw" class="mb-2">{i18n.t("login.pw")}</Label>
@@ -99,6 +117,20 @@
             <Button href="/register" class="w-full" color="blue" outline>{i18n.t("login.register")}</Button>
             {/if}
           </form>
+          {:else}
+          <form onsubmit={handleOtp}>
+            <div class="mb-6">
+              <Label for="code" class="mb-2">{i18n.t("login.mfa_code")}</Label>
+              <Input type="text" id="code" name="code" bind:value={code} inputmode="numeric"
+                     autocomplete="one-time-code" maxlength="10" required data-autofocus />
+            </div>
+            <Button type="submit" class="w-full mb-4" color="green" disabled={submitting}>{i18n.t("login.mfa_submit")}</Button>
+            <div class="flex justify-between">
+              <button type="button" class="text-sm text-blue-600 hover:underline dark:text-blue-500" onclick={() => { step = 1; pw = ''; }}>{i18n.t("login.back")}</button>
+              <a href="/otp-setup" class="text-sm text-blue-600 hover:underline dark:text-blue-500">{i18n.t("login.otp_setup")}</a>
+            </div>
+          </form>
+          {/if}
         </Card>
     </div>
 </div>

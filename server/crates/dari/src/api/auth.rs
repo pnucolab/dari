@@ -70,6 +70,146 @@ async fn consume_token(conn: &mut PgConnection, token: &str, purpose: &str) -> s
     .await
 }
 
+/// The user of an unused token, without using it.
+async fn peek_token(conn: &mut PgConnection, token: &str, purpose: &str) -> sqlx::Result<Option<i64>> {
+    if token.is_empty() || token.len() > 128 {
+        return Ok(None);
+    }
+    sqlx::query_scalar("SELECT user_id FROM user_tokens WHERE id_hash = $1 AND purpose = $2 AND used_at IS NULL AND expires_at > now()")
+        .bind(crypto::token_hash(token))
+        .bind(purpose)
+        .fetch_optional(conn)
+        .await
+}
+
+// ---------------------------------------------------------------------------------------------
+// /api/otp-setup: the OTP set up through an email link (after the email verification, accounts
+// without an OTP, a lost phone). The new OTP replaces the old one once a code of it is entered.
+
+const OTP_SETUP: &str = "otp_setup";
+
+#[derive(Deserialize)]
+pub struct OtpRequestP {
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    username: Option<String>,
+}
+
+/// Mail an OTP setup link to the account's address. Always answers success (no account enumeration).
+pub async fn otp_setup_request(
+    State(st): State<Shared>,
+    ClientIp(ip): ClientIp,
+    headers: HeaderMap,
+    Params(p): Params<OtpRequestP>,
+) -> ApiResult<Json<Value>> {
+    Limits::check(&st.limits.forgot_ip, &ip)?;
+    let username = p.username.unwrap_or_default().trim().to_string();
+    if username.is_empty() || username.len() > 150 {
+        return Ok(success());
+    }
+    if Limits::check(&st.limits.forgot_account, &format!("otp:{}", username.to_lowercase())).is_err() {
+        return Ok(success());
+    }
+    let row: Option<(i64, String)> = sqlx::query_as(
+        "SELECT id, email FROM users WHERE username = $1 AND email <> '' AND (email_verified OR kind = 'guest')",
+    )
+    .bind(&username)
+    .fetch_optional(&st.pool)
+    .await?;
+    if let Some((user_id, to)) = row {
+        let mut tx = st.pool.begin().await?;
+        let token = create_token(&mut tx, user_id, OTP_SETUP, 1).await?;
+        let (subject, body) = mail::otp_setup_mail(&st.cfg.public_url, &token, &common::lang(&headers));
+        mail::enqueue(&mut *tx, &st.keys, &to, &subject, &body).await?;
+        db::add_log_ip(&mut *tx, user_id, "Portal", "OTP setup link sent.", Some(ip)).await?;
+        tx.commit().await?;
+    }
+    Ok(success())
+}
+
+#[derive(Deserialize)]
+pub struct OtpKeyP {
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    key: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    code: Option<String>,
+}
+
+/// A new (pending) OTP secret for the link's account, as a QR code.
+pub async fn otp_setup_qr(State(st): State<Shared>, ClientIp(ip): ClientIp, Params(p): Params<OtpKeyP>) -> ApiResult<Json<Value>> {
+    Limits::check(&st.limits.token_ip, &ip)?;
+    let mut tx = st.pool.begin().await?;
+    let Some(user_id) = peek_token(&mut tx, p.key.as_deref().unwrap_or_default().trim(), OTP_SETUP).await? else {
+        return Err(ApiError::bad("invalid_token"));
+    };
+    let secret = totp::generate_secret();
+    let enc = crypto::seal(&st.keys.secretbox, super::vpn::AAD_TOTP, secret.as_bytes())?;
+    sqlx::query(
+        "INSERT INTO otp_pending (user_id, secret_enc) VALUES ($1, $2)
+         ON CONFLICT (user_id) DO UPDATE SET secret_enc = EXCLUDED.secret_enc, created_at = now()",
+    )
+    .bind(user_id)
+    .bind(enc)
+    .execute(&mut *tx)
+    .await?;
+    let username: String = sqlx::query_scalar("SELECT username FROM users WHERE id = $1").bind(user_id).fetch_one(&mut *tx).await?;
+    let name = common::vpn_name(&mut *tx, user_id).await?;
+    let account = name.as_deref().unwrap_or(&username);
+    let names = totp::OtpNames::load(&mut *tx).await?;
+    let qr = totp::qr_svg_data_url(&totp::otpauth_uri(&names, account, &secret))?;
+    tx.commit().await?;
+    Ok(Json(json!({ "success": true, "qr": qr })))
+}
+
+/// A code of the pending secret: it becomes the account's OTP (VPN included); the link is used up.
+pub async fn otp_setup_confirm(
+    State(st): State<Shared>,
+    ClientIp(ip): ClientIp,
+    Params(p): Params<OtpKeyP>,
+) -> ApiResult<Json<Value>> {
+    Limits::check(&st.limits.token_ip, &ip)?;
+    let key = p.key.as_deref().unwrap_or_default().trim().to_string();
+    let mut tx = st.pool.begin().await?;
+    let Some(user_id) = peek_token(&mut tx, &key, OTP_SETUP).await? else {
+        return Err(ApiError::bad("invalid_token"));
+    };
+    Limits::check(&st.limits.mfa_user, &user_id)?;
+    let enc: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT secret_enc FROM otp_pending WHERE user_id = $1").bind(user_id).fetch_optional(&mut *tx).await?;
+    let Some(enc) = enc else { return Err(ApiError::bad("invalid_token")) };
+    let secret = String::from_utf8(crypto::open(&st.keys.secretbox, super::vpn::AAD_TOTP, &enc)?)
+        .map_err(|_| ApiError::internal(anyhow::anyhow!("bad totp secret")))?;
+    let code: String = p.code.unwrap_or_default().split_whitespace().collect();
+    let now = u64::try_from(Utc::now().timestamp()).unwrap_or_default();
+    let Some(step) = totp::verify(&secret, &code, now) else {
+        return Err(ApiError::status(StatusCode::UNAUTHORIZED, "invalid_code"));
+    };
+    sqlx::query(
+        "INSERT INTO vpn (user_id, totp_secret_enc, totp_last_step, totp_confirmed_at) VALUES ($1, $2, $3, now())
+         ON CONFLICT (user_id) DO UPDATE SET totp_secret_enc = EXCLUDED.totp_secret_enc,
+             totp_last_step = EXCLUDED.totp_last_step, totp_confirmed_at = now()",
+    )
+    .bind(user_id)
+    .bind(&enc)
+    .bind(i64::try_from(step).unwrap_or(i64::MAX))
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM otp_pending WHERE user_id = $1").bind(user_id).execute(&mut *tx).await?;
+    consume_token(&mut tx, &key, OTP_SETUP).await?;
+    if common::vpn_name(&mut *tx, user_id).await?.is_some() {
+        jobs::enqueue(&mut *tx, jobs::AGENT, jobs::VPN_WRITE_SECRET, json!({ "user_id": user_id })).await?;
+        jobs::policy_sync(&mut *tx).await?;
+    }
+    let is_guest: bool = sqlx::query_scalar("SELECT kind = 'guest' FROM users WHERE id = $1").bind(user_id).fetch_one(&mut *tx).await?;
+    if is_guest {
+        if let Err(e) = common::sync_guest_ldap(&mut tx, &st.ldap, user_id, None).await {
+            tracing::warn!("cannot sync LDAP entry of guest {user_id}: {e:?}");
+        }
+    }
+    db::add_log_ip(&mut *tx, user_id, "Portal", "OTP set up (email link).", Some(ip)).await?;
+    tx.commit().await?;
+    Ok(success())
+}
+
 // ---------------------------------------------------------------------------------------------
 // LDAP account creation shared by init / register
 
@@ -283,6 +423,9 @@ pub struct LoginP {
     pw: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_bool")]
     agree: Option<bool>,
+    /// the OTP, checked together with the password (accounts without an OTP: empty)
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    code: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -371,6 +514,16 @@ pub async fn login(
         tracing::warn!("portal user {username} failed to login (invalid credentials)");
         return Err(invalid_credentials());
     }
+    // The password and the OTP are checked together: a wrong or missing OTP answers as a wrong
+    // password, and nothing about the account is told before both pass. An account without an OTP
+    // sets one up through an email link (/otp-setup).
+    Limits::check(&st.limits.mfa_user, &u.id)?;
+    let code: String = p.code.unwrap_or_default().split_whitespace().collect();
+    if check_totp(&st, u.id, &code).await? != Some(true) {
+        db::add_log_ip(&st.pool, u.id, "Portal", "Login failed (OTP).", Some(ip)).await?;
+        tracing::warn!("portal user {username} failed to login (invalid or no OTP)");
+        return Err(invalid_credentials());
+    }
     if !u.is_active {
         db::add_log_ip(&st.pool, u.id, "Portal", "Login failed (account not active).", Some(ip)).await?;
         if u.date_expire.is_none() && u.date_removal.is_none() {
@@ -388,6 +541,10 @@ pub async fn login(
         sqlx::query("DELETE FROM sessions WHERE id_hash = $1").bind(&old.id_hash).execute(&mut *tx).await?;
     }
     let token = session::create(&mut *tx, u.id, ip, &session::user_agent(&headers)).await?;
+    sqlx::query("UPDATE sessions SET mfa_at = now() WHERE id_hash = $1")
+        .bind(crypto::token_hash(&token))
+        .execute(&mut *tx)
+        .await?;
     if u.is_staff {
         sqlx::query("UPDATE users SET last_login = now() WHERE id = $1").bind(u.id).execute(&mut *tx).await?;
     } else {
@@ -734,8 +891,14 @@ pub async fn verify_email(
             mail::enqueue(&mut *tx, &st.keys, &a, &subject, &body).await?;
         }
     }
+    // the OTP is set up right after the email verification (accounts with one keep it)
+    let has_otp: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vpn WHERE user_id = $1 AND totp_secret_enc IS NOT NULL)")
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let otp_key = if has_otp { None } else { Some(create_token(&mut tx, user_id, OTP_SETUP, 1).await?) };
     tx.commit().await?;
-    Ok(success())
+    Ok(Json(json!({ "success": true, "otp_key": otp_key })))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -922,31 +1085,37 @@ pub struct MfaP {
     code: Option<String>,
 }
 
-pub async fn mfa(State(st): State<Shared>, PreMfa(s): PreMfa, Params(p): Params<MfaP>) -> ApiResult<Json<Value>> {
-    Limits::check(&st.limits.mfa_user, &s.user.id)?;
+/// Check an OTP code of `user_id`; a time step is accepted once. `None`: no OTP set up.
+async fn check_totp(st: &Shared, user_id: i64, code: &str) -> ApiResult<Option<bool>> {
     let enc: Option<Option<Vec<u8>>> = sqlx::query_scalar("SELECT totp_secret_enc FROM vpn WHERE user_id = $1")
-        .bind(s.user.id)
+        .bind(user_id)
         .fetch_optional(&st.pool)
         .await?;
-    let Some(Some(enc)) = enc else { return Err(ApiError::bad("mfa_not_enrolled")) };
+    let Some(Some(enc)) = enc else { return Ok(None) };
     let secret = String::from_utf8(crypto::open(&st.keys.secretbox, super::vpn::AAD_TOTP, &enc)?)
         .map_err(|_| ApiError::internal(anyhow::anyhow!("bad totp secret")))?;
     let now = u64::try_from(Utc::now().timestamp()).unwrap_or_default();
-    let Some(step) = totp::verify(&secret, p.code.as_deref().unwrap_or_default(), now) else {
-        return Err(ApiError::status(StatusCode::UNAUTHORIZED, "invalid_code"));
-    };
+    let Some(step) = totp::verify(&secret, code, now) else { return Ok(Some(false)) };
     let step = i64::try_from(step).unwrap_or(i64::MAX);
     // Reject reuse of the same (or an older) time step.
     let updated = sqlx::query(
         "UPDATE vpn SET totp_last_step = $2 WHERE user_id = $1 AND (totp_last_step IS NULL OR totp_last_step < $2)",
     )
-    .bind(s.user.id)
+    .bind(user_id)
     .bind(step)
     .execute(&st.pool)
     .await?
     .rows_affected();
-    if updated == 0 {
-        return Err(ApiError::status(StatusCode::UNAUTHORIZED, "invalid_code"));
+    Ok(Some(updated > 0))
+}
+
+/// OTP entry of a session without it: the OTP setup after a login without an OTP.
+pub async fn mfa(State(st): State<Shared>, PreMfa(s): PreMfa, Params(p): Params<MfaP>) -> ApiResult<Json<Value>> {
+    Limits::check(&st.limits.mfa_user, &s.user.id)?;
+    match check_totp(&st, s.user.id, p.code.as_deref().unwrap_or_default()).await? {
+        None => return Err(ApiError::bad("mfa_not_enrolled")),
+        Some(false) => return Err(ApiError::status(StatusCode::UNAUTHORIZED, "invalid_code")),
+        Some(true) => {}
     }
     sqlx::query("UPDATE sessions SET mfa_at = now() WHERE id_hash = $1").bind(&s.id_hash).execute(&st.pool).await?;
     let confirmed = sqlx::query("UPDATE vpn SET totp_confirmed_at = now() WHERE user_id = $1 AND totp_confirmed_at IS NULL")
