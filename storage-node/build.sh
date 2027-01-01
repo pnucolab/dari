@@ -22,12 +22,18 @@ case "$(file -b "$stage/pkg/usr/lib/dari/dari-node")" in
     *) echo "unknown architecture of dari-node" >&2; exit 1 ;;
 esac
 sed -i "s/^Architecture: .*/Architecture: $arch/" "$stage/pkg/DEBIAN/control"
+# resource reports: all-smi and the 10-second pusher, as in dari-client
+../client/fetch-all-smi.sh "$arch" "$stage/pkg/usr/lib/dari/all-smi" "$stage/pkg/usr/share/doc/dari-storage-node/all-smi.LICENSE"
+install -m 755 ../client/pkg/usr/lib/dari/client/stats-push "$stage/pkg/usr/lib/dari/storage/stats-push"
+install -m 644 ../client/pkg/usr/lib/systemd/system/dari-allsmi.service "$stage/pkg/usr/lib/systemd/system/dari-allsmi.service"
+sed 's#/usr/lib/dari/client/stats-push#/usr/lib/dari/storage/stats-push#' ../client/pkg/usr/lib/systemd/system/dari-stats.service \
+    > "$stage/pkg/usr/lib/systemd/system/dari-stats.service"
 version=$(sed -n 's/^Version: //p' "$stage/pkg/DEBIAN/control")
 
 find "$stage/pkg" -type d -exec chmod 755 {} +
 find "$stage/pkg" -type f -exec chmod 644 {} +
-chmod 755 "$stage"/pkg/DEBIAN/{config,preinst,postinst,prerm,postrm} "$stage/pkg/usr/lib/dari/dari-node" \
-    "$stage/pkg/usr/bin/dari-storage-setup" "$stage/pkg/usr/lib/dari/storage/node-sync" "$stage/pkg/usr/lib/dari/login-event"
+chmod 755 "$stage"/pkg/DEBIAN/{config,preinst,postinst,prerm,postrm} "$stage/pkg/usr/lib/dari/dari-node" "$stage/pkg/usr/lib/dari/all-smi" \
+    "$stage/pkg/usr/lib/dari/storage/stats-push" "$stage/pkg/usr/bin/dari-storage-setup" "$stage/pkg/usr/lib/dari/storage/node-sync" "$stage/pkg/usr/lib/dari/login-event"
 
 dpkg-deb --root-owner-group --build "$stage/pkg" "dari-storage-node_${version}_${arch}.deb"
 echo "Built: dari-storage-node_${version}_${arch}.deb"

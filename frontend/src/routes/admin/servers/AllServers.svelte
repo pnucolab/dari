@@ -431,7 +431,6 @@
                 <TableHeadCell>{i18n.t('admin.servers.domainname')}</TableHeadCell>
                 <TableHeadCell>IP</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.site')}</TableHeadCell>
-                <TableHeadCell>{i18n.t('admin.servers.api_key')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.temperature')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.cpu')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.memory')}</TableHeadCell>
@@ -441,11 +440,11 @@
             <TableBody class="divide-y">
                 {#if !storageServers}
                 <TableBodyRow>
-                    <TableBodyCell colspan="9" class="text-center">{i18n.t('admin.servers.loading')}</TableBodyCell>
+                    <TableBodyCell colspan="8" class="text-center">{i18n.t('admin.servers.loading')}</TableBodyCell>
                 </TableBodyRow>
                 {:else if storageServers.length === 0}
                 <TableBodyRow>
-                    <TableBodyCell colspan="9" class="text-center">{i18n.t('admin.servers.no_storage')}</TableBodyCell>
+                    <TableBodyCell colspan="8" class="text-center">{i18n.t('admin.servers.no_storage')}</TableBodyCell>
                 </TableBodyRow>
                 {:else}
                 {#each storageServers as server}
@@ -453,7 +452,6 @@
                     <TableBodyCell>{server.domainname}</TableBodyCell>
                     <TableBodyCell>{server.ip}</TableBodyCell>
                     <TableBodyCell>{@render siteCell(server)}</TableBodyCell>
-                    <TableBodyCell><span class="text-xs">{server.has_api_key ? '••••••••' : '-'}</span></TableBodyCell>
                     <StatsCells stats={stats[server.pk]} onwake={server.wakeable ? () => wakeServer(server) : null} />
                     <TableBodyCell>
                         <div class="flex gap-1 justify-center">
@@ -499,7 +497,6 @@
                 <TableHeadCell>{i18n.t('admin.allowed_groups')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.site')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.owner_lab')}</TableHeadCell>
-                <TableHeadCell>{i18n.t('admin.servers.api_key')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.temperature')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.cpu')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.memory')}</TableHeadCell>
@@ -509,11 +506,11 @@
             <TableBody class="divide-y">
                 {#if !list}
                 <TableBodyRow>
-                    <TableBodyCell colspan="12" class="text-center">{i18n.t('admin.servers.loading')}</TableBodyCell>
+                    <TableBodyCell colspan="11" class="text-center">{i18n.t('admin.servers.loading')}</TableBodyCell>
                 </TableBodyRow>
                 {:else if list.length === 0}
                 <TableBodyRow>
-                    <TableBodyCell colspan="12" class="text-center">{i18n.t(`admin.servers.no_${type}`)}</TableBodyCell>
+                    <TableBodyCell colspan="11" class="text-center">{i18n.t(`admin.servers.no_${type}`)}</TableBodyCell>
                 </TableBodyRow>
                 {:else}
                 {#each list as server}
@@ -530,7 +527,6 @@
                         <span class="text-gray-400">{i18n.t('admin.servers.shared')}</span>
                         {/if}
                     </TableBodyCell>
-                    <TableBodyCell><span class="text-xs">{server.has_api_key ? '••••••••' : '-'}</span></TableBodyCell>
                     <StatsCells stats={stats[server.pk]} onwake={server.wakeable ? () => wakeServer(server) : null} />
                     <TableBodyCell>
                         <div class="flex gap-1 justify-center">

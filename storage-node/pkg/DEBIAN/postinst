@@ -103,6 +103,9 @@ CONF
         systemctl daemon-reload 2>/dev/null || true
         systemctl enable dari-storage-update.timer dari-node-ops.service >/dev/null 2>&1 || true
         systemctl start dari-storage-update.timer 2>/dev/null || true
+        systemctl enable dari-allsmi.service dari-stats.service >/dev/null 2>&1 || true
+        systemctl restart dari-allsmi.service 2>/dev/null || true
+        systemctl restart dari-stats.service 2>/dev/null || true
         # a running relay keeps the old dari-node binary until restarted
         systemctl try-restart dari-ldap-relay.service 2>/dev/null || true
 

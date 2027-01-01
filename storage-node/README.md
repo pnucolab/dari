@@ -155,3 +155,9 @@ From 2.0: the package now installs nslcd/libnss-ldapd (configured from DARI), mo
 ./build.sh        # copies common.sh from ../client, builds dari-node in docker, needs dpkg-deb
 DARI_NODE_BIN=/path/to/dari-node ./build.sh   # use a prebuilt static dari-node instead
 ```
+
+## Resource reports and Wake-on-LAN
+
+As in dari-client: a bundled all-smi (`dari-allsmi.service`, local socket only) and
+`dari-stats.service` report temperature, CPU and memory use and any GPUs every 10 seconds, and
+node-sync keeps Wake-on-LAN on for the ports behind the default route and reports them.

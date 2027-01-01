@@ -4,13 +4,17 @@
 set -uo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL=C
-ROLE=compute
-PKG=dari-client
+# the same script is shipped by dari-storage-node in /usr/lib/dari/storage
+here=$(dirname "$(readlink -f "$0")")
+if [ "$here" = /usr/lib/dari/storage ]; then
+    ROLE=storage PKG=dari-storage-node CONF=/etc/dari/storage-node.conf
+else
+    ROLE=compute PKG=dari-client CONF=/etc/dari/client.conf
+fi
 LOG_TAG=dari-stats
 export ROLE PKG LOG_TAG
-CONF=/etc/dari/client.conf
 # shellcheck source=common.sh
-. /usr/lib/dari/client/common.sh
+. "$here/common.sh"
 ALLSMI_SOCK=/run/dari-allsmi/all-smi.sock
 
 until load_api 2>/dev/null; do sleep 60; done
