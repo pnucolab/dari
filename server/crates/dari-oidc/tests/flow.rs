@@ -49,6 +49,14 @@ impl IdentityProvider for MockIdentity {
     async fn audit(&self, user_id: i64, content: String) {
         self.audit.lock().unwrap().push((user_id, content));
     }
+
+    /// A connecting API: accepts the bearer token `api-token` and confirms what it was sent.
+    async fn post_json(&self, url: &str, bearer: &str, body: Value) -> Result<(u16, Value), String> {
+        if !url.ends_with("/.well-known/oauth-issuer-link") || bearer != "api-token" {
+            return Ok((401, Value::Null));
+        }
+        Ok((200, json!({"linked": true, "resource": body["resource"], "scopes_supported": [body["scope"]]})))
+    }
 }
 
 struct Env {
@@ -1097,7 +1105,7 @@ async fn api_scopes() {
 
     // Administration
     let wiki = json!({"scope": "wiki.edit", "name": "Edit the wiki", "audience": API,
-                      "allowed_groups": ["lab"]});
+                      "allowed_groups": ["lab"], "link_token": "api-token"});
     for cookie in [None, Some(alice.as_str())] {
         let (s, _) = env.json(Method::POST, scopes, cookie, wiki.clone()).await;
         assert!(s == StatusCode::UNAUTHORIZED || s == StatusCode::FORBIDDEN);
@@ -1117,6 +1125,9 @@ async fn api_scopes() {
             "invalid_audience",
         ),
         (json!({"scope": "x", "name": ""}), "invalid_name"),
+        (json!({"scope": "x", "link_token": ""}), "link_token_required"),
+        (json!({"scope": "x", "link_token": "wrong"}), "link_failed"),
+        (json!({"scope": "x", "link_mode": "other"}), "invalid_link_mode"),
         (
             json!({"scope": "x", "allowed_groups": ["nope"]}),
             "unknown_group",
@@ -1134,10 +1145,38 @@ async fn api_scopes() {
             Method::POST,
             scopes,
             Some(&admin),
-            json!({"scope": "other.read", "name": "Other", "audience": "https://other.test"}),
+            json!({"scope": "other.read", "name": "Other", "audience": "https://other.test",
+                   "link_token": "api-token"}),
         )
         .await;
     assert_eq!(s, StatusCode::OK);
+
+    // An API connected with oauth2: its credentials once; connected at its first introspection
+    let (s, v) = env
+        .json(
+            Method::POST,
+            scopes,
+            Some(&admin),
+            json!({"scope": "svc.read", "name": "Service", "audience": "https://svc.test",
+                   "link_mode": "oauth2"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["linked_at"].is_null());
+    let rs_id = v["resource_client_id"].as_str().unwrap().to_string();
+    let rs_secret = v["resource_client_secret"].as_str().unwrap().to_string();
+    let (s, _, _) = env
+        .form("/oauth/introspect", Some((&rs_id, "wrong")), &[("token", "x")])
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (_, _, v) = env
+        .form("/oauth/introspect", Some((&rs_id, &rs_secret)), &[("token", "x")])
+        .await;
+    assert_eq!(v["active"], json!(false));
+    let (_, list) = env.json(Method::GET, scopes, Some(&admin), Value::Null).await;
+    let svc = list.as_array().unwrap().iter().find(|x| x["scope"] == "svc.read").unwrap();
+    assert!(!svc["linked_at"].is_null());
+    assert!(svc.get("resource_client_secret").is_none());
 
     let c = env
         .create_client(json!({"name": "Assistant", "redirect_uris": [RP],
@@ -1356,7 +1395,7 @@ async fn self_registration() {
                 scopes,
                 Some(&admin),
                 json!({"scope": scope, "name": "Edit the wiki", "audience": audience,
-                       "allowed_groups": ["lab"]}),
+                       "allowed_groups": ["lab"], "link_token": "api-token"}),
             )
             .await;
         assert_eq!(s, StatusCode::OK, "{v}");

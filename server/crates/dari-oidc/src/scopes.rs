@@ -20,7 +20,7 @@ use sqlx::PgPool;
 use crate::claims::SUPPORTED_SCOPES;
 use crate::clients::{self, Client};
 use crate::error::ApiError;
-use crate::{IdentityProvider, S, UserClaims, params};
+use crate::{IdentityProvider, S, UserClaims, crypto, params};
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ApiScope {
@@ -32,6 +32,54 @@ pub struct ApiScope {
     /// Clients may register themselves for this scope.
     pub self_registration: bool,
     pub created_at: DateTime<Utc>,
+    /// How the API is connected: `bearer` or `oauth2` (see migration 2004).
+    pub link_mode: String,
+    /// Tokens for the scope are issued only once the API is connected.
+    pub linked_at: Option<DateTime<Utc>>,
+    /// `oauth2`: the API's credentials for the introspection endpoint.
+    pub resource_client_id: Option<String>,
+    pub resource_secret_hash: Option<Vec<u8>>,
+}
+
+/// Where an API is connected with a bearer token: `<origin of its URL>/.well-known/oauth-issuer-link`.
+pub fn link_url(audience: &str) -> Option<String> {
+    let u = url::Url::parse(audience).ok()?;
+    Some(format!("{}/.well-known/oauth-issuer-link", u.origin().ascii_serialization()))
+}
+
+/// Present the API's bearer token at its link endpoint; the API must confirm this issuer, its
+/// resource URL and the scope.
+async fn connect<I: IdentityProvider>(ctx: &S<I>, audience: &str, scope: &str, token: &str) -> Result<(), ApiError> {
+    let failed = |d: String| ApiError::bad("link_failed").desc(d);
+    let url = link_url(audience).ok_or_else(|| ApiError::bad("invalid_audience"))?;
+    let body = json!({ "issuer": ctx.issuer(), "resource": audience, "scope": scope });
+    let (status, answer) = ctx.identity().post_json(&url, token, body).await.map_err(failed)?;
+    if status != 200 {
+        return Err(failed(format!("{url} answered {status}")));
+    }
+    let resource_ok = answer.get("resource").and_then(Value::as_str) == Some(audience);
+    let scope_ok = answer
+        .get("scopes_supported")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.iter().any(|s| s.as_str() == Some(scope)));
+    if answer.get("linked") != Some(&Value::Bool(true)) || !resource_ok || !scope_ok {
+        return Err(failed(format!("{url} did not confirm {audience} / {scope}")));
+    }
+    Ok(())
+}
+
+/// The API scope whose introspection credentials are `client_id` / `secret` (mode `oauth2`).
+pub(crate) async fn resource_by_credentials(
+    pool: &PgPool,
+    client_id: &str,
+    secret: Option<&str>,
+) -> Result<Option<ApiScope>, sqlx::Error> {
+    let Some(secret) = secret else { return Ok(None) };
+    let row: Option<ApiScope> = sqlx::query_as("SELECT * FROM oauth_scopes WHERE link_mode = 'oauth2' AND resource_client_id = $1")
+        .bind(client_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.filter(|s| s.resource_secret_hash.as_deref().is_some_and(|h| crate::crypto::verify_secret(secret, h))))
 }
 
 /// The registered API scopes among `scope` (space separated), sorted by scope.
@@ -78,6 +126,9 @@ pub fn audience(
     };
     if !api.iter().all(allowed) {
         return Err(("invalid_scope", "scope is not allowed for this client"));
+    }
+    if api.iter().any(|s| s.linked_at.is_none()) {
+        return Err(("invalid_scope", "the API of this scope is not connected"));
     }
     let aud = api.first().map(|s| s.audience.as_str());
     if api.iter().any(|s| Some(s.audience.as_str()) != aud) {
@@ -155,6 +206,12 @@ struct ScopeInput {
     /// Absent in an update = unchanged.
     #[serde(default)]
     self_registration: Option<bool>,
+    /// `bearer` (default) or `oauth2`; fixed once created.
+    #[serde(default)]
+    link_mode: Option<String>,
+    /// `bearer`: the API's token, presented to connect (again); never stored.
+    #[serde(default)]
+    link_token: Option<String>,
 }
 
 struct Validated {
@@ -209,6 +266,10 @@ fn scope_json(s: &ApiScope, groups: &HashMap<i64, String>) -> Value {
         "allowed_groups": allowed,
         "self_registration": s.self_registration,
         "created_at": s.created_at,
+        "link_mode": s.link_mode,
+        "linked_at": s.linked_at,
+        "link_url": if s.link_mode == "bearer" { link_url(&s.audience) } else { None },
+        "resource_client_id": s.resource_client_id,
     })
 }
 
@@ -248,9 +309,31 @@ pub async fn create<I: IdentityProvider>(
         return Err(ApiError::bad("invalid_scope"));
     }
     let v = validate(ctx.pool(), &input).await?;
+    let mode = input.link_mode.as_deref().unwrap_or("bearer");
+    let token = input.link_token.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    let (linked, client_id, secret) = match mode {
+        "bearer" => {
+            let token = token.ok_or_else(|| ApiError::bad("link_token_required"))?;
+            let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM oauth_scopes WHERE scope = $1)")
+                .bind(scope)
+                .fetch_one(ctx.pool())
+                .await?;
+            if exists {
+                return Err(ApiError::bad("conflict"));
+            }
+            connect(&ctx, &v.audience, scope, token).await?;
+            (true, None, None)
+        }
+        "oauth2" => {
+            let id = format!("rs-{}", &crypto::new_token()[..22]);
+            (false, Some(id), Some(crypto::new_token()))
+        }
+        _ => return Err(ApiError::bad("invalid_link_mode")),
+    };
     let row: Option<ApiScope> = sqlx::query_as(
-        "INSERT INTO oauth_scopes (scope, name, audience, allowed_groups, self_registration) \
-         VALUES ($1, $2, $3, $4, $5) \
+        "INSERT INTO oauth_scopes (scope, name, audience, allowed_groups, self_registration, link_mode, linked_at, \
+             resource_client_id, resource_secret_hash) \
+         VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7 THEN now() END, $8, $9) \
          ON CONFLICT (scope) DO NOTHING RETURNING *",
     )
     .bind(scope)
@@ -258,6 +341,10 @@ pub async fn create<I: IdentityProvider>(
     .bind(&v.audience)
     .bind(&v.allowed_groups)
     .bind(input.self_registration.unwrap_or(false))
+    .bind(mode)
+    .bind(linked)
+    .bind(&client_id)
+    .bind(secret.as_deref().map(crypto::token_hash))
     .fetch_optional(ctx.pool())
     .await?;
     let row = row.ok_or_else(|| ApiError::bad("conflict"))?;
@@ -271,7 +358,12 @@ pub async fn create<I: IdentityProvider>(
         )
         .await;
     let groups = clients::group_names(ctx.pool(), group_ids_of(std::slice::from_ref(&row))).await?;
-    Ok(Json(scope_json(&row, &groups)))
+    let mut out = scope_json(&row, &groups);
+    // the API's secret is shown exactly once
+    if let Some(s) = secret {
+        out["resource_client_secret"] = json!(s);
+    }
+    Ok(Json(out))
 }
 
 /// `PUT /api/oauth/scopes {id, name, audience, allowed_groups}` → `{success:true}`.
@@ -288,9 +380,29 @@ pub async fn update<I: IdentityProvider>(
         .id
         .ok_or_else(|| ApiError::invalid_request("id required"))?;
     let v = validate(ctx.pool(), &input).await?;
+    let current: Option<ApiScope> = sqlx::query_as("SELECT * FROM oauth_scopes WHERE id = $1")
+        .bind(id)
+        .fetch_optional(ctx.pool())
+        .await?;
+    let current = current.ok_or_else(not_found)?;
+    let token = input.link_token.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    // true: connected now; false: disconnected; None: as it was
+    let linked: Option<bool> = if current.link_mode == "bearer" {
+        match token {
+            Some(t) => {
+                connect(&ctx, &v.audience, &current.scope, t).await?;
+                Some(true)
+            }
+            None if v.audience != current.audience => Some(false),
+            None => None,
+        }
+    } else {
+        (v.audience != current.audience).then_some(false)
+    };
     let scope: Option<String> = sqlx::query_scalar(
         "UPDATE oauth_scopes SET name = $2, audience = $3, allowed_groups = $4, \
-         self_registration = COALESCE($5, self_registration) WHERE id = $1 \
+         self_registration = COALESCE($5, self_registration), \
+         linked_at = CASE WHEN $6 IS NULL THEN linked_at WHEN $6 THEN now() END WHERE id = $1 \
          RETURNING scope",
     )
     .bind(id)
@@ -298,6 +410,7 @@ pub async fn update<I: IdentityProvider>(
     .bind(&v.audience)
     .bind(&v.allowed_groups)
     .bind(input.self_registration)
+    .bind(linked)
     .fetch_optional(ctx.pool())
     .await?;
     let scope = scope.ok_or_else(not_found)?;

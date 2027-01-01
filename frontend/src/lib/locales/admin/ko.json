@@ -383,5 +383,11 @@
     "accounts.error_groups": "관리 그룹을 선택하세요.",
     "accounts.remove_group_confirm": "{{username}}의 그룹 관리자 권한을 삭제할까요?",
     "section.servers": "서버 관리",
-    "email.recipients": "받는 그룹"
+    "email.recipients": "받는 그룹",
+    "oauth.link": "연결",
+    "oauth.link_bearer": "Bearer 토큰",
+    "oauth.link_oauth2": "OAuth2 (토큰 확인)",
+    "oauth.link_token": "연결 토큰",
+    "oauth.linked": "연결됨",
+    "oauth.not_linked": "미연결"
 }

@@ -34,6 +34,14 @@
     let editAudience = $state('');
     let editGroups = $state([]);
     let editSelfRegistration = $state(false);
+    /** 'bearer' | 'oauth2' (fixed once created) */
+    let editMode = $state('bearer');
+    let editToken = $state('');
+    let editLinked = $state(false);
+    // an oauth2 API's credentials, shown once
+    let credModal = $state(false);
+    let credId = $state('');
+    let credSecret = $state('');
     /** @type {string | null} */
     let formError = $state(null);
     let saving = $state(false);
@@ -63,6 +71,9 @@
         editAudience = scope?.audience ?? '';
         editGroups = [...(scope?.allowed_groups ?? [])];
         editSelfRegistration = !!scope?.self_registration;
+        editMode = scope?.link_mode ?? 'bearer';
+        editToken = '';
+        editLinked = !!scope?.linked_at;
         formError = null;
         modal = true;
     }
@@ -70,7 +81,10 @@
     async function handleSubmit(event) {
         event.preventDefault();
         formError = null;
+        /** @type {Record<string, any>} */
         const body = { name: editName.trim(), audience: editAudience.trim(), allowed_groups: editGroups, self_registration: editSelfRegistration };
+        if (!editId) body.link_mode = editMode;
+        if (editMode === 'bearer' && editToken.trim()) body.link_token = editToken.trim();
         saving = true;
         const response = editId
             ? await put('oauth/scopes', { id: editId, ...body })
@@ -81,6 +95,12 @@
             return;
         }
         modal = false;
+        editToken = '';
+        if (response.data?.resource_client_secret) {
+            credId = response.data.resource_client_id;
+            credSecret = response.data.resource_client_secret;
+            credModal = true;
+        }
         refresh();
     }
 
@@ -112,6 +132,16 @@
             <span>{i18n.t('admin.oauth.audience')}</span>
             <Input type="url" name="audience" bind:value={editAudience} placeholder="https://wiki.example.com/mcp" required />
         </Label>
+        <div class="flex gap-4">
+            <Label class="flex items-center gap-2"><input type="radio" bind:group={editMode} value="bearer" class="h-4 w-4" disabled={!!editId} />{i18n.t('admin.oauth.link_bearer')}</Label>
+            <Label class="flex items-center gap-2"><input type="radio" bind:group={editMode} value="oauth2" class="h-4 w-4" disabled={!!editId} />{i18n.t('admin.oauth.link_oauth2')}</Label>
+        </div>
+        {#if editMode === 'bearer'}
+        <Label class="w-full space-y-2">
+            <span>{i18n.t('admin.oauth.link_token')}{editId && editLinked ? ` (${i18n.t('admin.oauth.linked')})` : ''}</span>
+            <Input type="password" name="link_token" bind:value={editToken} autocomplete="off" required={!editId || !editLinked} />
+        </Label>
+        {/if}
         <div>
             <Label class="w-full space-y-2">
                 <span>{i18n.t('admin.allowed_groups_hint')}</span>
@@ -131,6 +161,18 @@
     {#snippet footer()}
         <Button color="blue" type="submit" form="scope-form" disabled={saving}>{editId ? i18n.t('admin.servers.submit_edit') : i18n.t('common.add')}</Button>
         <Button color="alternative" onclick={() => modal = false}>{i18n.t('common.cancel')}</Button>
+    {/snippet}
+</Modal>
+
+<Modal bind:open={credModal} size="sm" autoclose={false} dismissable={false}>
+    <h3 class="mb-4 text-xl font-medium text-gray-900">{i18n.t('admin.oauth.link_oauth2')}</h3>
+    <Alert color="yellow" class="mb-4">{i18n.t('admin.servers.api_key_once')}</Alert>
+    <div class="space-y-2 text-sm">
+        <div>client_id <code class="block w-full p-2 bg-gray-100 rounded break-all select-all">{credId}</code></div>
+        <div>client_secret <code class="block w-full p-2 bg-gray-100 rounded break-all select-all">{credSecret}</code></div>
+    </div>
+    {#snippet footer()}
+        <Button color="alternative" onclick={() => { credModal = false; credSecret = ''; }}>{i18n.t('common.close')}</Button>
     {/snippet}
 </Modal>
 
@@ -159,13 +201,14 @@
             <TableHeadCell>{i18n.t('admin.oauth.scope')}</TableHeadCell>
             <TableHeadCell>{i18n.t('admin.oauth.audience')}</TableHeadCell>
             <TableHeadCell>{i18n.t('admin.allowed_groups')}</TableHeadCell>
+            <TableHeadCell>{i18n.t('admin.oauth.link')}</TableHeadCell>
             <TableHeadCell>{i18n.t('admin.oauth.self_registration_short')}</TableHeadCell>
             <TableHeadCell width="100px">{i18n.t('common.actions')}</TableHeadCell>
         </TableHead>
         <TableBody class="divide-y">
             {#if scopes?.length === 0}
             <TableBodyRow>
-                <TableBodyCell colspan="6" class="text-center">{i18n.t('admin.oauth.scope_none')}</TableBodyCell>
+                <TableBodyCell colspan="7" class="text-center">{i18n.t('admin.oauth.scope_none')}</TableBodyCell>
             </TableBodyRow>
             {/if}
             {#each scopes ?? [] as scope (scope.id)}
@@ -174,6 +217,15 @@
                 <TableBodyCell><code class="text-xs break-all">{scope.scope}</code></TableBodyCell>
                 <TableBodyCell class="text-xs break-all">{scope.audience}</TableBodyCell>
                 <TableBodyCell>{scope.restricted ? (scope.allowed_groups.join(', ') || '-') : i18n.t('common.all')}</TableBodyCell>
+                <TableBodyCell class="text-xs">
+                    <div>{i18n.t(scope.link_mode === 'oauth2' ? 'admin.oauth.link_oauth2' : 'admin.oauth.link_bearer')}</div>
+                    {#if scope.linked_at}
+                    <span class="rounded-sm bg-green-100 px-2 py-0.5 font-medium text-green-800">{i18n.t('admin.oauth.linked')}</span>
+                    {:else}
+                    <span class="rounded-sm bg-red-100 px-2 py-0.5 font-medium text-red-800">{i18n.t('admin.oauth.not_linked')}</span>
+                    {/if}
+                    {#if scope.resource_client_id}<div class="mt-1 break-all text-gray-400">{scope.resource_client_id}</div>{/if}
+                </TableBodyCell>
                 <TableBodyCell>{scope.self_registration ? i18n.t('common.yes') : i18n.t('common.no')}</TableBodyCell>
                 <TableBodyCell>
                     <div class="flex gap-1 justify-center">

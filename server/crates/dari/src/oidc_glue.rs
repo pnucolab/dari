@@ -84,6 +84,10 @@ impl IdentityProvider for Identity {
             tracing::warn!("audit log failed: {e}");
         }
     }
+
+    async fn post_json(&self, url: &str, bearer: &str, body: serde_json::Value) -> Result<(u16, serde_json::Value), String> {
+        post_json(&self.0, url, bearer, body).await
+    }
 }
 
 /// Identity for the OAuth client administration on the admin listener: the "session" is an admin
@@ -149,4 +153,30 @@ impl IdentityProvider for AdminIdentity {
             tracing::warn!("admin audit log failed: {e}");
         }
     }
+
+    async fn post_json(&self, url: &str, bearer: &str, body: serde_json::Value) -> Result<(u16, serde_json::Value), String> {
+        post_json(&self.0, url, bearer, body).await
+    }
+}
+
+/// Connecting an API (`dari_oidc::IdentityProvider::post_json`): HTTPS only, no redirects, a small answer.
+async fn post_json(st: &Shared, url: &str, bearer: &str, body: serde_json::Value) -> Result<(u16, serde_json::Value), String> {
+    if !url.starts_with("https://") {
+        return Err(format!("{url}: not https"));
+    }
+    let response = st
+        .http
+        .post(url)
+        .bearer_auth(bearer)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .map_err(|e| format!("{url}: {e}"))?;
+    let status = response.status().as_u16();
+    let bytes = response.bytes().await.map_err(|e| format!("{url}: {e}"))?;
+    if bytes.len() > 64 * 1024 {
+        return Err(format!("{url}: answer too large"));
+    }
+    Ok((status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)))
 }

@@ -48,4 +48,16 @@ pub trait IdentityProvider: Send + Sync + 'static {
 
     /// Append an audit log line for the user (`service` = "SSO").
     fn audit(&self, user_id: i64, content: String) -> impl Future<Output = ()> + Send;
+
+    /// POST `body` as JSON to `url` with `Authorization: Bearer <bearer>` (connecting an API):
+    /// the status and the JSON answer (`Null` if none), or what went wrong.
+    fn post_json(
+        &self,
+        url: &str,
+        bearer: &str,
+        body: serde_json::Value,
+    ) -> impl Future<Output = Result<(u16, serde_json::Value), String>> + Send {
+        let _ = (url, bearer, body);
+        async { Err("outgoing requests are not available".to_string()) }
+    }
 }

@@ -383,5 +383,11 @@
     "accounts.error_groups": "Select the groups.",
     "accounts.remove_group_confirm": "Remove the group admin rights of {{username}}?",
     "section.servers": "Servers",
-    "email.recipients": "Recipient groups"
+    "email.recipients": "Recipient groups",
+    "oauth.link": "Connection",
+    "oauth.link_bearer": "Bearer token",
+    "oauth.link_oauth2": "OAuth2 (introspection)",
+    "oauth.link_token": "Connection token",
+    "oauth.linked": "Connected",
+    "oauth.not_linked": "Not connected"
 }

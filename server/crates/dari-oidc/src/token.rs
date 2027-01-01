@@ -630,12 +630,33 @@ pub async fn introspect<I: IdentityProvider>(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let form = parse_body(&body)?;
+    // an API connected with oauth2: only tokens issued for it
+    let presented = clients::presented_credentials(&headers, &form)?;
+    if let Some(api) = scopes::resource_by_credentials(ctx.pool(), &presented.client_id, presented.secret.as_deref()).await? {
+        if api.linked_at.is_none() {
+            sqlx::query("UPDATE oauth_scopes SET linked_at = now() WHERE id = $1 AND linked_at IS NULL")
+                .bind(api.id)
+                .execute(ctx.pool())
+                .await?;
+        }
+        return introspect_for(&ctx, &form, None, Some(&api)).await;
+    }
     let client = clients::authenticate(ctx.pool(), &headers, &form).await?;
     if client.is_public {
         return Err(
             ApiError::invalid_client(false).desc("introspection requires a confidential client")
         );
     }
+    introspect_for(&ctx, &form, Some(&client), None).await
+}
+
+/// Introspection for the client the token was issued to, or for the API it is for.
+async fn introspect_for<I: IdentityProvider>(
+    ctx: &S<I>,
+    form: &HashMap<String, String>,
+    client: Option<&Client>,
+    api: Option<&scopes::ApiScope>,
+) -> Result<Response, ApiError> {
     let token = form
         .get("token")
         .ok_or_else(|| ApiError::invalid_request("token is required"))?;
@@ -643,7 +664,12 @@ pub async fn introspect<I: IdentityProvider>(
     let Some((row, tclient)) = active_token(ctx.pool(), token).await? else {
         return Ok(inactive());
     };
-    if tclient.id != client.id {
+    if client.is_some_and(|c| tclient.id != c.id) {
+        return Ok(inactive());
+    }
+    if let Some(api) = api
+        && (row.audience.as_deref() != Some(api.audience.as_str()) || !row.scope.split(' ').any(|s| s == api.scope))
+    {
         return Ok(inactive());
     }
     let Some(user) = ctx.identity().user_claims(row.user_id).await else {

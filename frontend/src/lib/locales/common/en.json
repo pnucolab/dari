@@ -148,5 +148,8 @@
     "error.range_overlap": "Overlaps another range.",
     "error.terminal_required": "Admin accounts sign in only from a designated admin terminal.",
     "error.lab_required": "Select the owner group.",
-    "error.servers_required": "Select at least one server."
+    "error.servers_required": "Select at least one server.",
+    "error.link_failed": "Could not connect to the API. Check its URL and connection token.",
+    "error.link_token_required": "Enter the connection token.",
+    "error.invalid_link_mode": "Invalid connection type."
 }
