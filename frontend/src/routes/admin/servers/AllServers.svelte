@@ -295,8 +295,20 @@
     let selectedLab = $derived(editLabPk === '' ? null : labOptions.find(g => Number(g.pk) === Number(editLabPk)) ?? null);
     let nfsIpOutside = $derived(selectedSite !== null && editNfsIp.trim() !== '' && ipInCidr(editNfsIp.trim(), selectedSite.nfs_subnet) === false);
 
-    let computeServers = $derived(servers ? servers.filter(s => s.server_type === 'compute') : null);
-    let desktopServers = $derived(servers ? servers.filter(s => s.server_type === 'desktop') : null);
+    // '' = every server, '-' = shared (no owner group), otherwise a group name
+    let scope = $state('');
+    let scopeGroups = $derived([...new Set((servers ?? [])
+        .filter(s => s.server_type !== 'storage')
+        .flatMap(s => [s.lab_group, ...(s.allowed_groups ?? [])])
+        .filter(Boolean))].sort());
+    /** @param {any} s */
+    function inScope(s) {
+        if (scope === '') return true;
+        if (scope === '-') return !s.lab_group_pk;
+        return s.lab_group === scope || (s.allowed_groups ?? []).includes(scope);
+    }
+    let computeServers = $derived(servers ? servers.filter(s => s.server_type === 'compute' && inScope(s)) : null);
+    let desktopServers = $derived(servers ? servers.filter(s => s.server_type === 'desktop' && inScope(s)) : null);
     let storageServers = $derived(servers ? servers.filter(s => s.server_type === 'storage') : null);
 </script>
 
@@ -419,8 +431,19 @@
     <Alert color={notice.color} dismissable>{notice.text}</Alert>
     {/key}
     {/if}
+    <div class="flex items-center gap-2">
+        <Label for="server-scope" class="whitespace-nowrap">{i18n.t('admin.servers.scope')}</Label>
+        <Select id="server-scope" class="w-56" bind:value={scope}>
+            <option value="">{i18n.t('common.all')}</option>
+            <option value="-">{i18n.t('admin.servers.shared')}</option>
+            {#each scopeGroups as g}
+            <option value={g}>{g}</option>
+            {/each}
+        </Select>
+    </div>
     {@render clientCard('compute', computeServers)}
     {@render clientCard('desktop', desktopServers)}
+    {#if scope === ''}
     <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
         <div class="flex justify-between">
             <h5 class="mb-5 text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{i18n.t('admin.servers.storage')}</h5>
@@ -466,6 +489,7 @@
             </TableBody>
         </Table>
     </Card>
+    {/if}
     <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
         <h5 class="mb-4 text-xl font-bold leading-none text-gray-900 dark:text-white">{i18n.t('admin.servers.alerts')}</h5>
         <form class="flex flex-wrap items-end gap-3" onsubmit={saveAlerts}>

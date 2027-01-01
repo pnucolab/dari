@@ -42,7 +42,7 @@
 
     /** @type {number[]} */
     let selected = $state([]);
-    let allSelected = $derived(!!servers && servers.length > 0 && selected.length === servers.length);
+    let allSelected = $derived(shown.length > 0 && shown.every(s => selected.includes(s.pk)));
 
     onMount(() => {
         refresh();
@@ -95,7 +95,7 @@
         selected = selected.includes(pk) ? selected.filter(p => p !== pk) : [...selected, pk];
     }
     function toggleAll() {
-        selected = allSelected ? [] : (servers ?? []).map(s => s.pk);
+        selected = allSelected ? [] : shown.map(s => s.pk);
     }
     let selectedServers = $derived((servers ?? []).filter(s => selected.includes(s.pk)));
 
@@ -282,6 +282,8 @@
     }
 
     let labName = (pk) => myGroups.find(g => Number(g.pk) === Number(pk))?.name ?? '';
+    let scope = $state('');
+    let shown = $derived((servers ?? []).filter(s => scope === '' || Number(s.lab_group_pk) === Number(scope)));
 </script>
 
 <Modal bind:open={serverModal} size="md" autoclose={false} class="w-full">
@@ -419,6 +421,17 @@
 </Modal>
 
 <div class="grid grid-cols-1 gap-4 p-4 w-full">
+    {#if myGroups.length > 1}
+    <div class="flex items-center gap-2">
+        <Label for="server-scope" class="whitespace-nowrap">{i18n.t('admin.servers.scope')}</Label>
+        <Select id="server-scope" class="w-56" bind:value={scope}>
+            <option value="">{i18n.t('common.all')}</option>
+            {#each myGroups as g}
+            <option value={String(g.pk)}>{g.name}</option>
+            {/each}
+        </Select>
+    </div>
+    {/if}
     {#if wakeNotice}
     {#key wakeNotice}
     <Alert color={wakeNotice.color} dismissable>{wakeNotice.text}</Alert>
@@ -458,7 +471,7 @@
                 {:else if servers.length === 0}
                 <TableBodyRow><TableBodyCell colspan="11" class="text-center">{i18n.t('admin.servers.no_compute')}</TableBodyCell></TableBodyRow>
                 {:else}
-                {#each servers as s (s.pk)}
+                {#each shown as s (s.pk)}
                 <TableBodyRow>
                     <TableBodyCell><input type="checkbox" class="h-4 w-4" checked={selected.includes(s.pk)} onchange={() => toggle(s.pk)} aria-label={s.domainname} /></TableBodyCell>
                     <TableBodyCell class="font-medium text-gray-900">{s.domainname}</TableBodyCell>

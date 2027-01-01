@@ -410,5 +410,6 @@
     "servers.wake_sent": "{name}: {relay}에서 켜기 신호를 보냈습니다.",
     "servers.alerts": "알림",
     "servers.alert_offline": "응답 없음 (분)",
-    "servers.alert_gpu_temp": "GPU 온도 (°C)"
+    "servers.alert_gpu_temp": "GPU 온도 (°C)",
+    "servers.scope": "그룹"
 }

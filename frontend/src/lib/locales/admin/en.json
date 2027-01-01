@@ -410,5 +410,6 @@
     "servers.wake_sent": "{name}: wake signal sent from {relay}.",
     "servers.alerts": "Alerts",
     "servers.alert_offline": "No response (minutes)",
-    "servers.alert_gpu_temp": "GPU temperature (°C)"
+    "servers.alert_gpu_temp": "GPU temperature (°C)",
+    "servers.scope": "Group"
 }
