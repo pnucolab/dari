@@ -11,6 +11,12 @@ NSSWITCH_BACKUP=/etc/nsswitch.conf.dari-backup
 # dari-compute-node (<< 2.3.0) kept its configuration in compute-node.conf
 LEGACY_CONF=/etc/dari/compute-node.conf
 [ -f "$CONF" ] || [ ! -f "$LEGACY_CONF" ] || mv "$LEGACY_CONF" "$CONF"
+# dari-storage-node (<< 3.0) kept its configuration in storage-node.conf; this node was a storage
+# server: its local homes are never moved
+STORAGE_CONF=/etc/dari/storage-node.conf
+was_storage=""
+[ -f "$STORAGE_CONF" ] && was_storage=1
+[ -f "$CONF" ] || [ ! -f "$STORAGE_CONF" ] || mv "$STORAGE_CONF" "$CONF"
 OLD_DEFAULT_MOUNT_OPTIONS="rw,soft,intr,timeo=30"
 DEFAULT_MOUNT_OPTIONS="rw,hard,timeo=600,retrans=2"
 
@@ -71,6 +77,7 @@ case "$1" in
             MOUNT_OPTIONS=$DEFAULT_MOUNT_OPTIONS
         fi
         TLS_GROUPS=$(confval tls_groups)
+        EXPORT_OPTIONS=$(confval export_options)
 
         cat > "$CONF.tmp" <<CONF
 # DARI client configuration (written by the package; dpkg-reconfigure dari-client)
@@ -87,8 +94,9 @@ ldap_uri = ${LDAP_URI}
 # autofs options for NFS mounts (always NFSv4; mounts from another site also get nconnect=4)
 mount_options = ${MOUNT_OPTIONS}
 
-# all-smi API mode port
-allsmi_port = ${ALLSMI_PORT:-9100}
+${EXPORT_OPTIONS:+
+# storage role: NFS export options (root_squash, sec=sys and secure are always enforced)
+export_options = ${EXPORT_OPTIONS}}
 CONF
         chmod 644 "$CONF.tmp"
         mv "$CONF.tmp" "$CONF"
@@ -110,7 +118,13 @@ CONF
         # /home is a plain local directory (not autofs, NFS or another mount), and only by rename
         # on the same file system: a home that is a mount point or on another file system (an
         # automounted NFS home) is never touched, so no data is ever copied or deleted.
-        if [ -d /home ] && [ ! -L /home ] && [ ! -d /home.local ] && ! mountpoint -q /home \
+        # never on a storage server, nor where /home (or below) is exported over NFS
+        exports_home=""
+        if grep -hsE '^[[:space:]]*"?/home(/|[[:space:]"]|$)' /etc/exports /etc/exports.d/*.exports >/dev/null 2>&1; then
+            exports_home=1
+        fi
+        if [ -z "$was_storage" ] && [ -z "$exports_home" ] && [ ! -s /etc/exports.d/dari.exports ] \
+            && [ -d /home ] && [ ! -L /home ] && [ ! -d /home.local ] && ! mountpoint -q /home \
             && [ "$(findmnt -n -o FSTYPE -T /home 2>/dev/null)" != autofs ]; then
             home_dev=$(stat -c %d /home)
             [ "$(stat -c %d /)" = "$home_dev" ] || home_dev=""   # /home must be on the root fs
@@ -141,6 +155,10 @@ CONF
 
         mkdir -p /var/lib/dari
         chmod 755 /var/lib/dari
+        # a former dari-storage-node: keep its NFS server even when nothing depends on it any more
+        if [ -n "$was_storage" ] || [ -s /etc/exports.d/dari.exports ]; then
+            apt-mark manual nfs-kernel-server >/dev/null 2>&1 || true
+        fi
 
         # login records (PAM session hook); keeps the other profiles as they are
         if command -v pam-auth-update >/dev/null 2>&1; then

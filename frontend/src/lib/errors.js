@@ -42,6 +42,7 @@ const KNOWN = [
     'invalid_scratch_dir',
     'invalid_purge_days',
     'no_wake_info',
+    'storage_in_use',
     'no_wake_relay',
     'invalid_offline_minutes',
     'invalid_gpu_temp',

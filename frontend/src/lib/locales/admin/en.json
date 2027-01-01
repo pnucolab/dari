@@ -411,5 +411,9 @@
     "servers.alerts": "Alerts",
     "servers.alert_offline": "No response (minutes)",
     "servers.alert_gpu_temp": "GPU temperature (°C)",
-    "servers.scope": "Group"
+    "servers.scope": "Group",
+    "servers.storage_role": "Storage (NFS exports)",
+    "servers.storage_badge": "Storage",
+    "servers.access": "Access",
+    "servers.access_groups": "Groups that may log in"
 }

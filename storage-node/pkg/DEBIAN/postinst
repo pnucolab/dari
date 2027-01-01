@@ -1,128 +1,13 @@
 #!/bin/bash
 set -e
-PKG_NAME=dari-storage-node
-export LC_ALL=C  # byte-wise regex ranges (validation)
-
-. /usr/share/debconf/confmodule
-
-CONF=/etc/dari/storage-node.conf
-KEY_FILE=/etc/dari/api-key
-NSSWITCH_BACKUP=/etc/nsswitch.conf.dari-backup
-OLD_EXPORTS_BACKUP=/etc/exports.dari-backup
-DEFAULT_EXPORT_OPTIONS="rw,sync,no_subtree_check,root_squash,sec=sys,secure"
-
-confval() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONF" 2>/dev/null | tail -n 1; }
-
 case "$1" in
     configure)
-        # libldap without post-quantum TLS (OpenSSL < 3.5, GnuTLS): node-sync uses dari-ldap-relay
-
-        db_get dari-storage-node/api_url; API_URL="$RET"
-        db_get dari-storage-node/api_key; API_KEY="$RET"
-        db_set dari-storage-node/api_key ""
-
-        mkdir -p /etc/dari /var/lib/dari
-        chmod 755 /etc/dari /var/lib/dari
-
-        # 2.1.x ran a node-level WireGuard overlay (interface "dari", wg-quick@dari) with an
-        # nftables guard; since 2.2.0 the site satellites carry NFS between buildings
-        if [ -e /etc/wireguard/dari.conf ] || [ -e /etc/wireguard/dari.key ] || [ -e /etc/dari/guard.nft ] \
-                || grep -q wireguard <<< "$(ip -d link show dari 2>/dev/null)"; then
-            systemctl disable --now wg-quick@dari.service >/dev/null 2>&1 || true
-            if grep -q wireguard <<< "$(ip -d link show dari 2>/dev/null)"; then
-                ip link delete dari 2>/dev/null || true
-            fi
-            rm -f /etc/wireguard/dari.conf /etc/wireguard/dari.key /etc/dari/guard.nft /run/dari/wg-peers
-            echo "dari-storage-node: removed the node-level WireGuard interface of 2.1.x (NFS between buildings now goes through the site satellites)"
-        fi
-        if command -v nft >/dev/null 2>&1; then nft delete table inet dari_guard 2>/dev/null || true; fi
-        rm -f /etc/systemd/system/sysinit.target.wants/dari-storage-guard.service
-
-        # 1.x kept the API key in the (world-readable) config file
-        if [ -z "$API_KEY" ] && [ ! -s "$KEY_FILE" ]; then
-            API_KEY=$(confval api_key)
-        fi
-        if [ -n "$API_KEY" ]; then
-            if ! [[ "$API_KEY" =~ ^[A-Za-z0-9._~+/=-]{16,256}$ ]]; then
-                echo "dari-storage-node: the API key contains invalid characters" >&2
-                exit 1
-            fi
-            (umask 077 && printf '%s\n' "$API_KEY" > "$KEY_FILE")
-        fi
-        [ -f "$KEY_FILE" ] && chmod 600 "$KEY_FILE"
-
-        EXPORT_OPTIONS=$(confval export_options)
-        # earlier defaults (the sync script enforces root_squash, sec=sys and secure anyway)
-        case "$EXPORT_OPTIONS" in
-            ""|"rw,sync,no_subtree_check,sec=sys"|"rw,sync,no_subtree_check,root_squash,sec=sys")
-                EXPORT_OPTIONS=$DEFAULT_EXPORT_OPTIONS ;;
-        esac
-        TLS_GROUPS=$(confval tls_groups)
-        LDAP_URI=$(confval ldap_uri)
-
-        cat > "$CONF.tmp" <<CONF
-# DARI storage node configuration (written by the package; dpkg-reconfigure dari-storage-node)
-# The API key is kept in /etc/dari/api-key (0600).
-
-# DARI API (HTTPS, TLS 1.3 with ML-KEM key exchange only)
-api_url = ${API_URL}
-${TLS_GROUPS:+tls_groups = ${TLS_GROUPS}}
-
-# ldaps:// URI(s) of the LDAP servers, space-separated, tried in order; empty = the URIs announced
-# by DARI (this building's satellite replica first, then the central DARI LDAP)
-ldap_uri = ${LDAP_URI}
-
-# NFS export options (root_squash, sec=sys and secure are always enforced; clients are the
-# compute nodes' NFS addresses, in this site and, routed through the satellites, in other sites)
-export_options = ${EXPORT_OPTIONS}
-CONF
-        chmod 644 "$CONF.tmp"
-        mv "$CONF.tmp" "$CONF"
-
-        # nsswitch: DARI users and groups from LDAP (mountd --manage-gids, file ownership)
-        [ -f "$NSSWITCH_BACKUP" ] || cp /etc/nsswitch.conf "$NSSWITCH_BACKUP"
-        sed -i -E '/^(passwd|group):/{/[[:space:]]ldap([[:space:]]|$)/!s/[[:space:]]*$/ ldap/}' /etc/nsswitch.conf
-
-        # 1.x rewrote /etc/exports; give it back and use /etc/exports.d/dari.exports instead
-        if head -n 1 /etc/exports 2>/dev/null | grep -q '^# Managed by dari-storage-node'; then
-            if [ -f "$OLD_EXPORTS_BACKUP" ]; then
-                cp "$OLD_EXPORTS_BACKUP" /etc/exports
-            else
-                : > /etc/exports
-            fi
-        fi
-        rm -f "$OLD_EXPORTS_BACKUP"
-        mkdir -p /etc/exports.d
-
-        systemctl enable nfs-kernel-server >/dev/null 2>&1 || true
-        # login records (PAM session hook); keeps the other profiles as they are
-        if command -v pam-auth-update >/dev/null 2>&1; then
-            pam-auth-update --package --enable dari-login || echo "$PKG_NAME: could not enable the dari-login PAM profile (run: pam-auth-update --enable dari-login)" >&2
-        fi
-        install -d -m 700 /var/spool/dari/logins
+        # the units of dari-storage-node << 3.0 are gone; dari-client's node-sync does the storage sync
+        systemctl disable --now dari-storage-update.timer >/dev/null 2>&1 || true
+        systemctl stop dari-storage-update.service >/dev/null 2>&1 || true
         systemctl daemon-reload 2>/dev/null || true
-        systemctl enable dari-storage-update.timer dari-node-ops.service >/dev/null 2>&1 || true
-        systemctl start dari-storage-update.timer 2>/dev/null || true
-        systemctl enable dari-allsmi.service dari-stats.service >/dev/null 2>&1 || true
-        systemctl restart dari-allsmi.service 2>/dev/null || true
-        systemctl restart dari-stats.service 2>/dev/null || true
-        # a running relay keeps the old dari-node binary until restarted
-        systemctl try-restart dari-ldap-relay.service 2>/dev/null || true
-
-        if [ -n "$API_URL" ] && [ -s "$KEY_FILE" ]; then
-            if ! /usr/lib/dari/storage/node-sync; then
-                echo "dari-storage-node: initial synchronisation failed; see 'journalctl -t dari-storage'." >&2
-                echo "dari-storage-node: the timer retries every minute." >&2
-            fi
-        fi
-        exportfs -ra 2>/dev/null || true
-        systemctl restart nslcd 2>/dev/null || true
-        systemctl restart dari-node-ops.service 2>/dev/null || true
-
-        echo ""
-        echo "dari-storage-node configured. To reconfigure: sudo dpkg-reconfigure dari-storage-node"
-        echo ""
+        systemctl reset-failed dari-storage-update.service dari-storage-update.timer >/dev/null 2>&1 || true
+        apt-mark manual nfs-kernel-server >/dev/null 2>&1 || true
         ;;
 esac
-
 exit 0

@@ -7,6 +7,7 @@
 #  - local scratch directory (root:root 1777) and its purge settings
 #  - static routes to the other sites' NFS subnets via this building's satellite (proto 222)
 #  - autofs maps for /home and the NFS shares assigned to this node's groups (always nfs_ip)
+#  - storage role (storage servers, or any node DARI marks as storage): storage-sync
 # When DARI is unreachable nothing is torn down: nslcd, sudo, scratch and the autofs maps stay as
 # they are, and the last good routes are re-applied.
 # Options: --repin-ca (replace the pinned LDAP CA with the one from DARI),
@@ -57,6 +58,19 @@ login_upload || true
 
 # --- routes to the other sites ------------------------------------------------------------------
 routes_apply "$CFG"
+
+wol_sync || true
+
+# --- storage role: NFS exports of the DARI shares and homes on this node -------------------------
+if [ "$(jq -r '.storage // false' <<< "$CFG")" = true ]; then
+    /usr/lib/dari/client/storage-sync || rc=1
+elif [ -s /etc/exports.d/dari.exports ]; then
+    log "storage role removed in DARI; /etc/exports.d/dari.exports is left as it is"
+fi
+# a storage server only: nothing below (sudo, scratch, autofs, mount reports)
+if [ "$(jq -r 'if has("compute") then .compute else true end' <<< "$CFG")" != true ]; then
+    exit "$rc"
+fi
 
 # --- login shells: warn about DARI users whose shell is not installed (they could not log in) --
 shells_check() {
@@ -253,8 +267,6 @@ if [ "$changed" = 1 ]; then
     systemctl reload autofs 2>/dev/null || systemctl restart autofs 2>/dev/null || true
     log "autofs maps updated (${#wanted[@]} NFS share(s))"
 fi
-
-wol_sync || true
 
 # --- report the NFS mounts this node has itself (fstab, autofs maps not by DARI), every 10 min --
 stamp=/var/lib/dari/mounts.stamp

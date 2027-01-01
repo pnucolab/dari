@@ -411,5 +411,9 @@
     "servers.alerts": "알림",
     "servers.alert_offline": "응답 없음 (분)",
     "servers.alert_gpu_temp": "GPU 온도 (°C)",
-    "servers.scope": "그룹"
+    "servers.scope": "그룹",
+    "servers.storage_role": "스토리지 (NFS 내보내기)",
+    "servers.storage_badge": "스토리지",
+    "servers.access": "접근 권한",
+    "servers.access_groups": "로그인할 수 있는 그룹"
 }

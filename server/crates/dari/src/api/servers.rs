@@ -65,6 +65,7 @@ pub struct ServerOut {
     home_removal_days: i32,
     stats_igpu: bool,
     wakeable: bool,
+    storage: bool,
 }
 
 #[derive(FromRow)]
@@ -86,6 +87,7 @@ struct AdminServerRow {
     home_removal_days: i32,
     stats_igpu: bool,
     wakeable: bool,
+    storage: bool,
 }
 
 pub async fn servers(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Vec<ServerOut>>> {
@@ -100,7 +102,7 @@ async fn list_servers(st: &Shared, labs: Option<&[i64]>) -> ApiResult<Json<Vec<S
         "SELECT v.id, v.domainname, v.ip, v.port, v.visible, v.server_type, v.ldap_bind_set,
                 v.site_id, s.name AS site_name, v.nfs_ip, v.lab_group_id, g.name AS lab_group, v.scratch_dir,
                 v.scratch_purge_days, v.home_removal_days, v.stats_igpu,
-                COALESCE(jsonb_array_length(v.nic->'macs') > 0, false) AS wakeable
+                COALESCE(jsonb_array_length(v.nic->'macs') > 0, false) AS wakeable, v.storage
          FROM servers v LEFT JOIN sites s ON s.id = v.site_id LEFT JOIN linux_groups g ON g.id = v.lab_group_id
          WHERE $1::bigint[] IS NULL OR v.lab_group_id = ANY($1)
          ORDER BY v.id",
@@ -130,6 +132,7 @@ async fn list_servers(st: &Shared, labs: Option<&[i64]>) -> ApiResult<Json<Vec<S
                 home_removal_days: r.home_removal_days,
                 stats_igpu: r.stats_igpu,
                 wakeable: r.wakeable,
+                storage: r.storage,
             })
             .collect(),
     ))
@@ -242,6 +245,41 @@ async fn wake(st: &Shared, pk: i64, requested_by: Option<i64>) -> ApiResult<Json
     crate::nodeops::insert(&mut tx, relay_id, "wol.send", &payload, requested_by, None).await?;
     tx.commit().await?;
     Ok(Json(json!({ "success": true, "relay": relay_name })))
+}
+
+#[derive(Deserialize)]
+pub struct AccessP {
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    pk: Option<i64>,
+    #[serde(default, deserialize_with = "lenient::opt_csv")]
+    allowed_groups: Option<Vec<String>>,
+}
+
+/// `POST /api/server/access`: the groups that may log in to a server.
+pub async fn server_access(State(st): State<Shared>, a: Admin, Params(p): Params<AccessP>) -> ApiResult<Json<Value>> {
+    let pk = p.pk.ok_or_else(|| ApiError::bad("missing_pk"))?;
+    let mut tx = st.pool.begin().await?;
+    let name: Option<String> = sqlx::query_scalar("SELECT domainname FROM servers WHERE id = $1").bind(pk).fetch_optional(&mut *tx).await?;
+    let name = name.ok_or_else(ApiError::not_found)?;
+    let names = p.allowed_groups.unwrap_or_default();
+    let gids = group_ids(&mut tx, &names).await?;
+    sqlx::query("DELETE FROM server_allowed_groups WHERE server_id = $1").bind(pk).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO server_allowed_groups (server_id, group_id) SELECT $1, unnest($2::bigint[])")
+        .bind(pk)
+        .bind(&gids)
+        .execute(&mut *tx)
+        .await?;
+    // an owner lab that may no longer log in is dropped (as when editing the server)
+    sqlx::query("UPDATE servers SET lab_group_id = NULL WHERE id = $1 AND lab_group_id IS NOT NULL AND NOT (lab_group_id = ANY($2))")
+        .bind(pk)
+        .bind(&gids)
+        .execute(&mut *tx)
+        .await?;
+    jobs::regen_acl(&mut *tx).await?;
+    jobs::policy_sync(&mut *tx).await?;
+    tx.commit().await?;
+    tracing::info!(server = name, groups = ?names, admin = a.0.username, "server access groups set");
+    Ok(success())
 }
 
 pub async fn wake_server(State(st): State<Shared>, _a: Admin, Params(p): Params<WakeP>) -> ApiResult<Json<Value>> {
@@ -364,6 +402,9 @@ pub struct ServerP {
     /// advanced: count integrated GPUs in the stats (missing = unchanged)
     #[serde(default, deserialize_with = "lenient::opt_bool")]
     stats_igpu: Option<bool>,
+    /// compute / desktop: also exports NFS shares (admins only; missing = unchanged)
+    #[serde(default, deserialize_with = "lenient::opt_bool")]
+    storage: Option<bool>,
 }
 
 async fn group_ids(conn: &mut PgConnection, names: &[String]) -> ApiResult<Vec<i64>> {
@@ -556,6 +597,25 @@ async fn save(st: &Shared, actor: &str, p: ServerP) -> ApiResult<Json<Value>> {
     .execute(&mut *tx)
     .await?;
     sqlx::query("UPDATE servers SET gpu_seen = NULL, alerts = alerts - 'gpu_missing' WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    let storage = if server_type == "storage" { Some(true) } else { p.storage };
+    if let Some(storage) = storage {
+        if !storage {
+            // not while shares or the home directories are served from it
+            let in_use: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM servers s JOIN nfs_shares n
+                     ON host(n.server_ip) = host(s.ip) OR host(n.server_ip) = host(s.nfs_ip) WHERE s.id = $1 AND s.storage)
+                 OR EXISTS (SELECT 1 FROM settings WHERE key = $2 AND value = $1::text)",
+            )
+            .bind(id)
+            .bind(topology::SETTING_HOME_SERVER)
+            .fetch_one(&mut *tx)
+            .await?;
+            if in_use {
+                return Err(ApiError::bad("storage_in_use"));
+            }
+        }
+        sqlx::query("UPDATE servers SET storage = $2 WHERE id = $1").bind(id).bind(storage).execute(&mut *tx).await?;
+    }
     if let Some(igpu) = p.stats_igpu {
         sqlx::query("UPDATE servers SET stats_igpu = $2 WHERE id = $1").bind(id).bind(igpu).execute(&mut *tx).await?;
     }
@@ -669,6 +729,7 @@ pub async fn lab_servers_stats(State(st): State<Shared>, Authed(s): Authed) -> A
 /// the user's groups that an admin set are kept; site, NFS address and home removal stay as the
 /// admins set them.
 pub async fn lab_save_server(State(st): State<Shared>, Authed(s): Authed, Params(mut p): Params<ServerP>) -> ApiResult<Json<Value>> {
+    p.storage = None;
     let mut conn = st.pool.acquire().await?;
     let mine = my_groups(&mut conn, &s.user).await?;
     let server_type = p.server_type.clone().unwrap_or_else(|| "compute".into());
@@ -1012,7 +1073,7 @@ pub async fn set_home_server(State(st): State<Shared>, _a: Superuser, Params(p):
         Some(Some(share)) => {
             // the share's address must be a storage server's
             let ok: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM nfs_shares n JOIN servers s ON s.server_type = 'storage'
+                "SELECT EXISTS (SELECT 1 FROM nfs_shares n JOIN servers s ON s.storage
                    AND (host(s.ip) = host(n.server_ip) OR host(s.nfs_ip) = host(n.server_ip)) WHERE n.id = $1)",
             )
             .bind(share)
@@ -1069,7 +1130,7 @@ async fn legacy_home(tx: &mut PgConnection, p: &HomeP) -> ApiResult<()> {
             sqlx::query("DELETE FROM settings WHERE key = $1").bind(topology::SETTING_HOME_SERVER).execute(&mut *tx).await?;
         }
         Some(pk) => {
-            let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM servers WHERE id = $1 AND server_type = 'storage')")
+            let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM servers WHERE id = $1 AND storage)")
                 .bind(pk)
                 .fetch_one(&mut *tx)
                 .await?;
@@ -1190,6 +1251,24 @@ pub async fn node_config(State(st): State<Shared>, headers: HeaderMap) -> ApiRes
         None => Value::Null,
     };
     let owner = owner_lab(&mut conn, &srv).await?;
+    // storage role: every user is visible, so logins are limited to the access groups (none = no
+    // DARI user); other nodes only see the users they may log in with
+    let login_users: Option<Vec<String>> = if srv.is_storage() {
+        let gids: Vec<i64> = group_ids.clone();
+        Some(
+            sqlx::query_scalar(
+                "SELECT DISTINCT l.username FROM linux_accounts l JOIN users u ON u.id = l.user_id
+                 WHERE u.is_active AND (l.group_id = ANY($1)
+                     OR l.username IN (SELECT username FROM linux_group_members WHERE group_id = ANY($1)))
+                 ORDER BY 1",
+            )
+            .bind(&gids)
+            .fetch_all(&mut *conn)
+            .await?,
+        )
+    } else {
+        None
+    };
     let ca = tokio::fs::read_to_string(&st.cfg.ldap_ca_file).await.unwrap_or_else(|e| {
         tracing::warn!("cannot read LDAP CA file {}: {e}", st.cfg.ldap_ca_file.display());
         String::new()
@@ -1216,6 +1295,9 @@ pub async fn node_config(State(st): State<Shared>, headers: HeaderMap) -> ApiRes
         "routes": view.routes,
         "site": site,
         "server_type": srv.server_type,
+        "compute": srv.is_compute(),
+        "storage": srv.is_storage(),
+        "login_users": login_users,
     });
     if srv.is_compute() {
         out["owner_lab"] = owner;
@@ -1385,7 +1467,7 @@ pub async fn mount_reports(State(st): State<Shared>, _a: Admin) -> ApiResult<Jso
     .fetch_all(&st.pool)
     .await?;
     let storages: Vec<(i64, String, IpNet, Option<IpNet>)> =
-        sqlx::query_as("SELECT id, domainname, ip, nfs_ip FROM servers WHERE server_type = 'storage'").fetch_all(&st.pool).await?;
+        sqlx::query_as("SELECT id, domainname, ip, nfs_ip FROM servers WHERE storage").fetch_all(&st.pool).await?;
     let shares: Vec<(String, String)> = sqlx::query_as("SELECT mount_point, name FROM nfs_shares").fetch_all(&st.pool).await?;
     let mut out = Vec::new();
     for (id, name, report, at) in rows {
@@ -1450,7 +1532,7 @@ pub struct ExportsQ {
 pub async fn storage_exports(State(st): State<Shared>, _a: Admin, Params(q): Params<ExportsQ>) -> ApiResult<Json<Value>> {
     let pk = q.pk.ok_or_else(|| ApiError::bad("pk_required"))?;
     let row: Option<(Vec<String>,)> =
-        sqlx::query_as("SELECT export_candidates FROM servers WHERE id = $1 AND server_type = 'storage'").bind(pk).fetch_optional(&st.pool).await?;
+        sqlx::query_as("SELECT export_candidates FROM servers WHERE id = $1 AND storage").bind(pk).fetch_optional(&st.pool).await?;
     let Some((mut paths,)) = row else {
         return Err(ApiError::status(axum::http::StatusCode::NOT_FOUND, "storage_server_not_found"));
     };

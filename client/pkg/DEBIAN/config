@@ -6,6 +6,8 @@ export LC_ALL=C  # byte-wise regex ranges (validation)
 CONF=/etc/dari/client.conf
 # Pre-fill from an existing configuration (dari-compute-node << 2.3.0: compute-node.conf)
 [ -f "$CONF" ] || CONF=/etc/dari/compute-node.conf
+# ... or of the storage node package (dari-storage-node << 3.0: storage-node.conf)
+[ -f "$CONF" ] || CONF=/etc/dari/storage-node.conf
 if [ -f "$CONF" ]; then
     url=$(sed -n 's/^[[:space:]]*api_url[[:space:]]*=[[:space:]]*//p' "$CONF" | tail -n 1)
     [ -n "$url" ] && db_set dari-client/api_url "$url"

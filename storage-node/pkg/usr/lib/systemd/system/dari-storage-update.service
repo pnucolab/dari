@@ -1,8 +1,0 @@
-[Unit]
-Description=DARI storage node synchronisation (LDAP, routes, NFS exports)
-After=network-online.target nfs-server.service
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/lib/dari/storage/node-sync

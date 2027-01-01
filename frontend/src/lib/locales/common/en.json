@@ -159,5 +159,6 @@
     "error.no_wake_info": "No network details for this computer yet.",
     "error.no_wake_relay": "No running DARI node on the same network.",
     "error.invalid_offline_minutes": "No-response time must be 0 or 3-10080 minutes.",
-    "error.invalid_gpu_temp": "GPU temperature must be 0 or 40-120°C."
+    "error.invalid_gpu_temp": "GPU temperature must be 0 or 40-120°C.",
+    "error.storage_in_use": "Shares or the home directories are on this server: the storage role cannot be turned off."
 }

@@ -74,7 +74,7 @@ pub async fn insert(
 pub async fn enqueue_home(conn: &mut PgConnection, op: HomeOp) -> sqlx::Result<()> {
     let (home_server, home_root) = topology::home_setting(&mut *conn).await?;
     let server = match home_server {
-        Some(id) => sqlx::query_scalar::<_, i64>("SELECT id FROM servers WHERE id = $1 AND server_type = 'storage'")
+        Some(id) => sqlx::query_scalar::<_, i64>("SELECT id FROM servers WHERE id = $1 AND storage")
             .bind(id)
             .fetch_optional(&mut *conn)
             .await?,

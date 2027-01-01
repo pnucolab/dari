@@ -433,6 +433,24 @@ filter group (&(objectClass=posixGroup)(gidNumber>=70000))
 pagesize 500
 # deactivated (ppolicy-locked) accounts cannot log in
 pam_authc_ppolicy yes"
+    # storage role: every DARI user is visible here; only the server's access groups may log in
+    # (DARI sends their members; none = no DARI login). Local accounts are not affected.
+    if [ "$(jq -r '.login_users | type' <<< "$cfg" 2>/dev/null)" = array ]; then
+        local lu authz=""
+        while read -r lu; do
+            [ -n "$lu" ] || continue
+            valid_username "$lu" || { log "login_users: invalid user name skipped"; continue; }
+            authz+="(uid=$lu)"
+        done < <(jq -r '.login_users[]? | strings' <<< "$cfg")
+        if [ -n "$authz" ]; then
+            authz="(&(objectClass=posixAccount)(uid=\$username)(|$authz))"
+        else
+            authz="(&(objectClass=posixAccount)(uid=\$username)(!(objectClass=posixAccount)))"
+        fi
+        nslcd+="
+# only the access groups of this server may log in (set in DARI)
+pam_authz_search $authz"
+    fi
     relay_service "$relay_changed"
     if write_if_changed "$NSLCD_CONF" 600 "$nslcd"; then
         chown root:root "$NSLCD_CONF"

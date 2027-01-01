@@ -213,7 +213,7 @@ impl Agent {
         };
         let Some(server) = home_server else { return Ok(()) };
         let days: Option<(i32, String)> =
-            sqlx::query_as("SELECT home_removal_days, domainname FROM servers WHERE id = $1 AND server_type = 'storage'")
+            sqlx::query_as("SELECT home_removal_days, domainname FROM servers WHERE id = $1 AND storage")
                 .bind(server)
                 .fetch_optional(&self.pool)
                 .await?;

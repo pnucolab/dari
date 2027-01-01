@@ -1,26 +1,18 @@
 #!/bin/bash
-# dari-storage-node: synchronise this storage node with DARI (run by dari-storage-update.timer
-# every minute and by the package's postinst).
-#  - LDAP (nslcd + libnss-ldapd): users and groups for mountd --manage-gids and nfssudo/ownership;
-#    this site's replica first, then central (failover), pinned CA bundle
-#  - static routes to the other sites' NFS subnets via this building's satellite (proto 222)
-#  - NFS exports: each share to exactly the compute nodes that may mount it, each DARI home to
-#    exactly the compute nodes its user may log in to (always their nfs_ip; clients in other
-#    sites reach this server routed, without NAT, through the satellites); sec=sys, root_squash,
-#    secure
-# When DARI is unreachable nothing is torn down: nslcd and the exports stay as they are, and the
-# last good routes are re-applied.
-# Options: --repin-ca (replace the pinned LDAP CA with the one from DARI),
-#          --rotate-ldap-credential (request a new per-node LDAP password)
+# dari-client, storage role: NFS exports of the DARI shares and homes on this node (run by node-sync
+# when DARI lists the node as storage: storage servers, and compute / desktop servers that also
+# export shares). Formerly the dari-storage-node package; exports, mountd and the home root keep
+# their paths and contents.
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
-# the validation regexes ([!-~], [a-z] …) must not follow the locale ('[!-~]' matches no letter in en_US.UTF-8)
 export LC_ALL=C
 ROLE=storage  # used by common.sh
-export ROLE
-CONF=/etc/dari/storage-node.conf
-# shellcheck source=../../../../../../client/pkg/usr/lib/dari/client/common.sh
-. /usr/lib/dari/storage/common.sh
+PKG=dari-client
+LOG_TAG=dari-client
+export ROLE PKG LOG_TAG
+CONF=/etc/dari/client.conf
+# shellcheck source=common.sh
+. /usr/lib/dari/client/common.sh
 
 EXPORTS=/etc/exports.d/dari.exports
 NFS_CONF_D=/etc/nfs.conf.d/dari.conf
@@ -28,30 +20,21 @@ HOME_ROOT_FILE=/var/lib/dari/home-root   # read by dari-node ops (home.* and rm 
 FORCED_EXPORT_OPTIONS="root_squash,sec=sys,secure"
 DEFAULT_EXPORT_OPTIONS="rw,sync,no_subtree_check,$FORCED_EXPORT_OPTIONS"
 
-repin_ca=0 rotate=0
-for arg in "$@"; do
-    case "$arg" in
-        --repin-ca) repin_ca=1 ;;
-        --rotate-ldap-credential) rotate=1 ;;
-        *) die "unknown option $arg" ;;
-    esac
-done
+exec 8>/run/dari-storage-sync.lock
+flock -n 8 || exit 0
 
-exec 9>/run/dari-storage-sync.lock
-flock -n 9 || exit 0
-
-load_api || exit 0          # not configured yet
-
-# --- LDAP (all DARI users and groups >= 70000 are visible to storage nodes) --------------------
+load_api || exit 0
 rc=0
-if NODE_CFG=$(node_config); then
-    ldap_sync "$NODE_CFG" "$repin_ca" "$rotate" || rc=1
-    login_upload || true
-    routes_apply "$NODE_CFG"
-else
-    log "node config unavailable; LDAP configuration unchanged, last good routes kept"
-    routes_apply ""
-    rc=1
+
+# the NFS server, installed the first time this node gets the storage role (kept: apt-mark manual)
+if ! dpkg-query -W -f='${Status}' nfs-kernel-server 2>/dev/null | grep -q 'install ok installed'; then
+    log "storage role: installing nfs-kernel-server"
+    if ! DEBIAN_FRONTEND=noninteractive timeout 900 apt-get install -y -q nfs-kernel-server >/dev/null 2>&1; then
+        log "storage role: could not install nfs-kernel-server; exports not applied"
+        exit 1
+    fi
+    apt-mark manual nfs-kernel-server >/dev/null 2>&1 || true
+    systemctl enable --now nfs-kernel-server >/dev/null 2>&1 || true
 fi
 
 if ! CFG=$(api_json GET /storage/config) || ! jq -e '(.exports | type) == "array"' >/dev/null 2>&1 <<< "$CFG"; then
@@ -140,8 +123,6 @@ if write_if_changed "$EXPORTS" 644 "$content"; then
     exportfs -ra || log "exportfs -ra failed"
     log "NFS exports updated ($count export(s))"
 fi
-wol_sync || true
-
 # --- exportable directories for the admin page: file system mount points and their first-level
 # directories (every 10 minutes) -------------------------------------------------------------------
 stamp=/var/lib/dari/export-candidates.stamp

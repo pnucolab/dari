@@ -37,10 +37,10 @@ pub async fn replica_acls(pool: &PgPool, base: &str, site_id: i64) -> anyhow::Re
 /// Nodes with their visibility. `site`: only the servers of that site with an NFS address, which
 /// then replaces the public address in `peername.ip`.
 pub async fn acl_servers(pool: &PgPool, site: Option<i64>) -> anyhow::Result<Vec<AclServer>> {
-    let servers: Vec<(i64, IpNet)> = match site {
-        None => sqlx::query_as("SELECT id, ip FROM servers ORDER BY id").fetch_all(pool).await?,
+    let servers: Vec<(i64, IpNet, bool)> = match site {
+        None => sqlx::query_as("SELECT id, ip, storage FROM servers ORDER BY id").fetch_all(pool).await?,
         Some(s) => {
-            sqlx::query_as("SELECT id, nfs_ip FROM servers WHERE site_id = $1 AND nfs_ip IS NOT NULL ORDER BY id")
+            sqlx::query_as("SELECT id, nfs_ip, storage FROM servers WHERE site_id = $1 AND nfs_ip IS NOT NULL ORDER BY id")
                 .bind(s)
                 .fetch_all(pool)
                 .await?
@@ -82,9 +82,11 @@ pub async fn acl_servers(pool: &PgPool, site: Option<i64>) -> anyhow::Result<Vec
     }
     let acl_servers: Vec<AclServer> = servers
         .into_iter()
-        .map(|(id, ip)| {
+        .map(|(id, ip, storage)| {
             let ip: IpAddr = ip.addr();
-            let restricted = groups_by_server.get(&id).map(|gs| {
+            // a node with the storage role sees every user (the owners of the files it serves); who
+            // may log in there is limited on the node itself (node config `login_users`)
+            let restricted = groups_by_server.get(&id).filter(|_| !storage).map(|gs| {
                 let mut users: Vec<String> =
                     gs.iter().flat_map(|(g, _)| members_by_group.get(g).cloned().unwrap_or_default()).collect();
                 users.extend(inactive.iter().cloned());

@@ -396,3 +396,19 @@ reporting (desktops may be switched off), when a report has fewer dedicated GPUs
 (a driver that no longer loads), and when a GPU reaches the temperature limit; once more when it
 clears. The limits are on the Servers page (0 turns an alert off). Editing a server forgets the
 GPU count it learnt.
+
+### Storage role
+
+dari-client also serves storage nodes (formerly the dari-storage-node package): when DARI lists
+the node as storage (server type *storage*, or the storage option of a compute / desktop server),
+node-sync runs `/usr/lib/dari/client/storage-sync`, which installs `nfs-kernel-server` if needed
+and keeps `/etc/exports.d/dari.exports` (the DARI shares and homes), `/etc/nfs.conf.d/dari.conf`
+(mountd `manage-gids`) and the home root, and reports export candidates for the admin page. A
+storage server skips the compute parts (sudo, scratch, autofs). `export_options` in
+`/etc/dari/client.conf` sets the export options (root_squash, sec=sys and secure are enforced).
+Installing the transitional `dari-storage-node` 3.0.0 moves a 2.x storage node over, keeping its
+configuration, API key and exports; its local homes are never moved.
+
+Every DARI user is visible on a storage node (the owners of the files it serves); only the
+server's access groups (Servers page, access button) may log in there (nslcd
+`pam_authz_search`; none = no DARI login, local accounts unaffected).

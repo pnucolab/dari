@@ -61,6 +61,7 @@ pub fn public_router(state: Shared) -> Router {
         .route("/node/stats", post(servers::node_stats))
         .route("/node/nic", post(servers::node_nic))
         .route("/server/wake", post(servers::wake_server))
+        .route("/server/access", post(servers::server_access))
         .route("/lab/server/wake", post(servers::lab_wake_server))
         .route("/alert-settings", get(crate::alerts::get_settings).post(crate::alerts::set_settings))
         .route("/storage/config", get(servers::storage_config))

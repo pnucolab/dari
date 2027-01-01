@@ -103,18 +103,20 @@ pub fn run_home(kind: &str, payload: &Value, local_home_root: Option<String>) ->
 pub async fn execute(role: Role, kind: &str, payload: Value) -> (bool, Value) {
     let kind_owned = kind.to_string();
     match role {
-        Role::Storage if kind.starts_with("nfs.") => tokio::task::spawn_blocking(move || {
+        // one client package serves every role: DARI queues only the ops of the node's roles, and
+        // nfs / home ops act only below this node's DARI exports and home root
+        _ if kind.starts_with("nfs.") => tokio::task::spawn_blocking(move || {
             let exports = std::fs::read_to_string(config::EXPORTS_FILE).unwrap_or_default();
             run_nfs(&kind_owned, &payload, &exports, config::local_home_root())
         })
         .await
         .unwrap_or_else(|e| failure(format!("executor panicked: {e}"))),
-        Role::Storage if kind.starts_with("home.") => tokio::task::spawn_blocking(move || {
+        _ if kind.starts_with("home.") => tokio::task::spawn_blocking(move || {
             run_home(&kind_owned, &payload, config::local_home_root())
         })
         .await
         .unwrap_or_else(|e| failure(format!("executor panicked: {e}"))),
-        Role::Compute if kind == "apt.install" || kind == "apt.remove" => {
+        _ if kind == "apt.install" || kind == "apt.remove" => {
             apt::execute(kind, &payload).await
         }
         _ if kind == "wol.send" => wake(&payload),

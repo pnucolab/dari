@@ -17,6 +17,13 @@ case "$1" in
         # the owner lab's admins lose sudo with the package
         rm -f /etc/sudoers.d/00-dari-lab /etc/sudoers.d/dari-lab
 
+        # storage role: the DARI exports go with the package (exports of /etc/exports stay)
+        if [ -e /etc/exports.d/dari.exports ] || [ -e /etc/nfs.conf.d/dari.conf ]; then
+            rm -f /etc/exports.d/dari.exports /etc/nfs.conf.d/dari.conf /var/lib/dari/home-root
+            exportfs -ra 2>/dev/null || true
+            systemctl restart nfs-mountd.service 2>/dev/null || true
+        fi
+
         # unmount the DARI automounts before their maps disappear
         systemctl stop autofs 2>/dev/null || true
         rm -f /etc/auto.master.d/dari.autofs /etc/dari/auto.home /etc/dari/auto.dari.*

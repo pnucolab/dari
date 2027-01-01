@@ -1,7 +1,0 @@
-#!/bin/bash
-# dari-storage-setup: reconfigure the DARI storage node via debconf
-if [ "$(id -u)" -ne 0 ]; then
-    echo "Error: This script must be run as root."
-    exit 1
-fi
-exec dpkg-reconfigure dari-storage-node

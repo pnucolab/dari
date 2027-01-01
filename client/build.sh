@@ -27,7 +27,7 @@ version=$(sed -n 's/^Version: //p' "$stage/pkg/DEBIAN/control")
 
 find "$stage/pkg" -type d -exec chmod 755 {} +
 find "$stage/pkg" -type f -exec chmod 644 {} +
-chmod 755 "$stage"/pkg/DEBIAN/{config,preinst,postinst,prerm,postrm} "$stage/pkg/usr/lib/dari/dari-node" "$stage/pkg/usr/lib/dari/all-smi" "$stage/pkg/usr/lib/dari/client/stats-push" \
+chmod 755 "$stage"/pkg/DEBIAN/{config,preinst,postinst,prerm,postrm} "$stage/pkg/usr/lib/dari/dari-node" "$stage/pkg/usr/lib/dari/all-smi" "$stage/pkg/usr/lib/dari/client/stats-push" "$stage/pkg/usr/lib/dari/client/storage-sync" \
     "$stage/pkg/usr/bin/dari-client-setup" "$stage/pkg/usr/lib/dari/client/node-sync" "$stage/pkg/usr/lib/dari/login-event"
 
 dpkg-deb --root-owner-group --build "$stage/pkg" "dari-client_${version}_${arch}.deb"

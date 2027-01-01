@@ -55,6 +55,7 @@
     let editPurgeDays = $state(0);
     let editHomeRemovalDays = $state(0);
     let editIgpu = $state(false);
+    let editStorage = $state(false);
     /** @type {string | null} translated error message */
     let formError = $state(null);
 
@@ -127,6 +128,26 @@
 
     /** @type {{ color: 'green' | 'red', text: string } | null} */
     let notice = $state(null);
+
+    let accessModal = $state(false);
+    /** @type {any} */
+    let accessTarget = $state(null);
+    /** @type {string[]} */
+    let accessGroups = $state([]);
+    let accessError = $state('');
+    /** @param {any} server */
+    function openAccess(server) {
+        accessTarget = server;
+        accessGroups = [...(server.allowed_groups ?? [])];
+        accessError = '';
+        accessModal = true;
+    }
+    async function saveAccess() {
+        const r = await post('server/access', { pk: accessTarget.pk, allowed_groups: accessGroups.join(',') });
+        if (!r.ok) { accessError = errorText(i18n, r.data?.error, 'admin.servers.error', r.status); return; }
+        accessModal = false;
+        await refreshServers();
+    }
     /** @param {any} server */
     async function wakeServer(server) {
         const r = await post('server/wake', { pk: server.pk });
@@ -180,6 +201,8 @@
         editPurgeDays = 0;
         editHomeRemovalDays = 0;
         formError = null;
+        editStorage = false;
+        editIgpu = false;
         serverModal = true;
     }
 
@@ -199,6 +222,7 @@
         editPurgeDays = server.scratch_purge_days ?? 0;
         editHomeRemovalDays = server.home_removal_days ?? 0;
         editIgpu = !!server.stats_igpu;
+        editStorage = !!server.storage;
         formError = null;
         serverModal = true;
     }
@@ -261,6 +285,7 @@
             body.scratch_dir = scratchDir;
             body.scratch_purge_days = purgeDays;
             body.stats_igpu = editIgpu;
+            body.storage = editStorage;
         }
         if (addServerType === 'storage') {
             const homeDays = Number(editHomeRemovalDays === '' || editHomeRemovalDays === null ? 0 : editHomeRemovalDays);
@@ -402,6 +427,10 @@
                 <input type="checkbox" bind:checked={editIgpu} class="rounded" />
                 <span>{i18n.t('admin.servers.stats_igpu')}</span>
             </label>
+            <label class="mt-2 flex items-center gap-2 text-sm">
+                <input type="checkbox" bind:checked={editStorage} class="rounded" />
+                <span>{i18n.t('admin.servers.storage_role')}</span>
+            </label>
         </details>
         {/if}
         {#if addServerType === 'storage'}
@@ -478,6 +507,7 @@
                     <StatsCells stats={stats[server.pk]} onwake={server.wakeable ? () => wakeServer(server) : null} />
                     <TableBodyCell>
                         <div class="flex gap-1 justify-center">
+                            <Button size="sm" color="alternative" class="border-0" title={i18n.t('admin.servers.access')} aria-label={i18n.t('admin.servers.access')} onclick={() => openAccess(server)}><Icon name="shield" class="w-4 h-4" /></Button>
                             <Button size="sm" color="alternative" class="border-0" onclick={() => openEditModal(server)}><Icon name="edit" class="w-4 h-4" /></Button>
                             <Button size="sm" color="alternative" class="border-0" title={i18n.t('admin.servers.rotate_key')} aria-label={i18n.t('admin.servers.rotate_key')} onclick={() => askRotate(server)}><Icon name="key" class="w-4 h-4" /></Button>
                             <Button size="sm" color="alternative" class="border-0" onclick={() => deleteServer(server.pk)}><Icon name="trash-bin" class="w-4 h-4" /></Button>
@@ -539,7 +569,7 @@
                 {:else}
                 {#each list as server}
                 <TableBodyRow>
-                    <TableBodyCell>{server.domainname}</TableBodyCell>
+                    <TableBodyCell>{server.domainname}{#if server.storage}<span class="ml-1 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">{i18n.t('admin.servers.storage_badge')}</span>{/if}</TableBodyCell>
                     <TableBodyCell>{server.ip}</TableBodyCell>
                     <TableBodyCell>{server.port || '-'}</TableBodyCell>
                     <TableBodyCell>{server.allowed_groups && server.allowed_groups.length > 0 ? server.allowed_groups.join(', ') : i18n.t('common.all')}</TableBodyCell>
@@ -554,6 +584,7 @@
                     <StatsCells stats={stats[server.pk]} onwake={server.wakeable ? () => wakeServer(server) : null} />
                     <TableBodyCell>
                         <div class="flex gap-1 justify-center">
+                            <Button size="sm" color="alternative" class="border-0" title={i18n.t('admin.servers.access')} aria-label={i18n.t('admin.servers.access')} onclick={() => openAccess(server)}><Icon name="shield" class="w-4 h-4" /></Button>
                             <Button size="sm" color="alternative" class="border-0" onclick={() => openEditModal(server)}><Icon name="edit" class="w-4 h-4" /></Button>
                             <Button size="sm" color="alternative" class="border-0" title={i18n.t('admin.servers.rotate_key')} aria-label={i18n.t('admin.servers.rotate_key')} onclick={() => askRotate(server)}><Icon name="key" class="w-4 h-4" /></Button>
                             <Button size="sm" color="alternative" class="border-0" onclick={() => deleteServer(server.pk)}><Icon name="trash-bin" class="w-4 h-4" /></Button>
@@ -586,6 +617,20 @@
     {#snippet footer()}
         <Button color="blue" onclick={copyApiKey}>{i18n.t('common.copy')}</Button>
         <Button color="alternative" onclick={closeApiKey}>{i18n.t('user.close')}</Button>
+    {/snippet}
+</Modal>
+
+<Modal title={accessTarget ? `${i18n.t('admin.servers.access')}: ${accessTarget.domainname}` : ''} bind:open={accessModal} size="md" autoclose={false}>
+    <Label class="space-y-2">
+        <span>{i18n.t('admin.servers.access_groups')}</span>
+        <GroupSelector groups={allGroups} bind:selected={accessGroups} />
+    </Label>
+    {#if accessError}
+    <Alert color="red">{accessError}</Alert>
+    {/if}
+    {#snippet footer()}
+        <Button color="blue" onclick={saveAccess}>{i18n.t('common.save')}</Button>
+        <Button color="alternative" onclick={() => accessModal = false}>{i18n.t('common.cancel')}</Button>
     {/snippet}
 </Modal>
 

@@ -1,16 +1,11 @@
 Package: dari-storage-node
-Version: 2.4.4
-Architecture: amd64
+Version: 3.0.0
+Architecture: all
 Maintainer: DARI Admin <admin@dari.com>
-Pre-Depends: debconf
-Depends: nfs-kernel-server, nslcd, libnss-ldapd, openssl, iproute2, curl, jq, acl, ca-certificates, ethtool
-Section: admin
+Depends: dari-client (>= 2.7.0), nfs-kernel-server
+Section: oldlibs
 Priority: optional
-Description: DARI storage node provisioning package
- Exports the NFS shares (and the DARI home directories, one export per user) hosted on this
- server to exactly the DARI compute nodes allowed to use them, always by their NFS address
- (other buildings are routed, without NAT, through the site satellites' WireGuard tunnels);
- sec=sys with root_squash. Runs the lab admins' nfssudo operations and the home directory
- operations for DARI.
- With OpenSSL >= 3.5 (Debian 13, Ubuntu 26.04) LDAPS and the API use the system TLS stack;
- older systems use the bundled static dari-node for both.
+Description: transitional package: DARI storage nodes are served by dari-client
+ dari-client now also carries the storage role (NFS exports of the DARI shares and homes),
+ switched on per server in DARI. Installing this package moves a storage node to dari-client:
+ the configuration, API key, exports and home root are kept. It can be removed afterwards.

@@ -39,6 +39,8 @@ pub struct Srv {
     pub lab_group_id: Option<i64>,
     pub scratch_dir: String,
     pub scratch_purge_days: i32,
+    /// exports NFS shares (storage servers, and compute / desktop servers with the storage role)
+    pub storage: bool,
 }
 
 /// `inet` column as a bare address.
@@ -51,7 +53,7 @@ impl From<IpNet> for Addr {
 }
 
 pub const SRV_COLS: &str = "id, domainname, ip, server_type, site_id, nfs_ip, lab_group_id,
-    scratch_dir, scratch_purge_days";
+    scratch_dir, scratch_purge_days, storage";
 
 impl Srv {
     pub fn ip(&self) -> IpAddr {
@@ -64,7 +66,7 @@ impl Srv {
         matches!(self.server_type.as_str(), "compute" | "desktop")
     }
     pub fn is_storage(&self) -> bool {
-        self.server_type == "storage"
+        self.storage || self.server_type == "storage"
     }
 }
 
@@ -213,7 +215,7 @@ impl Topology {
     /// Compute clients of `storage` that see `pred`, as `{address, same_site}` (sorted, unique).
     fn clients<F: Fn(&Srv) -> bool>(&self, storage: &Srv, pred: F) -> Vec<Client> {
         let mut out: BTreeMap<String, bool> = BTreeMap::new();
-        for c in self.servers.iter().filter(|c| c.is_compute() && c.id != storage.id && pred(c)) {
+        for c in self.servers.iter().filter(|c| c.is_compute() && pred(c)) {
             if let Some(a) = address_for(c, storage) {
                 out.insert(a.to_string(), same_site(c, storage));
             }
@@ -350,7 +352,7 @@ pub async fn home_setting(conn: &mut PgConnection) -> sqlx::Result<(Option<i64>,
             .await?;
         if let Some((ip, path)) = row {
             let server: Option<i64> = sqlx::query_scalar(
-                "SELECT id FROM servers WHERE server_type = 'storage' AND (host(ip) = host($1) OR host(nfs_ip) = host($1)) ORDER BY id LIMIT 1",
+                "SELECT id FROM servers WHERE storage AND (host(ip) = host($1) OR host(nfs_ip) = host($1)) ORDER BY id LIMIT 1",
             )
             .bind(ip)
             .fetch_optional(&mut *conn)
@@ -415,6 +417,7 @@ pub mod tests {
             lab_group_id: None,
             scratch_dir: "/scratch".into(),
             scratch_purge_days: 0,
+            storage: kind == "storage",
         }
     }
 

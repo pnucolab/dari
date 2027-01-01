@@ -106,7 +106,8 @@ pub fn detect_role(explicit: Option<Role>) -> anyhow::Result<Role> {
     ) {
         (true, false) => Ok(Role::Compute),
         (false, true) => Ok(Role::Storage),
-        (true, true) => bail!("both {CLIENT_CONF} and {STORAGE_CONF} exist; pass --role"),
+        // dari-client took over the storage role: its configuration wins
+        (true, true) => Ok(Role::Compute),
         (false, false) => {
             bail!("this node is not configured ({CLIENT_CONF} / {STORAGE_CONF} missing)")
         }
