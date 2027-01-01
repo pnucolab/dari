@@ -126,6 +126,7 @@ pub async fn lookup(pool: &PgPool, token: &str) -> sqlx::Result<Option<AdminCtx>
             created_at: ctx.created_at,
             // the admin login verified the user's OTP
             mfa_at: Some(ctx.created_at),
+            mfa_enrolled: true,
         }));
     }
     sqlx::query("UPDATE admin_sessions SET last_seen = now() WHERE id_hash = $1").bind(&id_hash).execute(pool).await?;
@@ -341,6 +342,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Viewer {
         if !s.user.is_active {
             return Err(ApiError::forbidden());
         }
+        s.mfa_gate()?;
         Ok(Viewer::User(s))
     }
 }

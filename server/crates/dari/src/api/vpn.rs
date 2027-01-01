@@ -13,16 +13,21 @@ use crate::error::{ApiError, ApiResult};
 use crate::jobs;
 use crate::state::Shared;
 use crate::totp;
-use crate::web::session::Authed;
+use crate::web::session::{Authed, PreMfa};
 
 pub const AAD_TOTP: &[u8] = b"dari:totp";
 
-pub async fn qr(State(st): State<Shared>, Authed(s): Authed) -> ApiResult<Json<Value>> {
+/// OTP setup: a new secret; while no code of it was entered yet, a new one replaces it.
+pub async fn qr(State(st): State<Shared>, PreMfa(s): PreMfa) -> ApiResult<Json<Value>> {
     let user = &s.user;
     let mut tx = st.pool.begin().await?;
     let secret = totp::generate_secret();
     let enc = crypto::seal(&st.keys.secretbox, AAD_TOTP, secret.as_bytes())?;
-    let inserted = sqlx::query("INSERT INTO vpn (user_id, totp_secret_enc) VALUES ($1, $2) ON CONFLICT (user_id) DO NOTHING")
+    let inserted = sqlx::query(
+        "INSERT INTO vpn (user_id, totp_secret_enc) VALUES ($1, $2)
+         ON CONFLICT (user_id) DO UPDATE SET totp_secret_enc = EXCLUDED.totp_secret_enc, totp_last_step = NULL
+           WHERE vpn.totp_secret_enc IS NULL OR vpn.totp_confirmed_at IS NULL",
+    )
         .bind(user.id)
         .bind(enc)
         .execute(&mut *tx)

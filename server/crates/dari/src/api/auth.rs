@@ -25,7 +25,7 @@ use crate::validate::{
 };
 use crate::web::params::{Params, lenient};
 use crate::web::ratelimit::Limits;
-use crate::web::session::{self, Authed, ClientIp, MaybeSession};
+use crate::web::session::{self, Authed, ClientIp, MaybeSession, PreMfa};
 
 const STA_USER: &str = "사용자";
 
@@ -904,13 +904,15 @@ pub async fn set_guest_password(conn: &mut PgConnection, st: &Shared, user_id: i
 // ---------------------------------------------------------------------------------------------
 // /api/me, /api/mfa
 
-pub async fn me(State(st): State<Shared>, Authed(s): Authed) -> ApiResult<Response> {
+pub async fn me(State(st): State<Shared>, PreMfa(s): PreMfa) -> ApiResult<Response> {
     let mut users = common::fetch_users(&st.pool, UserFilter::Id(s.user.id)).await?;
     let u = users.pop().ok_or_else(ApiError::unauthorized)?;
     let mut conn = st.pool.acquire().await?;
     let lab_admin = super::lab::is_lab_admin(&mut conn, &s.user).await?;
     let mut v = serde_json::to_value(u).map_err(ApiError::internal)?;
     v["lab_admin"] = Value::Bool(lab_admin);
+    v["mfa_enrolled"] = Value::Bool(s.mfa_enrolled);
+    v["mfa_verified"] = Value::Bool(s.mfa_done());
     Ok(Json(v).into_response())
 }
 
@@ -920,7 +922,7 @@ pub struct MfaP {
     code: Option<String>,
 }
 
-pub async fn mfa(State(st): State<Shared>, Authed(s): Authed, Params(p): Params<MfaP>) -> ApiResult<Json<Value>> {
+pub async fn mfa(State(st): State<Shared>, PreMfa(s): PreMfa, Params(p): Params<MfaP>) -> ApiResult<Json<Value>> {
     Limits::check(&st.limits.mfa_user, &s.user.id)?;
     let enc: Option<Option<Vec<u8>>> = sqlx::query_scalar("SELECT totp_secret_enc FROM vpn WHERE user_id = $1")
         .bind(s.user.id)
@@ -947,6 +949,14 @@ pub async fn mfa(State(st): State<Shared>, Authed(s): Authed, Params(p): Params<
         return Err(ApiError::status(StatusCode::UNAUTHORIZED, "invalid_code"));
     }
     sqlx::query("UPDATE sessions SET mfa_at = now() WHERE id_hash = $1").bind(&s.id_hash).execute(&st.pool).await?;
+    let confirmed = sqlx::query("UPDATE vpn SET totp_confirmed_at = now() WHERE user_id = $1 AND totp_confirmed_at IS NULL")
+        .bind(s.user.id)
+        .execute(&st.pool)
+        .await?
+        .rows_affected();
+    if confirmed > 0 {
+        db::add_log(&st.pool, s.user.id, "Portal", "OTP set up.").await?;
+    }
     db::add_log(&st.pool, s.user.id, "Portal", "MFA verified.").await?;
     Ok(success())
 }

@@ -40,12 +40,32 @@ pub struct SessionCtx {
     pub user: CurrentUser,
     pub created_at: DateTime<Utc>,
     pub mfa_at: Option<DateTime<Utc>>,
+    /// the user has an OTP secret
+    pub mfa_enrolled: bool,
+}
+
+impl SessionCtx {
+    /// OTP set up and entered in this session
+    pub fn mfa_done(&self) -> bool {
+        self.mfa_enrolled && self.mfa_at.is_some()
+    }
+
+    pub(crate) fn mfa_gate(&self) -> Result<(), ApiError> {
+        if !self.mfa_enrolled {
+            return Err(ApiError::status(axum::http::StatusCode::FORBIDDEN, "mfa_enroll_required"));
+        }
+        if self.mfa_at.is_none() {
+            return Err(ApiError::status(axum::http::StatusCode::FORBIDDEN, "mfa_required"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(FromRow)]
 struct SessionRow {
     created_at: DateTime<Utc>,
     mfa_at: Option<DateTime<Utc>>,
+    mfa_enrolled: bool,
     stale: bool,
     #[sqlx(flatten)]
     user: CurrentUser,
@@ -80,6 +100,7 @@ pub async fn lookup(pool: &PgPool, token: &str) -> sqlx::Result<Option<(SessionC
     let id_hash = crypto::token_hash(token);
     let row: Option<SessionRow> = sqlx::query_as(
         "SELECT s.created_at, s.mfa_at, (s.last_seen_at < now() - interval '5 minutes') AS stale,
+                EXISTS (SELECT 1 FROM vpn v WHERE v.user_id = u.id AND v.totp_secret_enc IS NOT NULL) AS mfa_enrolled,
                 u.id, u.username, u.kind, u.is_active, u.is_groupadmin
          FROM sessions s JOIN users u ON u.id = s.user_id
          WHERE s.id_hash = $1 AND s.expires_at > now()",
@@ -97,7 +118,10 @@ pub async fn lookup(pool: &PgPool, token: &str) -> sqlx::Result<Option<(SessionC
         .execute(pool)
         .await?;
     }
-    Ok(Some((SessionCtx { id_hash, user: row.user, created_at: row.created_at, mfa_at: row.mfa_at }, row.stale)))
+    Ok(Some((
+        SessionCtx { id_hash, user: row.user, created_at: row.created_at, mfa_at: row.mfa_at, mfa_enrolled: row.mfa_enrolled },
+        row.stale,
+    )))
 }
 
 pub async fn create<'e>(ex: impl PgExecutor<'e>, user_id: i64, ip: IpAddr, user_agent: &str) -> sqlx::Result<String> {
@@ -175,8 +199,22 @@ pub(crate) fn session_of(parts: &Parts) -> Option<Arc<SessionCtx>> {
 /// Logged in (any state).
 pub struct MaybeSession(pub Option<Arc<SessionCtx>>);
 
-/// Logged in and active (old `check_active_status`).
+/// Logged in, active, and the OTP entered in this session.
 pub struct Authed(pub Arc<SessionCtx>);
+
+/// Logged in and active, the OTP possibly not yet set up or entered (`/me`, OTP setup and entry).
+pub struct PreMfa(pub Arc<SessionCtx>);
+
+impl<S: Send + Sync> FromRequestParts<S> for PreMfa {
+    type Rejection = ApiError;
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let s = session_of(parts).ok_or_else(ApiError::unauthorized)?;
+        if !s.user.is_active {
+            return Err(ApiError::forbidden());
+        }
+        Ok(PreMfa(s))
+    }
+}
 
 impl<S: Send + Sync> FromRequestParts<S> for MaybeSession {
     type Rejection = ApiError;
@@ -192,6 +230,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Authed {
         if !s.user.is_active {
             return Err(ApiError::forbidden());
         }
+        s.mfa_gate()?;
         Ok(Authed(s))
     }
 }

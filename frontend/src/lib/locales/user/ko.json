@@ -201,5 +201,15 @@
     "oauth.error": "요청에 실패했습니다.",
     "lab.needs_approval": "승인 필요",
     "lab.submit_run": "실행",
-    "lab.run_sent": "실행했습니다. 결과는 목록에서 볼 수 있습니다."
+    "lab.run_sent": "실행했습니다. 결과는 목록에서 볼 수 있습니다.",
+    "otp.title": "OTP",
+    "otp.setup_title": "OTP 등록",
+    "otp.show_qr": "QR 코드 표시",
+    "otp.status": "상태",
+    "otp.enrolled": "등록됨",
+    "otp.not_enrolled": "미등록",
+    "otp.used_for": "사용처",
+    "otp.used_for_value": "포털 로그인, 통합 로그인, VPN",
+    "otp.reset": "재등록",
+    "otp.reset_value": "관리자에게 초기화 요청"
 }

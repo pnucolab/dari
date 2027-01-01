@@ -67,5 +67,9 @@ export async function load(event) {
 
     if (isPublic) return rtn;
     if (!user) redirect(303, '/login');
+    // the OTP is set up and entered once per sign-in before anything else
+    if (!user.mfa_verified && path !== '/mfa') {
+        redirect(303, `/mfa?next=${encodeURIComponent(url.pathname + url.search)}`);
+    }
     return rtn;
 }

@@ -93,6 +93,12 @@ async function send({ method, path, data }) {
                 goto('/login');
             }
         }
+        // the OTP of this sign-in is still missing (e.g. the session predates it)
+        if (response.status === 403 && typeof location !== 'undefined' && !isAdminPath(location.pathname)
+            && (responseData?.error === 'mfa_required' || responseData?.error === 'mfa_enroll_required')
+            && location.pathname !== '/mfa') {
+            goto(`/mfa?next=${encodeURIComponent(location.pathname + location.search)}`);
+        }
 
         return { ok: response.ok, status: response.status, data: responseData };
     } catch (error) {

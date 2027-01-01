@@ -39,8 +39,8 @@
             agree: is_agreed,
         });
         if (response.ok) {
-            // the server set the session cookie
-            await followNext(data.next);
+            // the server set the session cookie; the OTP comes next, at every sign-in
+            window.location.assign(data.next ? `/mfa?next=${encodeURIComponent(data.next)}` : '/mfa');
             return;
         }
         submitting = false;

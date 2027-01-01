@@ -3,6 +3,8 @@
     import { get } from '#lib/translations.js';
     import { post } from '#lib/api.js';
     import { followNext } from '#lib/utils.js';
+    import OtpSetup from '#lib/components/OtpSetup.svelte';
+    import { onMount } from 'svelte';
 
     let { data } = $props();
 
@@ -13,6 +15,11 @@
     /** @type {string | null} */
     let error = $state(null);
     let attempt = $state(0);
+    let enrolled = $derived(!!data.user?.mfa_enrolled);
+
+    onMount(() => {
+        if (data.user?.mfa_verified) followNext(data.next);
+    });
 
     async function handleSubmit(event) {
         event.preventDefault();
@@ -33,8 +40,10 @@
 <div class="flex items-center justify-center bg-gray-100 fixed left-0 right-0 top-0 bottom-0">
     <div class="w-full max-w-sm">
         <Card size="xl" class="p-4 sm:p-6 text-gray-500 dark:text-gray-400">
-            <h5 class="mb-2 text-xl font-medium text-gray-900">{i18n.t('login.mfa_title')}</h5>
-            <p class="mb-4 text-sm text-gray-500">{i18n.t('login.mfa_description')}</p>
+            <h5 class="mb-4 text-xl font-medium text-gray-900">{enrolled ? i18n.t('login.mfa_title') : i18n.t('user.otp.setup_title')}</h5>
+            {#if !enrolled}
+            <OtpSetup />
+            {/if}
             <form onsubmit={handleSubmit}>
                 <div class="mb-6">
                     <Label for="code" class="mb-2">{i18n.t('login.mfa_code')}</Label>

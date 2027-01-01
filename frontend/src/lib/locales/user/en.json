@@ -201,5 +201,15 @@
     "oauth.error": "The request failed.",
     "lab.needs_approval": "approval needed",
     "lab.submit_run": "Run",
-    "lab.run_sent": "Started. The result appears in the list."
+    "lab.run_sent": "Started. The result appears in the list.",
+    "otp.title": "OTP",
+    "otp.setup_title": "Set up OTP",
+    "otp.show_qr": "Show QR code",
+    "otp.status": "Status",
+    "otp.enrolled": "Enrolled",
+    "otp.not_enrolled": "Not enrolled",
+    "otp.used_for": "Used for",
+    "otp.used_for_value": "Portal sign-in, single sign-on, VPN",
+    "otp.reset": "Re-enroll",
+    "otp.reset_value": "Ask an administrator to reset it"
 }

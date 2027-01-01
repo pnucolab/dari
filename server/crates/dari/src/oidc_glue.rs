@@ -28,7 +28,8 @@ impl IdentityProvider for Identity {
     async fn session(&self, headers: &HeaderMap) -> Option<SessionInfo> {
         let token = session::token_from_headers(headers)?;
         match session::lookup(&self.0.pool, &token).await {
-            Ok(Some((ctx, _))) if ctx.user.is_active => Some(SessionInfo {
+            // no sign-in through DARI before the OTP was entered in the session
+            Ok(Some((ctx, _))) if ctx.user.is_active && ctx.mfa_done() => Some(SessionInfo {
                 user_id: ctx.user.id,
                 auth_time: ctx.created_at,
                 mfa_at: ctx.mfa_at,
