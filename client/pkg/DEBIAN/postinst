@@ -106,15 +106,32 @@ CONF
         [ -f "$NSSWITCH_BACKUP" ] || cp /etc/nsswitch.conf "$NSSWITCH_BACKUP"
         sed -i -E '/^(passwd|group):/{/[[:space:]]ldap([[:space:]]|$)/!s/[[:space:]]*$/ ldap/}' /etc/nsswitch.conf
 
-        # Free /home for autofs: move existing local home directories to /home.local
-        if [ -d /home ] && [ ! -L /home ] && [ ! -d /home.local ]; then
+        # Free /home for autofs: move existing local home directories to /home.local. Only when
+        # /home is a plain local directory (not autofs, NFS or another mount), and only by rename
+        # on the same file system: a home that is a mount point or on another file system (an
+        # automounted NFS home) is never touched, so no data is ever copied or deleted.
+        if [ -d /home ] && [ ! -L /home ] && [ ! -d /home.local ] && ! mountpoint -q /home \
+            && [ "$(findmnt -n -o FSTYPE -T /home 2>/dev/null)" != autofs ]; then
+            home_dev=$(stat -c %d /home)
+            [ "$(stat -c %d /)" = "$home_dev" ] || home_dev=""   # /home must be on the root fs
+        else
+            home_dev=""
+        fi
+        if [ -n "$home_dev" ]; then
             echo "dari-client: Migrating existing home directories to /home.local..."
             mkdir -p /home.local
             for dir in /home/*/; do
-                [ -d "$dir" ] || continue
+                dir=${dir%/}
+                [ -d "$dir" ] && [ ! -L "$dir" ] || continue
                 username=$(basename "$dir")
                 case "$username" in lost+found) continue ;; esac
-                mv "$dir" "/home.local/$username"
+                if mountpoint -q "$dir" || [ "$(stat -c %d "$dir")" != "$home_dev" ]; then
+                    echo "  Skipped /home/$username (a mount point or on another file system)"
+                    continue
+                fi
+                # same file system: a rename; never a cross-device copy
+                perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$dir" "/home.local/$username" \
+                    || { echo "  Skipped /home/$username (cannot rename)"; continue; }
                 if grep -q ":/home/$username:" /etc/passwd 2>/dev/null; then
                     sed -i "s|:/home/$username:|:/home.local/$username:|" /etc/passwd
                 fi

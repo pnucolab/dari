@@ -211,7 +211,9 @@ re-applied from the last good list. During a building partition:
   from Admin > NFS shares (home directory share and mount directory); another mount directory
   than `/home` follows the rules for share mount points, and the users' LDAP `homeDirectory`
   follows it.
-  At first install existing local homes move from `/home/<user>` to `/home.local/<user>`
+  At first install existing local homes move from `/home/<user>` to `/home.local/<user>` (only
+  when `/home` is a plain directory on the root file system, by rename: an automounted or NFS
+  `/home`, and homes that are mount points or on other file systems, are left as they are)
   (`/etc/passwd` updated); removal moves them back.
 - Shares (**Admin > NFS shares**) are mounted at their mount point when this node's allowed groups
   include the share's groups. The address comes from DARI (`address`, always the storage

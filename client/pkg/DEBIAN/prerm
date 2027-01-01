@@ -29,14 +29,14 @@ case "$1" in
             rm -f "$NSSWITCH_BACKUP"
         fi
 
-        # Restore /home from /home.local
-        if [ -d /home.local ]; then
+        # Restore /home from /home.local (renames only; not into an automounted /home)
+        if [ -d /home.local ] && ! mountpoint -q /home; then
             echo "dari-client: Restoring home directories from /home.local..."
             for dir in /home.local/*/; do
                 [ -d "$dir" ] || continue
                 username=$(basename "$dir")
                 if [ ! -d "/home/$username" ]; then
-                    mv "$dir" "/home/$username"
+                    perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "${dir%/}" "/home/$username" || continue
                     if grep -q ":/home.local/$username:" /etc/passwd 2>/dev/null; then
                         sed -i "s|:/home.local/$username:|:/home/$username:|" /etc/passwd
                     fi
