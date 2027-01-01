@@ -151,5 +151,8 @@
     "error.servers_required": "Select at least one server.",
     "error.link_failed": "Could not connect to the API. Check its URL and connection token.",
     "error.link_token_required": "Enter the connection token.",
-    "error.invalid_link_mode": "Invalid connection type."
+    "error.invalid_link_mode": "Invalid connection type.",
+    "error.invalid_mount_point": "This mount directory cannot be used.",
+    "error.mount_point_in_use": "Overlaps a share's mount point.",
+    "error.storage_server_not_found": "Storage server not found."
 }

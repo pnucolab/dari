@@ -29,8 +29,12 @@
     let shares = $state(null);
     let servers = $state(null);
     let allGroups = $state([]);
-    let dariHomeServer = $state(null);
-    let homeRoot = $state('/dari-home');
+    let homeShare = $state('');
+    let homeMount = $state('/home');
+    /** storage server chosen in the add dialog, and its export paths */
+    let shareServer = $state('');
+    let exportCandidates = $state([]);
+    let exportPath = $state('');
     let homeRootSaving = $state(false);
     /** @type {string | null} */
     let homeRootError = $state(null);
@@ -72,8 +76,8 @@
     async function refreshDariHome() {
         const response = await apiGet('dari-home-server');
         if (response.ok) {
-            dariHomeServer = response.data?.server_pk ?? null;
-            homeRoot = response.data?.home_root || '/dari-home';
+            homeShare = response.data?.share_pk != null ? String(response.data.share_pk) : '';
+            homeMount = response.data?.home_mount || '/home';
         }
     }
 
@@ -81,14 +85,13 @@
         event.preventDefault();
         homeRootError = null;
         homeRootSaved = false;
-        const root = homeRoot.trim();
-        if (!validPath(root)) {
+        const mount = homeMount.trim();
+        if (!validPath(mount)) {
             homeRootError = i18n.t('admin.nfs.error_path');
             return;
         }
         homeRootSaving = true;
-        // the endpoint also sets the home server: send the current one so that it is kept
-        const response = await post('dari-home-server', { server_pk: dariHomeServer, home_root: root });
+        const response = await post('dari-home-server', { share_pk: homeShare === '' ? null : Number(homeShare), home_mount: mount });
         homeRootSaving = false;
         if (!response.ok) {
             homeRootError = errorText(i18n, response.data?.error, 'admin.nfs.error', response.status);
@@ -103,13 +106,11 @@
         refreshShares();
     }
 
-    async function setDariHome(event) {
-        const value = event.target.value;
-        // "none" has no API call: the setting can only be moved to another storage server
-        if (value !== '') {
-            await post('dari-home-server', { server_pk: Number(value) });
-        }
-        refreshDariHome();
+    async function loadExports() {
+        exportCandidates = [];
+        if (!shareServer) return;
+        const response = await apiGet(`storage-exports${qs({ pk: shareServer })}`);
+        if (response.ok) exportCandidates = response.data?.paths ?? [];
     }
 
     let shareModal = $state(false);
@@ -118,6 +119,9 @@
         formError = null;
         selectedAllowedServers = [];
         selectedAllowedGroups = [];
+        shareServer = '';
+        exportPath = '';
+        exportCandidates = [];
         shareModal = true;
     }
 
@@ -126,10 +130,11 @@
         formError = null;
         const f = toObject(new FormData(event.currentTarget));
         const name = String(f.name ?? '').trim();
-        const export_path = String(f.export_path ?? '').trim();
+        const export_path = exportPath.trim();
+        const srv = storageServers.find(s => String(s.pk) === String(shareServer));
         const mount_point = String(f.mount_point ?? '').trim();
 
-        if (!name || !f.server_ip) {
+        if (!name || !srv) {
             formError = i18n.t('admin.nfs.error_required');
             return;
         }
@@ -140,7 +145,7 @@
 
         const response = await post('nfsshare', {
             name,
-            server_ip: f.server_ip,
+            server_ip: srv.ip,
             export_path,
             mount_point,
             allowed_groups: selectedAllowedGroups.join(', '),
@@ -164,23 +169,28 @@
         <h3 class="mb-4 text-xl font-medium text-gray-900 dark:text-white">{i18n.t('admin.nfs.add_title')}</h3>
         <div class="flex gap-3 mb-3">
             <Label class="w-full space-y-2">
-                <span>{i18n.t('user.name')}</span>
-                <Input type="text" name="name" placeholder="shared-data" />
-            </Label>
-            <Label class="w-full space-y-2">
                 <span>{i18n.t('admin.nfs.storage_server')}</span>
-                <Select name="server_ip">
-                    <option value="" disabled selected>{i18n.t('admin.nfs.select_server')}</option>
+                <Select bind:value={shareServer} onchange={loadExports}>
+                    <option value="" disabled>{i18n.t('admin.nfs.select_server')}</option>
                     {#each storageServers as srv}
-                    <option value={srv.ip}>{srv.domainname} ({srv.ip})</option>
+                    <option value={String(srv.pk)}>{srv.domainname} ({srv.ip})</option>
                     {/each}
                 </Select>
+            </Label>
+            <Label class="w-full space-y-2">
+                <span>{i18n.t('user.name')}</span>
+                <Input type="text" name="name" placeholder="shared-data" />
             </Label>
         </div>
         <div class="flex gap-3 mb-3">
             <Label class="w-full space-y-2">
                 <span>{i18n.t('admin.nfs.export_path')}</span>
-                <Input type="text" name="export_path" placeholder="/export/data" />
+                <Input type="text" list="export-candidates" bind:value={exportPath} placeholder="/export/data" disabled={!shareServer} autocomplete="off" />
+                <datalist id="export-candidates">
+                    {#each exportCandidates as path}
+                    <option value={path}></option>
+                    {/each}
+                </datalist>
             </Label>
             <Label class="w-full space-y-2">
                 <span>{i18n.t('admin.nfs.mount_point')}</span>
@@ -207,7 +217,6 @@
                     emptyText={i18n.t('admin.servers.no_compute')}
                 />
             </div>
-            <p class="mt-3 text-sm text-gray-500">{i18n.t('admin.nfs.path_hint')}</p>
             {#if formError}
             {#key formError}
             <Alert color="red" class="mt-3" dismissable>{formError}</Alert>
@@ -226,25 +235,22 @@
         <div class="flex justify-between items-center mb-5">
             <h5 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{i18n.t('admin.nfs.home_title')}</h5>
         </div>
-        <div class="flex items-center gap-3">
+        <form class="flex flex-wrap items-end gap-3" onsubmit={saveHomeRoot}>
             <Label class="space-y-2 w-full max-w-md">
-                <span>{i18n.t('admin.nfs.home_server')}</span>
-                <Select onchange={setDariHome} value={dariHomeServer || ''}>
+                <span>{i18n.t('admin.nfs.home_share')}</span>
+                <Select bind:value={homeShare}>
                     <option value="">{i18n.t('admin.nfs.none')}</option>
-                    {#each storageServers as srv}
-                    <option value={srv.pk}>{srv.domainname} ({srv.ip})</option>
+                    {#each shares ?? [] as sh}
+                    <option value={String(sh.pk)}>{sh.name} ({sh.server_ip}:{sh.export_path})</option>
                     {/each}
                 </Select>
             </Label>
-        </div>
-        <form class="mt-4 flex flex-wrap items-end gap-3" onsubmit={saveHomeRoot}>
-            <Label class="space-y-2 w-full max-w-md">
-                <span>{i18n.t('admin.nfs.home_root')}</span>
-                <Input type="text" name="home_root" bind:value={homeRoot} placeholder="/dari-home" />
+            <Label class="space-y-2 w-full max-w-xs">
+                <span>{i18n.t('admin.nfs.home_mount')}</span>
+                <Input type="text" name="home_mount" bind:value={homeMount} placeholder="/home" />
             </Label>
             <Button type="submit" color="blue" disabled={homeRootSaving}>{i18n.t('common.save')}</Button>
         </form>
-        <p class="mt-2 text-sm text-gray-500">{i18n.t('admin.nfs.home_root_hint')}</p>
         {#if homeRootError}
         {#key homeRootError}
         <Alert color="red" class="mt-3" dismissable>{homeRootError}</Alert>

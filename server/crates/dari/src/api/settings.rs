@@ -427,6 +427,9 @@ pub struct EmailSendP {
     /// only the members of these groups (names; group admins: their groups, default all of them)
     #[serde(default, deserialize_with = "crate::web::params::lenient::opt_csv")]
     groups: Option<Vec<String>>,
+    /// subject prefix: absent / "default" = the configured one, "none", or "group:<name>" = "[name]"
+    #[serde(default)]
+    prefix: Option<String>,
 }
 
 pub async fn emailsend(State(st): State<Shared>, viewer: crate::web::admin::Viewer, Params(p): Params<EmailSendP>) -> ApiResult<Json<Value>> {
@@ -454,6 +457,27 @@ pub async fn emailsend(State(st): State<Shared>, viewer: crate::web::admin::View
             Some(if ids.is_empty() { mine } else { ids })
         }
     };
+    let prefix: Option<String> = match p.prefix.as_deref().map(str::trim) {
+        None | Some("") | Some("default") => None,
+        Some("none") => Some(String::new()),
+        Some(other) => {
+            let name = other.strip_prefix("group:").ok_or_else(|| ApiError::bad("invalid_prefix"))?;
+            let id: Option<i64> = sqlx::query_scalar("SELECT id FROM linux_groups WHERE name = $1").bind(name).fetch_optional(&st.pool).await?;
+            let id = id.ok_or_else(|| ApiError::bad("unknown_group"))?;
+            // a group admin: one of their groups
+            if let crate::web::admin::Viewer::User(s) = &viewer {
+                let mine: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM group_admins WHERE user_id = $1 AND group_id = $2)")
+                    .bind(s.user.id)
+                    .bind(id)
+                    .fetch_one(&st.pool)
+                    .await?;
+                if !mine {
+                    return Err(ApiError::forbidden());
+                }
+            }
+            Some(format!("[{name}]"))
+        }
+    };
     // members: primary group or supplementary membership
     let recipients: Vec<String> = sqlx::query_scalar(
         "SELECT u.email FROM users u
@@ -469,7 +493,7 @@ pub async fn emailsend(State(st): State<Shared>, viewer: crate::web::admin::View
     .await?;
     let mut tx = st.pool.begin().await?;
     for to in &recipients {
-        mail::enqueue(&mut *tx, &st.keys, to, &subject, &body).await?;
+        mail::enqueue_with_prefix(&mut *tx, &st.keys, to, &subject, &body, prefix.as_deref()).await?;
     }
     tx.commit().await?;
     Ok(Json(json!({ "success": true, "recipients": recipients.len() })))

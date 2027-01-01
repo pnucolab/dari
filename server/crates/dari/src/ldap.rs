@@ -53,6 +53,8 @@ pub struct LdapUser {
     pub uid: i32,
     pub gid: i32,
     pub shell: String,
+    /// where the homes are mounted (`homeDirectory` = `<home_base>/<username>`)
+    pub home_base: String,
 }
 
 impl LdapUser {
@@ -76,7 +78,7 @@ impl LdapUser {
             ("uidNumber", vec![self.uid.to_string()]),
             ("gidNumber", vec![self.gid.to_string()]),
             ("loginShell", vec![self.shell.clone()]),
-            ("homeDirectory", vec![format!("/home/{}", self.username)]),
+            ("homeDirectory", vec![format!("{}/{}", self.home_base.trim_end_matches('/'), self.username)]),
         ]
     }
 }

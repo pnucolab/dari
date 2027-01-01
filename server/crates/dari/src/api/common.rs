@@ -188,18 +188,20 @@ pub struct Account {
     pub gid: Option<i32>,
     pub shell: String,
     pub provisioned_at: Option<DateTime<Utc>>,
+    pub home_base: String,
 }
 
 impl Account {
     pub fn ldap_user(&self) -> ApiResult<LdapUser> {
         let gid = self.gid.ok_or_else(|| ApiError::conflict("no_primary_group"))?;
-        Ok(LdapUser { username: self.username.clone(), uid: self.uid, gid, shell: self.shell.clone() })
+        Ok(LdapUser { username: self.username.clone(), uid: self.uid, gid, shell: self.shell.clone(), home_base: self.home_base.clone() })
     }
 }
 
 pub async fn account<'e>(ex: impl PgExecutor<'e>, user_id: i64) -> sqlx::Result<Option<Account>> {
     sqlx::query_as(
-        "SELECT l.username, l.uid, l.group_id, g.gid, l.shell, l.provisioned_at
+        "SELECT l.username, l.uid, l.group_id, g.gid, l.shell, l.provisioned_at,
+                COALESCE((SELECT value FROM settings WHERE key = 'dari_home_mount'), '/home') AS home_base
          FROM linux_accounts l LEFT JOIN linux_groups g ON g.id = l.group_id WHERE l.user_id = $1",
     )
     .bind(user_id)

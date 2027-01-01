@@ -805,14 +805,14 @@ pub async fn delete_share(State(st): State<Shared>, _a: Admin, Params(p): Params
 pub async fn get_home_server(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Value>> {
     let mut conn = st.pool.acquire().await?;
     let (id, home_root) = topology::home_setting(&mut conn).await?;
+    let share = topology::home_share(&mut conn).await?;
+    let mount = topology::home_mount(&mut conn).await?;
     let row: Option<(i64, String)> = match id {
         Some(id) => sqlx::query_as("SELECT id, domainname FROM servers WHERE id = $1").bind(id).fetch_optional(&mut *conn).await?,
         None => None,
     };
-    Ok(Json(match row {
-        Some((pk, d)) => json!({ "server_pk": pk, "domainname": d, "home_root": home_root }),
-        None => json!({ "server_pk": null, "domainname": null, "home_root": home_root }),
-    }))
+    let (pk, d) = row.map_or((None, None), |(p, d)| (Some(p), Some(d)));
+    Ok(Json(json!({ "server_pk": pk, "domainname": d, "home_root": home_root, "share_pk": share, "home_mount": mount })))
 }
 
 #[derive(Deserialize)]
@@ -822,16 +822,94 @@ pub struct HomeP {
     /// export root of the homes on the storage server (default `/dari-home`)
     #[serde(default, deserialize_with = "lenient::opt_string")]
     home_root: Option<String>,
+    /// NFS share holding the homes (missing = unchanged, null = none: server and root above)
+    #[serde(default, deserialize_with = "lenient::nullable_i64")]
+    share_pk: Option<Option<i64>>,
+    /// where nodes mount the homes (missing = unchanged)
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    home_mount: Option<String>,
 }
 
 pub async fn set_home_server(State(st): State<Shared>, _a: Superuser, Params(p): Params<HomeP>) -> ApiResult<Json<Value>> {
     let mut tx = st.pool.begin().await?;
+    let mut mount_changed = false;
+    if let Some(m) = p.home_mount.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        let m = topology::clean_root(m);
+        if !topology::valid_home_mount(&m) {
+            return Err(ApiError::bad("invalid_mount_point"));
+        }
+        // not inside or around a share's mount point
+        let clash: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM nfs_shares WHERE mount_point = $1 OR mount_point LIKE $1 || '/%' OR $1 LIKE mount_point || '/%')",
+        )
+        .bind(&m)
+        .fetch_one(&mut *tx)
+        .await?;
+        if clash {
+            return Err(ApiError::conflict("mount_point_in_use"));
+        }
+        mount_changed = topology::home_mount(&mut tx).await? != m;
+        db::set_setting(&mut *tx, topology::SETTING_HOME_MOUNT, &m).await?;
+    }
+    match p.share_pk {
+        None => {}
+        Some(None) => {
+            sqlx::query("DELETE FROM settings WHERE key = $1").bind(topology::SETTING_HOME_SHARE).execute(&mut *tx).await?;
+        }
+        Some(Some(share)) => {
+            // the share's address must be a storage server's
+            let ok: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM nfs_shares n JOIN servers s ON s.server_type = 'storage'
+                   AND (host(s.ip) = host(n.server_ip) OR host(s.nfs_ip) = host(n.server_ip)) WHERE n.id = $1)",
+            )
+            .bind(share)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !ok {
+                return Err(ApiError::status(axum::http::StatusCode::NOT_FOUND, "storage_server_not_found"));
+            }
+            db::set_setting(&mut *tx, topology::SETTING_HOME_SHARE, &share.to_string()).await?;
+            tx.commit().await?;
+            return finish_home(&st, mount_changed).await;
+        }
+    }
+    if p.share_pk.is_some() || p.server_pk.is_some() || p.home_root.is_some() {
+        legacy_home(&mut tx, &p).await?;
+    }
+    tx.commit().await?;
+    finish_home(&st, mount_changed).await
+}
+
+/// After a change: nodes and storage pick it up at their next sync; a new mount directory changes
+/// every user's LDAP home directory.
+async fn finish_home(st: &Shared, mount_changed: bool) -> ApiResult<Json<Value>> {
+    {
+        let mut tx = st.pool.begin().await?;
+        jobs::policy_sync(&mut *tx).await?;
+        tx.commit().await?;
+    }
+    if mount_changed {
+        let st = st.clone();
+        tokio::spawn(async move {
+            if let Err(e) = crate::ldapsync::resync(&st.pool, &st.ldap).await {
+                tracing::warn!("LDAP resync after the home mount change failed: {e:#}");
+            }
+        });
+    }
+    Ok(success())
+}
+
+/// Home server and export root set directly (no share).
+async fn legacy_home(tx: &mut PgConnection, p: &HomeP) -> ApiResult<()> {
     if let Some(root) = p.home_root.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
         let root = topology::clean_root(root);
         if !is_valid_abs_path(&root) {
             return Err(ApiError::bad("invalid_path"));
         }
         db::set_setting(&mut *tx, topology::SETTING_HOME_ROOT, &root).await?;
+    }
+    if p.server_pk.is_none() && p.share_pk.is_none() {
+        return Ok(());
     }
     match p.server_pk {
         None => {
@@ -848,8 +926,7 @@ pub async fn set_home_server(State(st): State<Shared>, _a: Superuser, Params(p):
             db::set_setting(&mut *tx, topology::SETTING_HOME_SERVER, &pk.to_string()).await?;
         }
     }
-    tx.commit().await?;
-    Ok(success())
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -968,6 +1045,7 @@ pub async fn node_config(State(st): State<Shared>, headers: HeaderMap) -> ApiRes
         "home_server_ip": home_server_address,
         "home_server_same_site": home_server_same_site,
         "home_root": topo.home_root,
+        "home_mount": topo.home_mount,
         "ldap_bind_dn": st.ldap.node_dn(srv.id),
         // central, kept for one release; nodes use ldap_uris (site replica first, then central)
         "ldap_uri": st.cfg.ldap_public_uri,
@@ -1110,6 +1188,62 @@ pub async fn node_wireguard(State(st): State<Shared>, headers: HeaderMap) -> Api
     Err(ApiError::status(axum::http::StatusCode::GONE, "gone"))
 }
 
+
+#[derive(Deserialize)]
+pub struct CandidatesP {
+    #[serde(default)]
+    paths: Vec<String>,
+}
+
+/// `POST /api/storage/export-candidates` (storage node): the directories it could export.
+pub async fn storage_export_candidates(
+    State(st): State<Shared>,
+    headers: HeaderMap,
+    Json(p): Json<CandidatesP>,
+) -> ApiResult<Json<Value>> {
+    let srv = node_auth(&st, &headers).await?;
+    if !srv.is_storage() {
+        return Err(ApiError::status(axum::http::StatusCode::FORBIDDEN, "invalid_api_key"));
+    }
+    let paths: Vec<String> = p
+        .paths
+        .iter()
+        .map(|x| topology::clean_root(x.trim()))
+        .filter(|x| x.len() <= 255 && is_valid_abs_path(x) && x != "/")
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .take(500)
+        .collect();
+    sqlx::query("UPDATE servers SET export_candidates = $2 WHERE id = $1").bind(srv.id).bind(&paths).execute(&st.pool).await?;
+    Ok(success())
+}
+
+#[derive(Deserialize)]
+pub struct ExportsQ {
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    pk: Option<i64>,
+}
+
+/// `GET /api/storage-exports?pk=`: export paths offered for a storage server (reported ones and
+/// those of its shares).
+pub async fn storage_exports(State(st): State<Shared>, _a: Admin, Params(q): Params<ExportsQ>) -> ApiResult<Json<Value>> {
+    let pk = q.pk.ok_or_else(|| ApiError::bad("pk_required"))?;
+    let row: Option<(Vec<String>,)> =
+        sqlx::query_as("SELECT export_candidates FROM servers WHERE id = $1 AND server_type = 'storage'").bind(pk).fetch_optional(&st.pool).await?;
+    let Some((mut paths,)) = row else {
+        return Err(ApiError::status(axum::http::StatusCode::NOT_FOUND, "storage_server_not_found"));
+    };
+    let used: Vec<String> = sqlx::query_scalar(
+        "SELECT n.export_path FROM nfs_shares n JOIN servers s ON s.id = $1
+          AND (host(s.ip) = host(n.server_ip) OR host(s.nfs_ip) = host(n.server_ip))",
+    )
+    .bind(pk)
+    .fetch_all(&st.pool)
+    .await?;
+    paths.extend(used.iter().cloned());
+    let paths: BTreeSet<String> = paths.into_iter().collect();
+    Ok(Json(json!({ "paths": paths, "used": used })))
+}
 
 pub async fn storage_config(State(st): State<Shared>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let srv = node_auth(&st, &headers).await?;

@@ -140,4 +140,28 @@ if write_if_changed "$EXPORTS" 644 "$content"; then
     exportfs -ra || log "exportfs -ra failed"
     log "NFS exports updated ($count export(s))"
 fi
+# --- exportable directories for the admin page: file system mount points and their first-level
+# directories (every 10 minutes) -------------------------------------------------------------------
+stamp=/var/lib/dari/export-candidates.stamp
+if [ ! -f "$stamp" ] || [ -n "$(find "$stamp" -mmin +10 2>/dev/null)" ]; then
+    mapfile -t mnts < <(findmnt -rn -o TARGET -t ext4,xfs,zfs,btrfs,ext3 2>/dev/null | sort -u)
+    paths=()
+    for m in "${mnts[@]}"; do
+        case "$m" in /|/boot|/boot/*|/var|/var/*|/usr|/usr/*|/snap/*|/run/*|/tmp|/tmp/*) continue ;; esac
+        valid_path "$m" && paths+=("$m")
+        for d in "$m"/*/; do
+            d=${d%/}
+            [ -d "$d" ] && [ ! -L "$d" ] && valid_path "$d" && paths+=("$d")
+        done
+    done
+    # non-DARI exports already configured on this server
+    while read -r p _; do
+        [[ "$p" == /* ]] && valid_path "$p" && paths+=("$p")
+    done < <(grep -vh '^[[:space:]]*#' /etc/exports 2>/dev/null)
+    body=$(printf '%s\n' "${paths[@]}" | head -n 500 | jq -Rsc '{paths: (split("\n") | map(select(length > 0)))}')
+    if api_json POST /storage/export-candidates "$body" >/dev/null; then
+        mkdir -p /var/lib/dari && touch "$stamp"
+    fi
+fi
+
 exit "$rc"

@@ -200,6 +200,7 @@ pub async fn resync(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<ResyncReport> 
     )
     .fetch_all(pool)
     .await?;
+    let home_base = crate::topology::home_mount(&mut *pool.acquire().await?).await?;
     let mut wanted_users = HashSet::new();
     for (username, uid, gid, shell, active) in accounts {
         if !is_valid_username(&username) {
@@ -212,7 +213,8 @@ pub async fn resync(pool: &PgPool, ldap: &Ldap) -> anyhow::Result<ResyncReport> 
             continue;
         };
         let shell = if is_valid_shell(&shell) { shell } else { "/bin/bash".into() };
-        let created = ldap.upsert_user(&LdapUser { username: username.clone(), uid, gid, shell }, None, !active).await?;
+        let home_base = home_base.clone();
+        let created = ldap.upsert_user(&LdapUser { username: username.clone(), uid, gid, shell, home_base }, None, !active).await?;
         if created {
             report.users_created += 1;
         } else {

@@ -14,6 +14,11 @@ use crate::validate::{is_valid_abs_path, is_valid_nfssudo_path, is_valid_usernam
 pub const DEFAULT_HOME_ROOT: &str = "/dari-home";
 pub const SETTING_HOME_SERVER: &str = "dari_home_server";
 pub const SETTING_HOME_ROOT: &str = "dari_home_root";
+/// NFS share whose export holds the homes (its storage server and path replace the two above)
+pub const SETTING_HOME_SHARE: &str = "dari_home_share";
+/// where nodes mount the homes, and users' home directory base (`<mount>/<user>`)
+pub const SETTING_HOME_MOUNT: &str = "dari_home_mount";
+pub const DEFAULT_HOME_MOUNT: &str = "/home";
 
 #[derive(Clone, Debug, FromRow)]
 pub struct Srv {
@@ -101,6 +106,8 @@ pub struct Topology {
     pub shares: Vec<Share>,
     pub home_server: Option<i64>,
     pub home_root: String,
+    /// where nodes mount the homes (default `/home`)
+    pub home_mount: String,
     pub accounts: Vec<Acct>,
     /// group id -> secondary member user names
     pub members: HashMap<i64, HashSet<String>>,
@@ -250,17 +257,20 @@ impl Topology {
         if let Some((_, m)) = best {
             return Ok(m);
         }
-        if comps.len() >= 2
-            && comps[0] == "home"
+        let hm: Vec<&str> = self.home_mount.split('/').filter(|c| !c.is_empty()).collect();
+        let n = hm.len();
+        if n > 0
+            && comps.len() >= n + 1
+            && comps[..n] == hm[..]
             && let Some(home) = self.home_server()
-            && let Some(acct) = self.account(comps[1])
+            && let Some(acct) = self.account(comps[n])
             && is_valid_username(&acct.username)
             && self.user_allowed(node, acct)
         {
             return Ok(Mapped {
                 server_id: home.id,
                 rel_root: format!("{}/{}", clean_root(&self.home_root), acct.username),
-                rel_path: rel(&comps[2..]),
+                rel_path: rel(&comps[n + 1..]),
             });
         }
         Err(MapErr::NotNfsPath)
@@ -298,6 +308,11 @@ impl Topology {
             })
             .collect();
         let (home_server, home_root) = home_setting(&mut *conn).await?;
+        let home_mount = home_mount(&mut *conn).await?;
+        // the home share is mounted as the homes, not as a share
+        let home_share = home_share(&mut *conn).await?;
+        let mut shares: Vec<Share> = shares;
+        shares.retain(|s| Some(s.id) != home_share);
         let acct_rows: Vec<(String, i32, Option<i32>, Option<i64>)> = sqlx::query_as(
             "SELECT l.username, l.uid, g.gid, l.group_id FROM linux_accounts l
              LEFT JOIN linux_groups g ON g.id = l.group_id ORDER BY l.username",
@@ -312,12 +327,31 @@ impl Topology {
         for (g, u) in rows {
             members.entry(g).or_default().insert(u);
         }
-        Ok(Topology { servers, allowed, shares, home_server, home_root, accounts, members })
+        Ok(Topology { servers, allowed, shares, home_server, home_root, home_mount, accounts, members })
     }
 }
 
 /// (dari-home server id, its home export root).
 pub async fn home_setting(conn: &mut PgConnection) -> sqlx::Result<(Option<i64>, String)> {
+    // a chosen NFS share: its storage server (by address) and export path
+    if let Some(share) = home_share(&mut *conn).await? {
+        let row: Option<(IpNet, String)> = sqlx::query_as("SELECT server_ip, export_path FROM nfs_shares WHERE id = $1")
+            .bind(share)
+            .fetch_optional(&mut *conn)
+            .await?;
+        if let Some((ip, path)) = row {
+            let server: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM servers WHERE server_type = 'storage' AND (host(ip) = host($1) OR host(nfs_ip) = host($1)) ORDER BY id LIMIT 1",
+            )
+            .bind(ip)
+            .fetch_optional(&mut *conn)
+            .await?;
+            let root = clean_root(path.trim());
+            if is_valid_abs_path(&root) {
+                return Ok((server, root));
+            }
+        }
+    }
     let id = crate::db::get_setting(&mut *conn, SETTING_HOME_SERVER).await?.and_then(|v| v.trim().parse().ok());
     let root = crate::db::get_setting(&mut *conn, SETTING_HOME_ROOT)
         .await?
@@ -325,6 +359,36 @@ pub async fn home_setting(conn: &mut PgConnection) -> sqlx::Result<(Option<i64>,
         .filter(|r| is_valid_abs_path(r))
         .unwrap_or_else(|| DEFAULT_HOME_ROOT.to_string());
     Ok((id, root))
+}
+
+/// The NFS share chosen for the homes, if any.
+pub async fn home_share(conn: &mut PgConnection) -> sqlx::Result<Option<i64>> {
+    Ok(crate::db::get_setting(&mut *conn, SETTING_HOME_SHARE).await?.and_then(|v| v.trim().parse().ok()))
+}
+
+/// Where nodes mount the homes.
+pub async fn home_mount(conn: &mut PgConnection) -> sqlx::Result<String> {
+    Ok(crate::db::get_setting(&mut *conn, SETTING_HOME_MOUNT)
+        .await?
+        .map(|r| clean_root(r.trim()))
+        .filter(|r| valid_home_mount(r))
+        .unwrap_or_else(|| DEFAULT_HOME_MOUNT.to_string()))
+}
+
+/// `/home`, or a directory that does not shadow a system directory.
+pub fn valid_home_mount(p: &str) -> bool {
+    if p == DEFAULT_HOME_MOUNT {
+        return true;
+    }
+    if !is_valid_abs_path(p) || p == "/" {
+        return false;
+    }
+    let top = p.trim_start_matches('/').split('/').next().unwrap_or_default();
+    !matches!(
+        top,
+        "bin" | "boot" | "dev" | "etc" | "home" | "lib" | "lib32" | "lib64" | "libx32" | "proc" | "root" | "run" | "sbin"
+            | "sys" | "usr" | "var" | "tmp" | "snap" | "lost+found"
+    )
 }
 
 #[cfg(test)]
@@ -375,6 +439,7 @@ pub mod tests {
             ],
             home_server: Some(1),
             home_root: "/dari-home".into(),
+            home_mount: "/home".into(),
             accounts: vec![
                 Acct { username: "alice".into(), uid: 70001, gid: Some(70010), group_id: Some(10) },
                 Acct { username: "bob".into(), uid: 70002, gid: Some(70011), group_id: Some(11) },

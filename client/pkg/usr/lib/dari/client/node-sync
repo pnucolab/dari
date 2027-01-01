@@ -169,17 +169,21 @@ master="# DARI automounter - managed by dari-client"
 home_addr=$(jq -r '.home_server_address // .home_server_ip // empty' <<< "$CFG")
 home_same=$(jq -r 'if has("home_server_same_site") then (.home_server_same_site | tostring) else "" end' <<< "$CFG")
 home_root=$(jq -r '.home_root // "/dari-home"' <<< "$CFG")
+home_mount=$(jq -r '.home_mount // "/home"' <<< "$CFG")
+home_mount=${home_mount%/}
 if [ -n "$home_addr" ]; then
     if ! valid_path "$home_root"; then
-        log "invalid home_root from API; /home not mounted"
+        log "invalid home_root from API; homes not mounted"
+    elif [ "$home_mount" != /home ] && ! valid_mount_point "$home_mount"; then
+        log "invalid home_mount from API; homes not mounted"
     else
         valid_bool "$home_same" || home_same=""
         if addr=$(nfs_address "$home_addr"); then
             write_if_changed "$AUTO_HOME" 644 "* -fstype=nfs4,$(mount_opts "${home_same:-false}") $addr:${home_root%/}/&" && changed=1
             master+="
-/home $AUTO_HOME --timeout=600"
+$home_mount $AUTO_HOME --timeout=600"
         else
-            log "invalid home server address from DARI; /home not mounted"
+            log "invalid home server address from DARI; homes not mounted"
         fi
     fi
 fi

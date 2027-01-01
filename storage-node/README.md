@@ -70,6 +70,10 @@ debconf asks for `api_url` (e.g. `https://dari.example.com/api`) and `api_key` (
      `secure`, `root_squash` and any `sec=` are always removed and
      `root_squash,sec=sys,secure` is appended. Paths must match `^/[A-Za-z0-9._/-]+$`, without
      `..`, not `/`. `/etc/exports` itself is left to the administrator.
+5. **Export candidates** (`POST /api/storage/export-candidates`, every 10 minutes): the mount
+   points of local file systems (ext3/4, XFS, ZFS, Btrfs; not `/`, `/boot`, `/usr`, `/var`,
+   `/tmp`) with their first-level directories, and the paths in `/etc/exports`, at most 500.
+   Admin > NFS shares offers them when a share is added.
 
 ### Node ops (`dari-node-ops.service`)
 

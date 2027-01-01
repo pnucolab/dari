@@ -205,9 +205,12 @@ re-applied from the last good list. During a building partition:
 ### NFS (autofs)
 
 - `/etc/auto.master.d/dari.autofs` + `/etc/dari/auto.home` + `/etc/dari/auto.dari.<hash>` maps.
-- `/home/<user>` is automounted from the DARI home server
+- `<home_mount>/<user>` (`home_mount` default `/home`) is automounted from the DARI home server
   (`<home_server_address>:<home_root>/<user>`, `home_root` default `/dari-home`; the storage
-  server exports each home separately, only to the nodes its user may log in to).
+  server exports each home separately, only to the nodes its user may log in to). Both come
+  from Admin > NFS shares (home directory share and mount directory); another mount directory
+  than `/home` follows the rules for share mount points, and the users' LDAP `homeDirectory`
+  follows it.
   At first install existing local homes move from `/home/<user>` to `/home.local/<user>`
   (`/etc/passwd` updated); removal moves them back.
 - Shares (**Admin > NFS shares**) are mounted at their mount point when this node's allowed groups

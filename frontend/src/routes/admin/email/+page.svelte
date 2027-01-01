@@ -124,6 +124,10 @@
     let allGroups = $state([]);
     /** @type {string[]} empty: every active user (group admins: all their groups) */
     let mailGroups = $state([]);
+    /** 'default' (the SMTP setting), 'none', or 'group:<name>' */
+    let mailPrefix = $state('default');
+    let defaultPrefix = $derived(String(data.smtp?.smtp_subject_prefix ?? '').trim());
+    let prefixText = $derived(mailPrefix === 'none' ? '' : mailPrefix === 'default' ? defaultPrefix : `[${mailPrefix.slice(6)}]`);
     onMount(async () => {
         const r = await apiGet('groups');
         if (r.ok && Array.isArray(r.data)) allGroups = r.data;
@@ -140,7 +144,7 @@
         const formdata = new FormData(form);
         mailBusy = true;
         mailResult = null;
-        const response = await post('emailsend', { subject: formdata.get('subject'), body: formdata.get('body'), groups: mailGroups.join(',') });
+        const response = await post('emailsend', { subject: formdata.get('subject'), body: formdata.get('body'), groups: mailGroups.join(','), prefix: mailPrefix });
         mailBusy = false;
         if (response.ok) {
             mailResult = { ok: true, message: `${i18n.t('admin.email.sent')} (${response.data?.recipients ?? 0})` };
@@ -262,7 +266,17 @@
                 </div>
                 <div class="grid gap-2">
                     <Label for="email_subject">{i18n.t('admin.email.subject')}</Label>
-                    <Input type="text" id="email_subject" name="subject" required />
+                    <div class="flex gap-2">
+                        <Select id="email_prefix" bind:value={mailPrefix} class="w-56 shrink-0" aria-label={i18n.t('admin.email.prefix')}>
+                            <option value="default">{groupRole ? i18n.t('admin.email.prefix_default') : `${i18n.t('admin.email.prefix_default')}${defaultPrefix ? ` ${defaultPrefix}` : ''}`}</option>
+                            <option value="none">{i18n.t('admin.email.prefix_none')}</option>
+                            {#each allGroups as g (g.pk)}
+                            <option value={`group:${g.name}`}>[{g.name}]</option>
+                            {/each}
+                        </Select>
+                        <Input type="text" id="email_subject" name="subject" required />
+                    </div>
+                    {#if prefixText}<span class="text-xs text-gray-500">{prefixText} …</span>{/if}
                 </div>
                 <div class="grid gap-2">
                     <Label for="email_body">{i18n.t('admin.email.body')}</Label>

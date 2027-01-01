@@ -608,7 +608,8 @@ pub async fn register(
     let (subject, body) = mail::verification_mail(&st.cfg.public_url, &token, &common::lang(&headers));
     mail::enqueue(&mut *tx, &st.keys, &email, &subject, &body).await?;
     // LDAP entry exists from the start (password lives only in LDAP) but stays locked until approval.
-    ldap_create_user(&st, &LdapUser { username: username.clone(), uid, gid, shell }, &password, true).await?;
+    let home_base = crate::topology::home_mount(&mut tx).await?;
+    ldap_create_user(&st, &LdapUser { username: username.clone(), uid, gid, shell, home_base }, &password, true).await?;
     if let Err(e) = tx.commit().await {
         let _ = st.ldap.delete_user(&username).await;
         return Err(e.into());

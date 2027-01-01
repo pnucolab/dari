@@ -1,5 +1,5 @@
 Package: dari-storage-node
-Version: 2.4.1
+Version: 2.4.2
 Architecture: amd64
 Maintainer: DARI Admin <admin@dari.com>
 Pre-Depends: debconf

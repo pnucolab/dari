@@ -71,7 +71,6 @@
     "nfs.search_server": "Search servers...",
     "nfs.error": "Failed to save the NFS share.",
     "nfs.home_title": "Home directory settings",
-    "nfs.home_server": "Home directory server (dari-home export)",
     "nfs.none": "None",
     "nfs.loading": "Loading NFS shares...",
     "nfs.no_shares": "No NFS shares registered.",
@@ -139,7 +138,6 @@
     "servers.api_key_copied": "Copied.",
     "nfs.error_required": "Enter the name and select a storage server.",
     "nfs.error_path": "The export path and the mount path must be absolute paths (letters, digits, . _ - /), not \"/\" and without \"..\".",
-    "nfs.path_hint": "Paths must be absolute, use only letters, digits and . _ - /, must not be \"/\" and must not contain \"..\".",
     "users.error": "The request failed.",
     "users.error_linuxid": "The Linux username must start with a lowercase letter and contain only lowercase letters and digits (1-31 characters).",
     "users.password_hint": "At least {{min}} characters. Leave empty to keep the current password.",
@@ -246,8 +244,6 @@
     "packages.approve_title": "Approve package request",
     "packages.reject_title": "Reject package request",
     "packages.approve_hint": "Approving runs apt on the server right away. It simulates first and records a failure instead of running if other packages would be removed or a protected package would be touched.",
-    "nfs.home_root": "Home export path (on the storage server)",
-    "nfs.home_root_hint": "Directory on the home server that holds the user homes (<path>/<user>). Default /dari-home; each home is exported only to the compute servers that user may log in to. Changing it does not move existing homes.",
     "settings.wg_mtu": "WireGuard MTU (cross-site tunnels)",
     "settings.wg_mtu_hint": "MTU of the WireGuard tunnels between satellites (1280–8920). Leave empty for the default 1420. Raise it only if the path between buildings supports jumbo frames.",
     "sites.endpoint": "Satellite endpoint (optional)",
@@ -389,5 +385,10 @@
     "oauth.link_oauth2": "OAuth2 (introspection)",
     "oauth.link_token": "Connection token",
     "oauth.linked": "Connected",
-    "oauth.not_linked": "Not connected"
+    "oauth.not_linked": "Not connected",
+    "email.prefix": "Subject prefix",
+    "email.prefix_default": "Default prefix",
+    "email.prefix_none": "No prefix",
+    "nfs.home_share": "Home directory share",
+    "nfs.home_mount": "Mount directory"
 }

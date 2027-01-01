@@ -152,8 +152,24 @@ pub async fn send(smtp: &SmtpCfg, to: &str, subject: &str, body: &str) -> anyhow
 
 /// Queue one mail (the body may contain a token: encrypted at rest).
 pub async fn enqueue<'e>(ex: impl PgExecutor<'e>, keys: &Keys, to: &str, subject: &str, body: &str) -> anyhow::Result<()> {
+    enqueue_with_prefix(ex, keys, to, subject, body, None).await
+}
+
+/// `prefix`: the subject prefix instead of the configured one (`Some("")`: none).
+pub async fn enqueue_with_prefix<'e>(
+    ex: impl PgExecutor<'e>,
+    keys: &Keys,
+    to: &str,
+    subject: &str,
+    body: &str,
+    prefix: Option<&str>,
+) -> anyhow::Result<()> {
     let body_enc = crypto::seal_str(&keys.secretbox, AAD_MAIL, body)?;
-    jobs::enqueue(ex, jobs::SERVE, jobs::MAIL_SEND, json!({ "to": to, "subject": subject, "body_enc": body_enc })).await?;
+    let mut payload = json!({ "to": to, "subject": subject, "body_enc": body_enc });
+    if let Some(p) = prefix {
+        payload["subject_prefix"] = json!(p);
+    }
+    jobs::enqueue(ex, jobs::SERVE, jobs::MAIL_SEND, payload).await?;
     Ok(())
 }
 
@@ -162,7 +178,10 @@ pub async fn run_job(pool: &PgPool, cfg: &Config, keys: &Keys, payload: &serde_j
     let to = payload["to"].as_str().context("to")?;
     let subject = payload["subject"].as_str().unwrap_or_default();
     let body = crypto::open_str(&keys.secretbox, AAD_MAIL, payload["body_enc"].as_str().context("body")?)?;
-    let smtp = load_smtp(pool, cfg, keys).await?;
+    let mut smtp = load_smtp(pool, cfg, keys).await?;
+    if let Some(p) = payload["subject_prefix"].as_str() {
+        smtp.smtp_subject_prefix = p.to_string();
+    }
     send(&smtp, to, subject, &body).await
 }
 

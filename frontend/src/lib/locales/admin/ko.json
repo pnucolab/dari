@@ -71,7 +71,6 @@
     "nfs.search_server": "서버 검색...",
     "nfs.error": "NFS 공유를 설정하는 데 실패하였습니다.",
     "nfs.home_title": "홈 디렉토리 설정",
-    "nfs.home_server": "홈 디렉토리 서버 (dari-home 내보내기)",
     "nfs.none": "선택 안 함",
     "nfs.loading": "NFS 공유 정보를 불러오는 중입니다...",
     "nfs.no_shares": "등록된 NFS 공유가 없습니다.",
@@ -139,7 +138,6 @@
     "servers.api_key_copied": "복사되었습니다.",
     "nfs.error_required": "이름을 입력하고 스토리지 서버를 선택하세요.",
     "nfs.error_path": "내보내기 경로와 마운트 경로는 절대 경로(영문, 숫자, . _ - /)여야 하며 \"/\"이거나 \"..\"를 포함할 수 없습니다.",
-    "nfs.path_hint": "경로는 절대 경로여야 하며 영문, 숫자, . _ - / 만 사용할 수 있습니다. \"/\"이거나 \"..\"를 포함할 수 없습니다.",
     "users.error": "요청에 실패했습니다.",
     "users.error_linuxid": "Linux 사용자명은 영문 소문자로 시작하고 영문 소문자와 숫자만 포함해야 합니다 (1-31자).",
     "users.password_hint": "{{min}}자 이상. 비워두면 현재 비밀번호를 유지합니다.",
@@ -246,8 +244,6 @@
     "packages.approve_title": "패키지 요청 승인",
     "packages.reject_title": "패키지 요청 거절",
     "packages.approve_hint": "승인하면 서버에서 바로 apt가 실행됩니다. 먼저 시뮬레이션으로 확인하며, 다른 패키지가 제거되거나 보호된 패키지에 영향이 있으면 실행하지 않고 실패로 기록됩니다.",
-    "nfs.home_root": "홈 디렉토리 내보내기 경로 (스토리지 서버)",
-    "nfs.home_root_hint": "홈 디렉토리 서버에서 사용자 홈(<경로>/<아이디>)이 있는 디렉토리입니다. 기본값은 /dari-home이며, 사용자마다 그 사용자가 접속할 수 있는 컴퓨트 서버에만 내보냅니다. 이미 홈이 있는 상태에서 바꾸면 데이터는 옮겨지지 않습니다.",
     "settings.wg_mtu": "WireGuard MTU (사이트 간 터널)",
     "settings.wg_mtu_hint": "위성 사이 WireGuard 터널의 MTU입니다 (1280~8920). 비워 두면 기본값 1420을 사용합니다. 건물 간 경로가 점보 프레임을 지원할 때만 늘리세요.",
     "sites.endpoint": "위성 엔드포인트 (선택)",
@@ -389,5 +385,10 @@
     "oauth.link_oauth2": "OAuth2 (토큰 확인)",
     "oauth.link_token": "연결 토큰",
     "oauth.linked": "연결됨",
-    "oauth.not_linked": "미연결"
+    "oauth.not_linked": "미연결",
+    "email.prefix": "제목 머리말",
+    "email.prefix_default": "기본 머리말",
+    "email.prefix_none": "머리말 없음",
+    "nfs.home_share": "홈 디렉토리 공유 폴더",
+    "nfs.home_mount": "마운트 디렉토리"
 }

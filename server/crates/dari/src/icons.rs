@@ -174,7 +174,7 @@ fn serve(icons: Option<Arc<Icons>>, mime: &'static str, pick: fn(&Icons) -> &Vec
         Some(i) => (
             [
                 (header::CONTENT_TYPE, HeaderValue::from_static(mime)),
-                (header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=3600")),
+                (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
             ],
             pick(&i).clone(),
         )
@@ -184,8 +184,21 @@ fn serve(icons: Option<Arc<Icons>>, mime: &'static str, pick: fn(&Icons) -> &Vec
 
 /// `GET /api/favicon.ico`
 pub async fn favicon_ico(State(st): State<Shared>) -> ApiResult<Response> {
-    Ok(serve(current(&st).await?, "image/x-icon", |i| &i.ico))
+    match current(&st).await? {
+        // the built-in icon, so that pages can always link this one (no default icon flashing first)
+        None => Ok((
+            [
+                (header::CONTENT_TYPE, HeaderValue::from_static("image/x-icon")),
+                (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+            ],
+            DEFAULT_ICO,
+        )
+            .into_response()),
+        some => Ok(serve(some, "image/x-icon", |i| &i.ico)),
+    }
 }
+
+const DEFAULT_ICO: &[u8] = include_bytes!("../assets/default-favicon.ico");
 
 /// `GET /api/favicon.png`
 pub async fn favicon_png(State(st): State<Shared>) -> ApiResult<Response> {
