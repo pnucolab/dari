@@ -15,7 +15,7 @@ case "$1" in
             systemctl disable "$unit" 2>/dev/null || true
         done
         # the owner lab's admins lose sudo with the package
-        rm -f /etc/sudoers.d/dari-lab
+        rm -f /etc/sudoers.d/00-dari-lab /etc/sudoers.d/dari-lab
 
         # unmount the DARI automounts before their maps disappear
         systemctl stop autofs 2>/dev/null || true

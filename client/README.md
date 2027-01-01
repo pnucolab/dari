@@ -264,7 +264,7 @@ errors; exit status 0 only without errors. Every request is logged in DARI ("Lab
 ### Owner lab: sudo
 
 If DARI assigns this server an **owner lab** (Admin > Servers; only labs among the server's
-allowed groups), node-sync writes `/etc/sudoers.d/dari-lab` (0440, checked with `visudo -cf`
+allowed groups), node-sync writes `/etc/sudoers.d/00-dari-lab` (0440, first in order so that the server's own rules, e.g. a local NOPASSWD rule, keep precedence, checked with `visudo -cf`
 before it is moved into place; removed when the owner lab is cleared):
 
 ```
@@ -323,7 +323,7 @@ these, classical names are ignored — there is no classical fallback).
 /etc/dari/auto.home, auto.dari.* generated autofs maps
 /etc/auto.master.d/dari.autofs   generated autofs master map
 /etc/dari/scratch                scratch dir + purge days (for dari-scratch-purge)
-/etc/sudoers.d/dari-lab          owner-lab sudo rule (0440), only with an owner lab
+/etc/sudoers.d/00-dari-lab       owner-lab sudo rule (0440), only with an owner lab
 /etc/nslcd.conf                  generated (0600)
 /var/lib/dari/routes             last good list of routes to the other sites ("subnet via")
 /var/lib/dari/requested-packages packages installed through DARI package requests

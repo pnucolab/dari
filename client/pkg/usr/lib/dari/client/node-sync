@@ -3,7 +3,7 @@
 # minute and by the package's postinst).
 #  - LDAP (nslcd): PQ-only LDAPS, this site's replica first then central (failover), pinned CA
 #    bundle, per-node bind DN + password
-#  - owner lab: sudo for the lab's admins (/etc/sudoers.d/dari-lab)
+#  - owner lab: sudo for the lab's admins (/etc/sudoers.d/00-dari-lab)
 #  - local scratch directory (root:root 1777) and its purge settings
 #  - static routes to the other sites' NFS subnets via this building's satellite (proto 222)
 #  - autofs maps for /home and the NFS shares assigned to this node's groups (always nfs_ip)
@@ -25,7 +25,10 @@ CONF=/etc/dari/client.conf
 
 AUTOFS_MASTER=/etc/auto.master.d/dari.autofs
 AUTO_HOME=$DARI_DIR/auto.home
-SUDOERS=/etc/sudoers.d/dari-lab
+# first in sudoers.d order: sudo applies the last matching rule, so the server's own rules (e.g. a
+# NOPASSWD rule of a local admin) keep precedence over DARI's
+SUDOERS=/etc/sudoers.d/00-dari-lab
+OLD_SUDOERS=/etc/sudoers.d/dari-lab     # before 2.6.4
 SCRATCH_CONF=$DARI_DIR/scratch          # "<dir> <purge days>" for dari-scratch-purge
 
 repin_ca=0 rotate=0
@@ -75,6 +78,10 @@ sudo_sync() {
     local lab sgrp content tmp
     lab=$(jq -r '.owner_lab.group // empty' <<< "$CFG")
     sgrp=$(jq -r '.owner_lab.sudo_group // empty' <<< "$CFG")
+    if [ -e "$OLD_SUDOERS" ]; then
+        rm -f "$OLD_SUDOERS"
+        log "removed $OLD_SUDOERS (now $SUDOERS)"
+    fi
     if [ -z "$lab" ]; then
         if [ -e "$SUDOERS" ]; then
             rm -f "$SUDOERS"
