@@ -404,5 +404,6 @@
     "nfs.kind": "방식",
     "nfs.source": "원본",
     "nfs.import": "가져오기",
-    "nfs.no_reports": "보고된 마운트가 없습니다."
+    "nfs.no_reports": "보고된 마운트가 없습니다.",
+    "servers.stats_igpu": "내장 GPU 포함"
 }

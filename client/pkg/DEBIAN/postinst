@@ -148,6 +148,8 @@ CONF
         fi
         install -d -m 700 /var/spool/dari/logins
         systemctl daemon-reload 2>/dev/null || true
+        systemctl enable dari-allsmi.service >/dev/null 2>&1 || true
+        systemctl restart dari-allsmi.service 2>/dev/null || true
         systemctl enable dari-update.timer dari-node-ops.service \
             dari-nfssudo.socket dari-sudo-forward.timer dari-scratch-purge.timer >/dev/null 2>&1 || true
         systemctl start dari-update.timer dari-nfssudo.socket dari-sudo-forward.timer dari-scratch-purge.timer 2>/dev/null || true

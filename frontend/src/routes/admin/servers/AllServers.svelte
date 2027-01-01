@@ -1,4 +1,5 @@
 <script>
+    import StatsCells from '#lib/components/StatsCells.svelte';
     import {
         Card,
         Table,
@@ -53,6 +54,7 @@
     /** @type {number | string | null} */
     let editPurgeDays = $state(0);
     let editHomeRemovalDays = $state(0);
+    let editIgpu = $state(false);
     /** @type {string | null} translated error message */
     let formError = $state(null);
 
@@ -171,6 +173,7 @@
         editScratchDir = server.scratch_dir || '/scratch';
         editPurgeDays = server.scratch_purge_days ?? 0;
         editHomeRemovalDays = server.home_removal_days ?? 0;
+        editIgpu = !!server.stats_igpu;
         formError = null;
         serverModal = true;
     }
@@ -232,6 +235,7 @@
             body.lab_group_pk = selectedLab ? Number(selectedLab.pk) : null;
             body.scratch_dir = scratchDir;
             body.scratch_purge_days = purgeDays;
+            body.stats_igpu = editIgpu;
         }
         if (addServerType === 'storage') {
             const homeDays = Number(editHomeRemovalDays === '' || editHomeRemovalDays === null ? 0 : editHomeRemovalDays);
@@ -355,6 +359,13 @@
             </Label>
         </div>
         <p class="text-sm text-gray-500">{i18n.t('admin.servers.scratch_hint')}</p>
+        <details class="mb-3">
+            <summary class="cursor-pointer text-sm">{i18n.t('admin.nfs.advanced')}</summary>
+            <label class="mt-2 flex items-center gap-2 text-sm">
+                <input type="checkbox" bind:checked={editIgpu} class="rounded" />
+                <span>{i18n.t('admin.servers.stats_igpu')}</span>
+            </label>
+        </details>
         {/if}
         {#if addServerType === 'storage'}
         <Label class="space-y-2 mb-3" style="max-width:240px">
@@ -394,16 +405,17 @@
                 <TableHeadCell>{i18n.t('admin.servers.temperature')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.cpu')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.memory')}</TableHeadCell>
+                <TableHeadCell>GPU</TableHeadCell>
                 <TableHeadCell width="100px">{i18n.t('common.actions')}</TableHeadCell>
             </TableHead>
             <TableBody class="divide-y">
                 {#if !storageServers}
                 <TableBodyRow>
-                    <TableBodyCell colspan="8" class="text-center">{i18n.t('admin.servers.loading')}</TableBodyCell>
+                    <TableBodyCell colspan="9" class="text-center">{i18n.t('admin.servers.loading')}</TableBodyCell>
                 </TableBodyRow>
                 {:else if storageServers.length === 0}
                 <TableBodyRow>
-                    <TableBodyCell colspan="8" class="text-center">{i18n.t('admin.servers.no_storage')}</TableBodyCell>
+                    <TableBodyCell colspan="9" class="text-center">{i18n.t('admin.servers.no_storage')}</TableBodyCell>
                 </TableBodyRow>
                 {:else}
                 {#each storageServers as server}
@@ -412,13 +424,7 @@
                     <TableBodyCell>{server.ip}</TableBodyCell>
                     <TableBodyCell>{@render siteCell(server)}</TableBodyCell>
                     <TableBodyCell><span class="text-xs">{server.has_api_key ? '••••••••' : '-'}</span></TableBodyCell>
-                    {#if stats[server.pk]}
-                    <TableBodyCell>{stats[server.pk].t}</TableBodyCell>
-                    <TableBodyCell>{stats[server.pk].c}</TableBodyCell>
-                    <TableBodyCell>{stats[server.pk].m}</TableBodyCell>
-                    {:else}
-                    <TableBodyCell colspan="3" class="text-center">{i18n.t('admin.servers.no_info')}</TableBodyCell>
-                    {/if}
+                    <StatsCells stats={stats[server.pk]} />
                     <TableBodyCell>
                         <div class="flex gap-1 justify-center">
                             <Button size="sm" color="alternative" class="border-0" onclick={() => openEditModal(server)}><Icon name="edit" class="w-4 h-4" /></Button>
@@ -452,16 +458,17 @@
                 <TableHeadCell>{i18n.t('admin.servers.temperature')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.cpu')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.memory')}</TableHeadCell>
+                <TableHeadCell>GPU</TableHeadCell>
                 <TableHeadCell width="100px">{i18n.t('common.actions')}</TableHeadCell>
             </TableHead>
             <TableBody class="divide-y">
                 {#if !list}
                 <TableBodyRow>
-                    <TableBodyCell colspan="11" class="text-center">{i18n.t('admin.servers.loading')}</TableBodyCell>
+                    <TableBodyCell colspan="12" class="text-center">{i18n.t('admin.servers.loading')}</TableBodyCell>
                 </TableBodyRow>
                 {:else if list.length === 0}
                 <TableBodyRow>
-                    <TableBodyCell colspan="11" class="text-center">{i18n.t(`admin.servers.no_${type}`)}</TableBodyCell>
+                    <TableBodyCell colspan="12" class="text-center">{i18n.t(`admin.servers.no_${type}`)}</TableBodyCell>
                 </TableBodyRow>
                 {:else}
                 {#each list as server}
@@ -479,13 +486,7 @@
                         {/if}
                     </TableBodyCell>
                     <TableBodyCell><span class="text-xs">{server.has_api_key ? '••••••••' : '-'}</span></TableBodyCell>
-                    {#if stats[server.pk]}
-                    <TableBodyCell>{stats[server.pk].t}</TableBodyCell>
-                    <TableBodyCell>{stats[server.pk].c}</TableBodyCell>
-                    <TableBodyCell>{stats[server.pk].m}</TableBodyCell>
-                    {:else}
-                    <TableBodyCell colspan="3" class="text-center">{i18n.t('admin.servers.no_info')}</TableBodyCell>
-                    {/if}
+                    <StatsCells stats={stats[server.pk]} />
                     <TableBodyCell>
                         <div class="flex gap-1 justify-center">
                             <Button size="sm" color="alternative" class="border-0" onclick={() => openEditModal(server)}><Icon name="edit" class="w-4 h-4" /></Button>

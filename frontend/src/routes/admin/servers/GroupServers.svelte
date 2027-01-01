@@ -1,4 +1,5 @@
 <script>
+    import StatsCells from '#lib/components/StatsCells.svelte';
     import {
         Card,
         Table,
@@ -103,6 +104,7 @@
     let editScratchDir = $state('/scratch');
     /** @type {number | string} */
     let editPurgeDays = $state(0);
+    let editIgpu = $state(false);
     /** @type {string | null} */
     let formError = $state(null);
     let saving = $state(false);
@@ -132,6 +134,7 @@
         editGroups = (s.allowed_groups ?? []).filter(n => myGroups.some(g => g.name === n));
         editScratchDir = s.scratch_dir || '/scratch';
         editPurgeDays = s.scratch_purge_days ?? 0;
+        editIgpu = !!s.stats_igpu;
         formError = null;
         serverModal = true;
     }
@@ -158,6 +161,7 @@
             allowed_groups: editGroups.join(','),
             scratch_dir: editScratchDir.trim(),
             scratch_purge_days: purge,
+            stats_igpu: editIgpu,
         };
         if (port !== undefined) body.port = port;
         if (editPk !== null) body.pk = editPk;
@@ -319,6 +323,13 @@
                 <Input type="number" min="0" max="3650" step="1" bind:value={editPurgeDays} />
             </Label>
         </div>
+        <details>
+            <summary class="cursor-pointer text-sm">{i18n.t('admin.nfs.advanced')}</summary>
+            <label class="mt-2 flex items-center gap-2 text-sm">
+                <input type="checkbox" bind:checked={editIgpu} class="rounded" />
+                <span>{i18n.t('admin.servers.stats_igpu')}</span>
+            </label>
+        </details>
         {#if formError}
         {#key formError}
         <Alert color="red" dismissable>{formError}</Alert>
@@ -423,13 +434,14 @@
                 <TableHeadCell>{i18n.t('admin.servers.temperature')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.cpu')}</TableHeadCell>
                 <TableHeadCell>{i18n.t('admin.servers.memory')}</TableHeadCell>
+                <TableHeadCell>GPU</TableHeadCell>
                 <TableHeadCell width="120px">{i18n.t('common.actions')}</TableHeadCell>
             </TableHead>
             <TableBody class="divide-y">
                 {#if !servers}
-                <TableBodyRow><TableBodyCell colspan="10" class="text-center">{i18n.t('admin.servers.loading')}</TableBodyCell></TableBodyRow>
+                <TableBodyRow><TableBodyCell colspan="11" class="text-center">{i18n.t('admin.servers.loading')}</TableBodyCell></TableBodyRow>
                 {:else if servers.length === 0}
-                <TableBodyRow><TableBodyCell colspan="10" class="text-center">{i18n.t('admin.servers.no_compute')}</TableBodyCell></TableBodyRow>
+                <TableBodyRow><TableBodyCell colspan="11" class="text-center">{i18n.t('admin.servers.no_compute')}</TableBodyCell></TableBodyRow>
                 {:else}
                 {#each servers as s (s.pk)}
                 <TableBodyRow>
@@ -439,13 +451,7 @@
                     <TableBodyCell>{i18n.t(`admin.enroll.type_${s.server_type}`)}</TableBodyCell>
                     <TableBodyCell>{s.lab_group ?? labName(s.lab_group_pk)}</TableBodyCell>
                     <TableBodyCell class="whitespace-normal">{(s.allowed_groups ?? []).join(', ') || i18n.t('common.all')}</TableBodyCell>
-                    {#if stats[s.pk]}
-                    <TableBodyCell>{stats[s.pk].t}</TableBodyCell>
-                    <TableBodyCell>{stats[s.pk].c}</TableBodyCell>
-                    <TableBodyCell>{stats[s.pk].m}</TableBodyCell>
-                    {:else}
-                    <TableBodyCell colspan="3" class="text-center">{i18n.t('admin.servers.no_info')}</TableBodyCell>
-                    {/if}
+                    <StatsCells stats={stats[s.pk]} />
                     <TableBodyCell>
                         <div class="flex gap-1 justify-center">
                             <Button size="sm" color="alternative" class="border-0" title={i18n.t('common.edit')} aria-label={i18n.t('common.edit')} onclick={() => openEdit(s)}><Icon name="edit" class="w-4 h-4" /></Button>

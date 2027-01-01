@@ -63,6 +63,7 @@ pub struct ServerOut {
     scratch_dir: String,
     scratch_purge_days: i32,
     home_removal_days: i32,
+    stats_igpu: bool,
 }
 
 #[derive(FromRow)]
@@ -82,6 +83,7 @@ struct AdminServerRow {
     scratch_dir: String,
     scratch_purge_days: i32,
     home_removal_days: i32,
+    stats_igpu: bool,
 }
 
 pub async fn servers(State(st): State<Shared>, _a: Admin) -> ApiResult<Json<Vec<ServerOut>>> {
@@ -95,7 +97,7 @@ async fn list_servers(st: &Shared, labs: Option<&[i64]>) -> ApiResult<Json<Vec<S
     let rows: Vec<AdminServerRow> = sqlx::query_as(
         "SELECT v.id, v.domainname, v.ip, v.port, v.visible, v.server_type, v.ldap_bind_set,
                 v.site_id, s.name AS site_name, v.nfs_ip, v.lab_group_id, g.name AS lab_group, v.scratch_dir,
-                v.scratch_purge_days, v.home_removal_days
+                v.scratch_purge_days, v.home_removal_days, v.stats_igpu
          FROM servers v LEFT JOIN sites s ON s.id = v.site_id LEFT JOIN linux_groups g ON g.id = v.lab_group_id
          WHERE $1::bigint[] IS NULL OR v.lab_group_id = ANY($1)
          ORDER BY v.id",
@@ -123,6 +125,7 @@ async fn list_servers(st: &Shared, labs: Option<&[i64]>) -> ApiResult<Json<Vec<S
                 scratch_dir: r.scratch_dir,
                 scratch_purge_days: r.scratch_purge_days,
                 home_removal_days: r.home_removal_days,
+                stats_igpu: r.stats_igpu,
             })
             .collect(),
     ))
@@ -139,39 +142,63 @@ pub async fn servers_stats(State(st): State<Shared>, _a: Admin) -> ApiResult<Jso
     stats_of(&st, None).await
 }
 
+/// The nodes' last resource reports (pushed by node-sync); older than 3 minutes counts as none.
 async fn stats_of(st: &Shared, labs: Option<&[i64]>) -> ApiResult<Json<Value>> {
-    let mut conn = st.pool.acquire().await?;
-    // over the site networks when the DARI host has an address there (routed via the satellites)
-    let private = super::sites::central_nfs_ip(&mut conn).await?.is_some();
-    let rows: Vec<(i64, IpNet, Option<IpNet>)> =
-        sqlx::query_as("SELECT id, ip, nfs_ip FROM servers WHERE $1::bigint[] IS NULL OR lab_group_id = ANY($1) ORDER BY id")
-            .bind(labs)
-            .fetch_all(&mut *conn)
-            .await?;
-    drop(conn);
-    let mut tasks = tokio::task::JoinSet::new();
-    for (id, ip, nfs) in rows {
-        let http = st.http.clone();
-        let target = nfs.filter(|_| private).map(|n| n.addr()).unwrap_or(ip.addr());
-        tasks.spawn(async move {
-            let url = format!("http://{}/stats", host_port(target, 8438));
-            let value = match http.get(url).send().await {
-                Ok(r) if r.status().is_success() => match r.bytes().await {
-                    Ok(b) if b.len() <= 1024 * 1024 => serde_json::from_slice::<Value>(&b).unwrap_or(Value::Null),
-                    _ => Value::Null,
-                },
-                _ => Value::Null,
-            };
-            (id, value)
-        });
-    }
-    let mut out = BTreeMap::new();
-    while let Some(res) = tasks.join_next().await {
-        if let Ok((id, v)) = res {
-            out.insert(id.to_string(), v);
-        }
-    }
+    let rows: Vec<(i64, Option<Value>, bool)> = sqlx::query_as(
+        "SELECT id, CASE WHEN stats_at > now() - interval '3 minutes' THEN stats END, stats_igpu FROM servers
+         WHERE $1::bigint[] IS NULL OR lab_group_id = ANY($1) ORDER BY id",
+    )
+    .bind(labs)
+    .fetch_all(&st.pool)
+    .await?;
+    let out: BTreeMap<String, Value> = rows
+        .into_iter()
+        .map(|(id, v, igpu)| {
+            let v = v.map(|mut v| {
+                // integrated GPUs (part of the CPU) are left out unless the server counts them
+                if !igpu && let Some(g) = v.get_mut("gpus").and_then(Value::as_array_mut) {
+                    g.retain(|x| x.get("integrated") != Some(&Value::Bool(true)));
+                }
+                v
+            });
+            (id.to_string(), v.unwrap_or(Value::Null))
+        })
+        .collect();
     Ok(Json(json!(out)))
+}
+
+fn num(v: &Value, k: &str) -> Value {
+    match v.get(k).and_then(Value::as_f64) {
+        Some(x) if x.is_finite() && x >= 0.0 && x < 1e16 => json!((x * 10.0).round() / 10.0),
+        _ => Value::Null,
+    }
+}
+
+/// `POST /api/node/stats`: temperature, CPU and memory use, GPUs (from all-smi).
+pub async fn node_stats(State(st): State<Shared>, headers: HeaderMap, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
+    let srv = node_auth(&st, &headers).await?;
+    let gpus: Vec<Value> = body
+        .get("gpus")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(64)
+        .map(|g| {
+            let name: String = g.get("name").and_then(Value::as_str).unwrap_or_default().chars().filter(|c| !c.is_control()).take(80).collect();
+            let integrated = g.get("integrated").is_some_and(|i| i.as_f64().is_some_and(|x| x > 0.0) || i.as_bool() == Some(true));
+            json!({ "name": name, "util": num(g, "util"), "mem_used": num(g, "mem_used"), "mem_total": num(g, "mem_total"),
+                "temp": num(g, "temp"), "integrated": integrated })
+        })
+        .collect();
+    let stats = json!({
+        "cpu": num(&body, "cpu"),
+        "temp": num(&body, "temp"),
+        "mem_used": num(&body, "mem_used"),
+        "mem_total": num(&body, "mem_total"),
+        "gpus": gpus,
+    });
+    sqlx::query("UPDATE servers SET stats = $2, stats_at = now() WHERE id = $1").bind(srv.id).bind(stats).execute(&st.pool).await?;
+    Ok(success())
 }
 
 #[derive(Serialize, FromRow)]
@@ -245,6 +272,9 @@ pub struct ServerP {
     /// days after deactivation until a user's home on this server is archived and removed (0 = never)
     #[serde(default, deserialize_with = "lenient::opt_i64")]
     home_removal_days: Option<i64>,
+    /// advanced: count integrated GPUs in the stats (missing = unchanged)
+    #[serde(default, deserialize_with = "lenient::opt_bool")]
+    stats_igpu: Option<bool>,
 }
 
 async fn group_ids(conn: &mut PgConnection, names: &[String]) -> ApiResult<Vec<i64>> {
@@ -436,6 +466,9 @@ async fn save(st: &Shared, actor: &str, p: ServerP) -> ApiResult<Json<Value>> {
     .bind(home_removal)
     .execute(&mut *tx)
     .await?;
+    if let Some(igpu) = p.stats_igpu {
+        sqlx::query("UPDATE servers SET stats_igpu = $2 WHERE id = $1").bind(id).bind(igpu).execute(&mut *tx).await?;
+    }
     sqlx::query("DELETE FROM server_allowed_groups WHERE server_id = $1").bind(id).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO server_allowed_groups (server_id, group_id) SELECT $1, unnest($2::bigint[])")
         .bind(id)

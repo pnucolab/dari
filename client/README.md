@@ -11,7 +11,7 @@ Debian package that connects a server to DARI (formerly `dari-compute-node`):
    lab admin's own labs' entries), `sudo` for the admins of the server's **owner lab**, approved
    **package requests** on shared servers
 4. **Local scratch** directory (like `/tmp`) with optional age-based purge
-5. **GPU monitoring** with [all-smi](https://github.com/lablup/all-smi) (API mode, polled by DARI)
+5. **Resource monitoring** with a bundled [all-smi](https://github.com/lablup/all-smi) (temperature, CPU, memory, GPUs; reported to DARI every minute)
 
 Storage servers use the companion package [`dari-storage-node`](../storage-node/README.md).
 
@@ -79,7 +79,6 @@ debconf asks for:
 | `api_url` | the DARI server (`dari.example.com`) or its API URL (`https://dari.example.com/api`) |
 | `api_key` | the node's API key (stored in `/etc/dari/api-key`, mode 0600; not kept in debconf); empty = enroll automatically |
 | `ldap_uri` | optional override: space-separated `ldaps://host[:port]` URIs, tried in order (default: the URIs announced by DARI) |
-| `allsmi_port` | all-smi API port (default 9100) |
 
 Unattended installs can preseed `dari-client/api_url` (string) and
 `dari-client/api_key` (password) with `debconf-set-selections`.
@@ -300,7 +299,11 @@ left alone and logged) and writes `/etc/dari/scratch`. `dari-scratch-purge.timer
 
 ### all-smi
 
-`Recommends: all-smi`. DARI polls the all-smi API port (`allsmi_port`) for GPU status.
+The package ships a static all-smi build (Apache-2.0, license in `/usr/share/doc/dari-client/all-smi.LICENSE`)
+run by `dari-allsmi.service` as a dynamic user, with no TCP listener: metrics are served on
+`/run/dari-allsmi/all-smi.sock`, and node-sync posts temperature, CPU and memory use and per-GPU
+utilization, memory and temperature to `POST /api/node/stats`. Integrated GPUs are reported with a flag
+and left out of the server pages unless the server's advanced setting includes them.
 
 ### dari-node and its HTTPS client
 
@@ -312,7 +315,7 @@ these, classical names are ignored — there is no classical fallback).
 ## Files
 
 ```
-/etc/dari/client.conf      settings (api_url, ldap_uri, mount_options, allsmi_port, tls_groups)
+/etc/dari/client.conf      settings (api_url, ldap_uri, mount_options, tls_groups)
 /etc/dari/api-key                API key (0600)
 /etc/dari/ldap-ca.crt            pinned LDAP CA bundle (central CA + site replica CA)
 /etc/dari/ldap-ca.anchor         SHA-256 fingerprint of the pinned central CA

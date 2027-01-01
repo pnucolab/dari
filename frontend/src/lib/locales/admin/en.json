@@ -404,5 +404,6 @@
     "nfs.kind": "Type",
     "nfs.source": "Source",
     "nfs.import": "Import",
-    "nfs.no_reports": "No mounts reported."
+    "nfs.no_reports": "No mounts reported.",
+    "servers.stats_igpu": "Include integrated GPUs"
 }

@@ -254,6 +254,36 @@ if [ "$changed" = 1 ]; then
     log "autofs maps updated (${#wanted[@]} NFS share(s))"
 fi
 
+# --- resources (all-smi on a local socket): temperature, CPU, memory, GPUs; every run -------------
+ALLSMI_SOCK=/run/dari-allsmi/all-smi.sock
+if [ -S "$ALLSMI_SOCK" ] && metrics=$(curl -fsS --max-time 5 --unix-socket "$ALLSMI_SOCK" http://localhost/metrics 2>/dev/null); then
+    stats=$(awk '
+        /^#/ { next }
+        {
+            name = $1; sub(/\{.*/, "", name); val = $NF
+            idx = ""; gpu = ""
+            if (match($0, /gpu_index="[^"]*"/)) idx = substr($0, RSTART + 11, RLENGTH - 12)
+            if (match($0, /gpu="[^"]*"/)) gpu = substr($0, RSTART + 5, RLENGTH - 6)
+            if (name == "all_smi_cpu_utilization") print "S\tcpu\t" val
+            else if (name == "all_smi_cpu_temperature_celsius") print "S\ttemp\t" val
+            else if (name == "all_smi_memory_used_bytes") print "S\tmem_used\t" val
+            else if (name == "all_smi_memory_total_bytes") print "S\tmem_total\t" val
+            else if (idx != "" && name == "all_smi_gpu_utilization") print "G\t" idx "\tutil\t" val "\t" gpu
+            else if (idx != "" && name == "all_smi_gpu_memory_used_bytes") print "G\t" idx "\tmem_used\t" val "\t" gpu
+            else if (idx != "" && name == "all_smi_gpu_memory_total_bytes") print "G\t" idx "\tmem_total\t" val "\t" gpu
+            else if (idx != "" && name == "all_smi_gpu_temperature_celsius") print "G\t" idx "\ttemp\t" val "\t" gpu
+            else if (idx != "" && name == "all_smi_gpu_info" && ($0 ~ /variant="Integrated"/ || $0 ~ /memory="Shared system memory/)) print "G\t" idx "\tintegrated\t1\t" gpu
+        }' <<< "$metrics" | jq -Rsc '
+        split("\n") | map(select(length > 0) | split("\t")) as $r
+        | ($r | map(select(.[0] == "S")) | map({(.[1]): (.[2] | tonumber? // null)})
+           | reduce .[] as $o ({}; . as $a | $o | to_entries[0] as $e
+               | if $e.key == "temp" and ($a.temp // -1) > ($e.value // -1) then $a else $a + $o end)) as $s
+        | ($r | map(select(.[0] == "G")) | group_by(.[1] | tonumber? // 0)
+           | map({name: .[0][4]} + (map({(.[2]): (.[3] | tonumber? // null)}) | add))) as $g
+        | $s + {gpus: $g}' 2>/dev/null) || stats=""
+    [ -n "$stats" ] && { api_json POST /node/stats "$stats" >/dev/null || true; }
+fi
+
 # --- report the NFS mounts this node has itself (fstab, autofs maps not by DARI), every 10 min --
 stamp=/var/lib/dari/mounts.stamp
 if [ ! -f "$stamp" ] || [ -n "$(find "$stamp" -mmin +10 2>/dev/null)" ]; then

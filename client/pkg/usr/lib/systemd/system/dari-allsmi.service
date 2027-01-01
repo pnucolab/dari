@@ -1,0 +1,26 @@
+[Unit]
+Description=all-smi for DARI (GPU, CPU and memory metrics on a local socket)
+After=network.target
+
+[Service]
+Type=simple
+# no TCP listener: node-sync reads the metrics from the socket and reports them to DARI
+Environment=RUST_LOG=warn
+ExecStart=/usr/lib/dari/all-smi api --port 0 --socket /run/dari-allsmi/all-smi.sock --interval 10 --processes=false
+Restart=always
+RestartSec=30
+DynamicUser=yes
+SupplementaryGroups=video render
+RuntimeDirectory=dari-allsmi
+RuntimeDirectoryMode=0755
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

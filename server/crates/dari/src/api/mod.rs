@@ -58,6 +58,7 @@ pub fn public_router(state: Shared) -> Router {
         .route("/node/enroll", post(enroll::enroll))
         .route("/node/logins", post(servers::node_logins))
         .route("/node/mounts", post(servers::node_mounts))
+        .route("/node/stats", post(servers::node_stats))
         .route("/storage/config", get(servers::storage_config))
         .route("/storage/export-candidates", post(servers::storage_export_candidates))
         .route("/site/config", get(sites::site_config))
