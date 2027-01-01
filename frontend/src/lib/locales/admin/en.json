@@ -424,5 +424,6 @@
     "vpn_hosts.error_fields": "Check the name and IP.",
     "vpn_hosts.error_owner": "Select an owner group.",
     "vpn_hosts.delete_confirm": "Delete {name}?",
-    "menu.vpn": "VPN access"
+    "menu.vpn": "VPN access",
+    "vpn_hosts.access_groups": "Groups with access"
 }

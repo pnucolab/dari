@@ -103,7 +103,7 @@
             <TableHeadCell>{i18n.t('admin.vpn_hosts.name')}</TableHeadCell>
             <TableHeadCell>IP</TableHeadCell>
             <TableHeadCell>{i18n.t('admin.vpn_hosts.owner')}</TableHeadCell>
-            <TableHeadCell>{i18n.t('admin.servers.access_groups')}</TableHeadCell>
+            <TableHeadCell>{i18n.t('admin.vpn_hosts.access_groups')}</TableHeadCell>
             <TableHeadCell class="w-1"></TableHeadCell>
         </TableHead>
         <TableBody>
@@ -145,7 +145,7 @@
             </Select>
         </Label>
         <Label class="space-y-2">
-            <span>{i18n.t('admin.servers.access_groups')}</span>
+            <span>{i18n.t('admin.vpn_hosts.access_groups')}</span>
             <GroupSelector groups={groups.filter(g => String(g.pk) !== editOwner)} bind:selected={editGroups} />
         </Label>
         {#if formError}<Alert color="red">{formError}</Alert>{/if}
