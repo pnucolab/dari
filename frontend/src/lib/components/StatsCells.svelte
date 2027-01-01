@@ -30,14 +30,12 @@
 </TableBodyCell>
 <TableBodyCell class="px-3">
     {#if gpus.length}
-    <div class="flex flex-col gap-1">
-        {#each gpus as g}
-        <div class="flex items-center gap-1" title={g.name}>
+    <div class="flex flex-col gap-2">
+        {#each gpus as g, i}
+        <div class="flex flex-col gap-0.5 {i > 0 ? 'border-t border-gray-100 pt-2 dark:border-gray-700' : ''}" title={g.name}>
             <Meter value={g.util} label={`${Math.round(g.util ?? 0)}%`} title={g.name} />
             <Meter value={memPct(g)} label={`${gb(g.mem_used)} / ${gb(g.mem_total)} GB`} title={g.name} warn={80} danger={95} />
-            {#if g.temp != null}
-            <span class="w-10 text-right text-[11px] tabular-nums {g.temp >= 85 ? 'font-semibold text-red-600' : g.temp >= 75 ? 'text-amber-600' : 'text-gray-500'}">{Math.round(g.temp)}°C</span>
-            {/if}
+            <Meter value={g.temp} label={`${Math.round(g.temp ?? 0)}°C`} title={g.name} warn={70} danger={85} />
         </div>
         {/each}
     </div>
