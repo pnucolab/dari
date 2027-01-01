@@ -2,6 +2,7 @@
 
 use axum::Json;
 use axum::extract::State;
+use axum::http::HeaderMap;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -106,6 +107,36 @@ pub struct PatchUserP {
 
 fn nonempty(v: &Option<String>) -> Option<&str> {
     v.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+#[derive(Deserialize)]
+pub struct OtpLinkP {
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    username: Option<String>,
+}
+
+/// Mail the user an OTP setup link (1 hour): an account without an OTP, or a lost phone (the old
+/// OTP keeps working until the new one is set up).
+pub async fn send_otp_link(
+    State(st): State<Shared>,
+    a: Admin,
+    headers: HeaderMap,
+    Params(p): Params<OtpLinkP>,
+) -> ApiResult<Json<Value>> {
+    let username = nonempty(&p.username).ok_or_else(|| ApiError::bad("missing_fields"))?.to_string();
+    let mut tx = st.pool.begin().await?;
+    let u = target(&mut tx, &username).await?;
+    let email: String = sqlx::query_scalar("SELECT email FROM users WHERE id = $1").bind(u.id).fetch_one(&mut *tx).await?;
+    if email.trim().is_empty() {
+        return Err(ApiError::bad("no_email"));
+    }
+    let token = super::auth::create_token(&mut tx, u.id, super::auth::OTP_SETUP, 1).await?;
+    let (subject, body) = crate::mail::otp_setup_mail(&st.cfg.public_url, &token, &common::lang(&headers));
+    crate::mail::enqueue(&mut *tx, &st.keys, &email, &subject, &body).await?;
+    db::add_log(&mut *tx, u.id, "Portal", "OTP setup link sent by an admin.").await?;
+    tx.commit().await?;
+    tracing::info!(user = username, admin = a.0.username, "OTP setup link sent");
+    Ok(success())
 }
 
 pub async fn patch_user(State(st): State<Shared>, _a: Admin, Params(p): Params<PatchUserP>) -> ApiResult<Json<Value>> {

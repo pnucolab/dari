@@ -43,7 +43,7 @@
 <Button href="/login" class="w-full" color="blue">{i18n.t('user.otp.to_login')}</Button>
 {:else if error === 'invalid_token'}
 <Alert color="red" class="mb-4">{i18n.t('user.otp.invalid_link')}</Alert>
-<Button href="/otp-setup" class="w-full" color="blue">{i18n.t('user.otp.request_again')}</Button>
+<Button href="/login" class="w-full" color="blue">{i18n.t('user.otp.to_login')}</Button>
 {:else}
 <div class="mb-4">
     <ul class="mb-3 list-disc ps-5 text-sm">

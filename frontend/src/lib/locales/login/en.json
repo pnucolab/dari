@@ -33,6 +33,5 @@
     "scope.groups": "Your group memberships",
     "scope.offline_access": "Stay signed in (refresh tokens)",
     "scope.dari_admin": "Whether you are an administrator",
-    "back": "Back",
-    "otp_setup": "Set up OTP"
+    "back": "Back"
 }

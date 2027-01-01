@@ -44,6 +44,7 @@ const KNOWN = [
     'no_wake_info',
     'invalid_export_options',
     'vpn_host_in_use',
+    'no_email',
     'storage_in_use',
     'no_wake_relay',
     'invalid_offline_minutes',

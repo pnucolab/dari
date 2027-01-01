@@ -100,6 +100,10 @@
         report(await patch('user', { username: user.username, is_active: true }));
     }
 
+    async function sendOtpLink(user) {
+        report(await post('user/otp-link', { username: user.username }), i18n.t('admin.users.otp_link_sent', { name: user.username }));
+    }
+
     async function deleteUser(user) {
         report(await del(`user${qs({ username: user.username })}`));
     }
@@ -378,6 +382,7 @@
                         <TableBodyCell>
                             <div class="flex gap-1 justify-center">
                                 <Button size="sm" color="alternative" class="border-0" onclick={() => setEditingUser(user)}><Icon name="edit" class="w-4 h-4" /></Button>
+                                <Button size="sm" color="alternative" class="border-0" title={i18n.t('admin.users.otp_link')} aria-label={i18n.t('admin.users.otp_link')} onclick={() => sendOtpLink(user)}><Icon name="key" class="w-4 h-4" /></Button>
                                 <Button size="sm" color="alternative" class="border-0" onclick={() => deactivateUser(user)}><Icon name="ban" class="w-4 h-4" /></Button>
                             </div>
                         </TableBodyCell>
@@ -422,6 +427,7 @@
                         <TableBodyCell>
                             <div class="flex gap-1 justify-center">
                                 <Button size="sm" color="alternative" class="border-0" onclick={() => setEditingGuest(user)}><Icon name="edit" class="w-4 h-4" /></Button>
+                                <Button size="sm" color="alternative" class="border-0" title={i18n.t('admin.users.otp_link')} aria-label={i18n.t('admin.users.otp_link')} onclick={() => sendOtpLink(user)}><Icon name="key" class="w-4 h-4" /></Button>
                                 <Button size="sm" color="alternative" class="border-0" onclick={() => deactivateUser(user)}><Icon name="ban" class="w-4 h-4" /></Button>
                             </div>
                         </TableBodyCell>

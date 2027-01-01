@@ -83,48 +83,11 @@ async fn peek_token(conn: &mut PgConnection, token: &str, purpose: &str) -> sqlx
 }
 
 // ---------------------------------------------------------------------------------------------
-// /api/otp-setup: the OTP set up through an email link (after the email verification, accounts
-// without an OTP, a lost phone). The new OTP replaces the old one once a code of it is entered.
+// /api/otp-setup: the OTP set up through an email link (after the email verification, or sent by
+// an admin: accounts without an OTP, a lost phone). The new OTP replaces the old one once a code
+// of it is entered.
 
-const OTP_SETUP: &str = "otp_setup";
-
-#[derive(Deserialize)]
-pub struct OtpRequestP {
-    #[serde(default, deserialize_with = "lenient::opt_string")]
-    username: Option<String>,
-}
-
-/// Mail an OTP setup link to the account's address. Always answers success (no account enumeration).
-pub async fn otp_setup_request(
-    State(st): State<Shared>,
-    ClientIp(ip): ClientIp,
-    headers: HeaderMap,
-    Params(p): Params<OtpRequestP>,
-) -> ApiResult<Json<Value>> {
-    Limits::check(&st.limits.forgot_ip, &ip)?;
-    let username = p.username.unwrap_or_default().trim().to_string();
-    if username.is_empty() || username.len() > 150 {
-        return Ok(success());
-    }
-    if Limits::check(&st.limits.forgot_account, &format!("otp:{}", username.to_lowercase())).is_err() {
-        return Ok(success());
-    }
-    let row: Option<(i64, String)> = sqlx::query_as(
-        "SELECT id, email FROM users WHERE username = $1 AND email <> '' AND (email_verified OR kind = 'guest')",
-    )
-    .bind(&username)
-    .fetch_optional(&st.pool)
-    .await?;
-    if let Some((user_id, to)) = row {
-        let mut tx = st.pool.begin().await?;
-        let token = create_token(&mut tx, user_id, OTP_SETUP, 1).await?;
-        let (subject, body) = mail::otp_setup_mail(&st.cfg.public_url, &token, &common::lang(&headers));
-        mail::enqueue(&mut *tx, &st.keys, &to, &subject, &body).await?;
-        db::add_log_ip(&mut *tx, user_id, "Portal", "OTP setup link sent.", Some(ip)).await?;
-        tx.commit().await?;
-    }
-    Ok(success())
-}
+pub const OTP_SETUP: &str = "otp_setup";
 
 #[derive(Deserialize)]
 pub struct OtpKeyP {

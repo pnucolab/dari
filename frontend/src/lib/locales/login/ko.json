@@ -33,6 +33,5 @@
     "scope.groups": "소속 그룹",
     "scope.offline_access": "로그인 상태 유지 (갱신 토큰)",
     "scope.dari_admin": "관리자 여부",
-    "back": "이전",
-    "otp_setup": "OTP 설정"
+    "back": "이전"
 }

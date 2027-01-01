@@ -125,9 +125,8 @@
                      autocomplete="one-time-code" maxlength="10" required data-autofocus />
             </div>
             <Button type="submit" class="w-full mb-4" color="green" disabled={submitting}>{i18n.t("login.mfa_submit")}</Button>
-            <div class="flex justify-between">
+            <div class="text-center">
               <button type="button" class="text-sm text-blue-600 hover:underline dark:text-blue-500" onclick={() => { step = 1; pw = ''; }}>{i18n.t("login.back")}</button>
-              <a href="/otp-setup" class="text-sm text-blue-600 hover:underline dark:text-blue-500">{i18n.t("login.otp_setup")}</a>
             </div>
           </form>
           {/if}
