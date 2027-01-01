@@ -138,8 +138,8 @@
         </div>
         {#if editMode === 'bearer'}
         <Label class="w-full space-y-2">
-            <span>{i18n.t('admin.oauth.link_token')}{editId && editLinked ? ` (${i18n.t('admin.oauth.linked')})` : ''}</span>
-            <Input type="password" name="link_token" bind:value={editToken} autocomplete="off" required={!editId || !editLinked} />
+            <span>{i18n.t('admin.oauth.link_token')}</span>
+            <Input type="password" name="link_token" bind:value={editToken} autocomplete="off" placeholder={editId && editLinked ? "••••••••" : ""} required={!editId || !editLinked} />
         </Label>
         {/if}
         <div>
