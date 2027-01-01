@@ -805,6 +805,7 @@ pub struct ShareOut {
     export_path: String,
     mount_point: String,
     mount_options: String,
+    export_options: String,
     allowed_groups: Vec<String>,
     allowed_servers: Vec<String>,
     /// group admins: only shares of their groups alone (servers and groups editable, paths not)
@@ -819,6 +820,7 @@ struct ShareRow {
     export_path: String,
     mount_point: String,
     mount_options: String,
+    export_options: String,
     groups: Option<Vec<String>>,
     servers: Option<Vec<String>>,
     editable: bool,
@@ -831,7 +833,7 @@ pub async fn nfsshares(State(st): State<Shared>, viewer: Viewer) -> ApiResult<Js
         Viewer::User(s) => Some(my_groups(&mut *st.pool.acquire().await?, &s.user).await?),
     };
     let rows: Vec<ShareRow> = sqlx::query_as(
-        "SELECT n.id, n.name, n.server_ip, n.export_path, n.mount_point, n.mount_options,
+        "SELECT n.id, n.name, n.server_ip, n.export_path, n.mount_point, n.mount_options, n.export_options,
                 ($1::bigint[] IS NULL OR NOT EXISTS (SELECT 1 FROM nfs_share_groups ng WHERE ng.share_id = n.id
                      AND NOT (ng.group_id = ANY($1)))) AS editable,
                 (SELECT array_agg(g.name ORDER BY g.name) FROM nfs_share_groups ng JOIN linux_groups g ON g.id = ng.group_id WHERE ng.share_id = n.id) AS groups,
@@ -853,6 +855,7 @@ pub async fn nfsshares(State(st): State<Shared>, viewer: Viewer) -> ApiResult<Js
                 export_path: r.export_path,
                 mount_point: r.mount_point,
                 mount_options: r.mount_options,
+                export_options: r.export_options,
                 allowed_groups: r.groups.unwrap_or_default(),
                 allowed_servers: r.servers.unwrap_or_default(),
                 editable: r.editable,
@@ -874,6 +877,9 @@ pub struct ShareP {
     /// advanced: autofs mount options ('' = the node default)
     #[serde(default, deserialize_with = "lenient::opt_string")]
     mount_options: Option<String>,
+    /// advanced (admins): NFS export options ('' = the node default; missing = unchanged)
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    export_options: Option<String>,
     #[serde(default, deserialize_with = "lenient::opt_csv")]
     allowed_groups: Option<Vec<String>>,
     #[serde(default, deserialize_with = "lenient::opt_csv")]
@@ -929,6 +935,7 @@ pub async fn save_share(State(st): State<Shared>, viewer: Viewer, Params(mut p):
         p.export_path = Some(export_path);
         p.mount_point = Some(mount_point);
         p.mount_options = Some(mount_options);
+        p.export_options = None;
     }
     let name = p.name.unwrap_or_default().trim().to_string();
     if !is_valid_share_name(&name) {
@@ -944,6 +951,10 @@ pub async fn save_share(State(st): State<Shared>, viewer: Viewer, Params(mut p):
     if !topology::valid_mount_options(&mount_options) {
         return Err(ApiError::bad("invalid_mount_options"));
     }
+    let export_options = p.export_options.as_deref().map(|o| o.trim().to_string());
+    if export_options.as_deref().is_some_and(|o| !topology::valid_export_options(o)) {
+        return Err(ApiError::bad("invalid_export_options"));
+    }
     let groups = p.allowed_groups.unwrap_or_default();
     let servers = p.allowed_servers.unwrap_or_default();
     let mut tx = st.pool.begin().await?;
@@ -957,9 +968,11 @@ pub async fn save_share(State(st): State<Shared>, viewer: Viewer, Params(mut p):
         return Err(ApiError::bad("unknown_server"));
     }
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO nfs_shares (name, server_ip, export_path, mount_point, mount_options) VALUES ($1, $2, $3, $4, $5)
+        "INSERT INTO nfs_shares (name, server_ip, export_path, mount_point, mount_options, export_options)
+         VALUES ($1, $2, $3, $4, $5, COALESCE($6, ''))
          ON CONFLICT (name) DO UPDATE SET server_ip = EXCLUDED.server_ip, export_path = EXCLUDED.export_path,
-             mount_point = EXCLUDED.mount_point, mount_options = EXCLUDED.mount_options
+             mount_point = EXCLUDED.mount_point, mount_options = EXCLUDED.mount_options,
+             export_options = COALESCE($6, nfs_shares.export_options)
          RETURNING id",
     )
     .bind(&name)
@@ -967,6 +980,7 @@ pub async fn save_share(State(st): State<Shared>, viewer: Viewer, Params(mut p):
     .bind(&export_path)
     .bind(&mount_point)
     .bind(&mount_options)
+    .bind(&export_options)
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query("DELETE FROM nfs_share_groups WHERE share_id = $1").bind(id).execute(&mut *tx).await?;
@@ -1557,12 +1571,12 @@ pub async fn storage_config(State(st): State<Shared>, headers: HeaderMap) -> Api
     let topo = Topology::load(&mut conn).await?;
     let mut seen = BTreeSet::new();
     let exports: Vec<Value> = topo
-        .share_exports(&srv)
+        .share_exports_with_options(&srv)
         .into_iter()
-        .filter(|(path, _)| seen.insert(path.clone()))
-        .map(|(path, clients)| {
+        .filter(|(path, _, _)| seen.insert(path.clone()))
+        .map(|(path, clients, options)| {
             let ips: Vec<&str> = clients.iter().map(|c| c.address.as_str()).collect();
-            json!({ "path": path, "clients": clients, "allowed_ips": ips })
+            json!({ "path": path, "clients": clients, "allowed_ips": ips, "options": options })
         })
         .collect();
     let dari_home = topo.home_server == Some(srv.id);

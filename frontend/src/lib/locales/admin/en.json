@@ -415,5 +415,6 @@
     "servers.storage_role": "Storage (NFS exports)",
     "servers.storage_badge": "Storage",
     "servers.access": "Access",
-    "servers.access_groups": "Groups that may log in"
+    "servers.access_groups": "Groups that may log in",
+    "nfs.export_options": "Export options (advanced)"
 }

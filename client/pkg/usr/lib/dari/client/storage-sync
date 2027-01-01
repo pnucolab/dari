@@ -17,8 +17,9 @@ CONF=/etc/dari/client.conf
 EXPORTS=/etc/exports.d/dari.exports
 NFS_CONF_D=/etc/nfs.conf.d/dari.conf
 HOME_ROOT_FILE=/var/lib/dari/home-root   # read by dari-node ops (home.* and rm protection)
-FORCED_EXPORT_OPTIONS="root_squash,sec=sys,secure"
-DEFAULT_EXPORT_OPTIONS="rw,sync,no_subtree_check,$FORCED_EXPORT_OPTIONS"
+# default of a share without its own options (fast: async; unprivileged client ports, as clients
+# mount with noresvport); a share's own options (advanced, set by the admins) replace it
+DEFAULT_EXPORT_OPTIONS="rw,async,no_subtree_check,insecure,root_squash"
 
 exec 8>/run/dari-storage-sync.lock
 flock -n 8 || exit 0
@@ -53,22 +54,27 @@ fi
 
 options=$(conf_get export_options "$DEFAULT_EXPORT_OPTIONS")
 [[ "$options" =~ ^[A-Za-z0-9=,_-]+$ ]] || die "invalid export_options in $CONF"
-# never without root squashing, from unprivileged ports or with another security flavour
-options=$(tr ',' '\n' <<< "$options" | grep -vxE 'no_root_squash|insecure|secure|root_squash|sec=.*' | paste -sd, -)
-options="${options:+$options,}$FORCED_EXPORT_OPTIONS"
 
-# export_line <path> <address:same_site>... -> "<path> <ip>(<options>) ..." (empty if no valid
-# client). The address is the client's nfs_ip; same_site (true/false/empty) is only checked.
+# only sec=sys (the clients' uids); the flavour is always set explicitly
+export_opts() { # <options> -> the options with sec=sys
+    local o
+    o=$(tr ',' '\n' <<< "$1" | grep -vE '^(sec=.*)?$' | paste -sd, -)
+    printf '%s' "${o:+$o,}sec=sys"
+}
+
+# export_line <path> <options> <address:same_site>... -> "<path> <ip>(<options>) ..." (empty if no
+# valid client). The address is the client's nfs_ip; same_site (true/false/empty) is only checked.
 export_line() {
-    local path=$1 line="" c ip same addr
-    shift
+    local path=$1 opts line="" c ip same addr
+    opts=$(export_opts "$2")
+    shift 2
     for c in "$@"; do
         ip=${c%%:*}
         same=${c#*:}
         [ -z "$same" ] || valid_bool "$same" || { log "export $path: invalid client entry, skipped"; continue; }
         addr=$(nfs_address "$ip") || { log "export $path: invalid client address, skipped"; continue; }
         [[ " $line " == *" $addr("* ]] && continue
-        line+=" $addr($options)"
+        line+=" $addr($opts)"
     done
     [ -n "$line" ] && printf '%s%s\n' "$path" "$line"
     return 0
@@ -88,7 +94,12 @@ for ((i = 0; i < n; i++)); do
     path=$(jq -r ".exports[$i].path // empty" <<< "$CFG")
     valid_path "$path" || { log "skipping export $i: invalid path"; continue; }
     mapfile -t clients < <(clients_of ".exports[$i]")
-    line=$(export_line "${path%/}" "${clients[@]}")
+    eo=$(jq -r ".exports[$i].options // empty" <<< "$CFG")
+    if [ -n "$eo" ] && ! [[ "$eo" =~ ^[A-Za-z0-9=,_-]+$ ]]; then
+        log "export $path: invalid options, the default is used"
+        eo=""
+    fi
+    line=$(export_line "${path%/}" "${eo:-$options}" "${clients[@]}")
     [ -n "$line" ] && { content+=$'\n'"$line"; count=$((count + 1)); }
 done
 
@@ -111,7 +122,7 @@ if [ "$(jq -r '.dari_home // false' <<< "$CFG")" = true ]; then
         # provisioned by the home.provision op; exported from the next run on
         [ -d "$home_root/$user" ] && [ ! -L "$home_root/$user" ] || continue
         mapfile -t clients < <(clients_of ".homes[$i]")
-        line=$(export_line "$home_root/$user" "${clients[@]}")
+        line=$(export_line "$home_root/$user" "$options" "${clients[@]}")
         [ -n "$line" ] && { content+=$'\n'"$line"; count=$((count + 1)); }
     done
 else

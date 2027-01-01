@@ -160,5 +160,6 @@
     "error.no_wake_relay": "같은 네트워크에 켜져 있는 DARI 노드가 없습니다.",
     "error.invalid_offline_minutes": "응답 없음 시간은 0 또는 3~10080분이어야 합니다.",
     "error.invalid_gpu_temp": "GPU 온도는 0 또는 40~120°C여야 합니다.",
-    "error.storage_in_use": "공유 폴더나 홈 디렉토리가 이 서버에 있어 스토리지 역할을 끌 수 없습니다."
+    "error.storage_in_use": "공유 폴더나 홈 디렉토리가 이 서버에 있어 스토리지 역할을 끌 수 없습니다.",
+    "error.invalid_export_options": "내보내기 옵션이 올바르지 않습니다 (sec=는 sys만)."
 }

@@ -37,6 +37,7 @@
     let shareName = $state('');
     let mountPoint = $state('');
     let mountOptions = $state('');
+    let exportOptions = $state('');
     /** editing an existing share (the name is its key) */
     let editing = $state(false);
     let reports = $state([]);
@@ -136,6 +137,7 @@
     let shareModal = $state(false);
 
     function openShareModal() {
+        exportOptions = '';
         formError = null;
         selectedAllowedServers = [];
         selectedAllowedGroups = [];
@@ -164,6 +166,7 @@
         exportPath = share.export_path;
         mountPoint = share.mount_point;
         mountOptions = share.mount_options ?? '';
+        exportOptions = share.export_options ?? '';
         selectedAllowedGroups = [...(share.allowed_groups ?? [])];
         selectedAllowedServers = [...(share.allowed_servers ?? [])];
     }
@@ -192,6 +195,10 @@
             formError = i18n.t('common.error.invalid_mount_options');
             return;
         }
+        if (!/^[A-Za-z0-9=,_-]*$/.test(exportOptions.trim())) {
+            formError = i18n.t('common.error.invalid_export_options');
+            return;
+        }
 
         if (!name || !srv) {
             formError = i18n.t('admin.nfs.error_required');
@@ -208,6 +215,7 @@
             export_path,
             mount_point,
             mount_options: mountOptions.trim(),
+            export_options: exportOptions.trim(),
             allowed_groups: selectedAllowedGroups.join(', '),
             allowed_servers: selectedAllowedServers.join(', '),
         });
@@ -260,6 +268,10 @@
         <div class="mb-3">
             <MountOptions bind:value={mountOptions} id="share-mount-options" />
         </div>
+        <details class="mb-3" open={!!exportOptions}>
+            <summary class="cursor-pointer text-sm">{i18n.t('admin.nfs.export_options')}</summary>
+            <Input type="text" class="mt-2 font-mono text-sm" bind:value={exportOptions} placeholder="rw,async,no_subtree_check,insecure,root_squash" autocomplete="off" />
+        </details>
         <div class="mb-3">
             <Label class="w-full space-y-2">
                 <span>{i18n.t('admin.allowed_groups_hint')}</span>
