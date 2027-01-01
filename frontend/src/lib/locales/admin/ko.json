@@ -423,5 +423,6 @@
     "vpn_hosts.shared": "공용",
     "vpn_hosts.error_fields": "이름과 IP를 확인하세요.",
     "vpn_hosts.error_owner": "소유 그룹을 선택하세요.",
-    "vpn_hosts.delete_confirm": "{name}을(를) 삭제할까요?"
+    "vpn_hosts.delete_confirm": "{name}을(를) 삭제할까요?",
+    "menu.vpn": "VPN 접속 관리"
 }

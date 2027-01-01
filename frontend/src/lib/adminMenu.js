@@ -27,6 +27,7 @@ export const ADMIN_SECTIONS = [
         items: [
             { href: '/admin/servers', icon: 'server', label: 'admin.menu.servers', admin: true, group: (a) => !!a.is_groupadmin },
             { href: '/admin/nfsshares', icon: 'folder', label: 'admin.menu.nfsshares', admin: true, group: (a) => !!a.is_groupadmin },
+            { href: '/admin/vpn', icon: 'shield', label: 'admin.menu.vpn', admin: true, group: (a) => !!a.is_groupadmin },
             { href: '/admin/email', icon: 'envelope', label: 'admin.menu.email', superuser: true, group: (a) => !!a.is_groupadmin },
             { href: '/admin/packages', icon: 'archive', label: 'admin.menu.packages', admin: true },
             { href: '/admin/logs', icon: 'clipboard-list', label: 'admin.menu.logs', admin: true, group: (a) => !!a.is_groupadmin },
